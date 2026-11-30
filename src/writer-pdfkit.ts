@@ -62,7 +62,7 @@ const draw = (doc: PDFDocument, item: Item): void => {
 
 /** Writes tagged PDF/A-2a through pdfkit. */
 export class PdfkitWriter implements Writer {
-  write(laidOut: LaidOut, meta: WriterMeta): Promise<Uint8Array> {
+  async write(laidOut: LaidOut, meta: WriterMeta): Promise<Uint8Array> {
     const date = midnightUtc(meta.creationDate);
     const doc = new PDFDocument({
       autoFirstPage: false,
