@@ -139,7 +139,9 @@ function flow(fragments: Fragment[], bodyHeight: number, ctx: LayoutContext): Pl
     }
     if (!last) throw impossible('a part of the content is taller than the page body', fragment.path);
 
-    const at = breakIndex(page, fragment, false) ?? breakIndex(page, fragment, true);
+    // When no break is allowed, a paragraph gives up its own widow or orphan mark on the line that does not
+    // fit and breaks right there. A hard `avoid` from a keep is never given up.
+    const at = breakIndex(page, fragment) ?? (fragment.soft ? page.length : undefined);
     if (at === undefined) {
       throw impossible('content kept together is taller than the page body', content[0]!.fragment.path);
     }
@@ -158,14 +160,12 @@ function flow(fragments: Fragment[], bodyHeight: number, ctx: LayoutContext): Pl
 /**
  * Where the page breaks when `fragment` does not fit: `page.length` to break right before it, or the
  * position of a placed fragment to move it and everything after it to the next page. Only positions with
- * content before them on the page count, so the next page always starts later. `soft` also allows a break
- * before a fragment whose `avoid` only keeps widows and orphans away.
+ * content before them on the page count, so the next page always starts later.
  */
-function breakIndex(page: Placed[], fragment: Fragment, soft: boolean): number | undefined {
-  const allows = (f: Fragment): boolean => f.breakBefore !== 'avoid' || (soft && f.soft === true);
-  if (allows(fragment)) return page.length;
+function breakIndex(page: Placed[], fragment: Fragment): number | undefined {
+  if (fragment.breakBefore !== 'avoid') return page.length;
   for (let at = page.length - 1; at > 0; at -= 1) {
-    if (allows(page[at]!.fragment) && page.slice(0, at).some(isContent)) return at;
+    if (page[at]!.fragment.breakBefore !== 'avoid' && page.slice(0, at).some(isContent)) return at;
   }
   return undefined;
 }

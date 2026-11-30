@@ -185,6 +185,22 @@ describe('paginate, flow', () => {
     expect(error.details).toMatchObject({ path: 'content[0]' });
   });
 
+  it('throws LAYOUT_IMPOSSIBLE for a two-line heading kept with a keepTogether group taller than the rest of a page', () => {
+    // 2 heading lines and 10 group lines need 12 lines; the body holds 11. The heading's own orphan mark must
+    // not be given up to split a run held together by keeps.
+    const error = layoutError(() =>
+      lay([heading(2, ['Titel\nZweite Zeile'], { lineHeight: 14 }), group(fillers(10, 'Gruppe'), { keepTogether: true })]),
+    );
+    expect(error.code).toBe('LAYOUT_IMPOSSIBLE');
+    expect(error.details).toMatchObject({ path: 'content[0]' });
+  });
+
+  it('gives up only the paragraph’s own widow mark when the keep before it is honoured', () => {
+    // A body of 42 pt holds three lines: the heading stays with the first lines, the last line goes alone.
+    const laidOut = lay([heading(2, ['Titel'], { lineHeight: 14 }), lines('Absatz', 3)], { height: 82 });
+    expect(laidOut.pages.map(linesOf)).toEqual([['Titel', 'Absatz 1', 'Absatz 2'], ['Absatz 3']]);
+  });
+
   it('starts a new page at a pageBreak, and never adds an empty page for one', () => {
     const laidOut = lay([pageBreak(), paragraph(['Eins']), pageBreak(), pageBreak(), paragraph(['Zwei']), pageBreak()]);
     expect(laidOut.pages.map(linesOf)).toEqual([['Eins'], ['Zwei']]);
