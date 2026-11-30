@@ -73,7 +73,7 @@ const fail = (what: string, { stdout, stderr }: Output = { stdout: '', stderr: '
 /**
  * Checks a written PDF with independent tools and throws with the tool output when a check fails:
  * veraPDF validates PDF/A-2a, no refused name token occurs, poppler reports it tagged with every font
- * embedded, subset and with a Unicode map, and pdf-lib loads it and copies its pages.
+ * embedded, subset and with a Unicode map (and at least one font when there is text), and pdf-lib loads it and copies its pages.
  * Returns the `pdftotext -layout` text and the page count.
  */
 export async function checkPdf(pdf: Uint8Array): Promise<{ text: string; pageCount: number }> {
@@ -108,11 +108,15 @@ export async function checkPdf(pdf: Uint8Array): Promise<{ text: string; pageCou
       pageCount = Number(pagesLine![1]);
     });
 
+    await withTool('pdftotext', async () => {
+      text = (await run('pdftotext', ['-layout', '-enc', 'UTF-8', file, '-'])).stdout;
+    });
+
     await withTool('pdffonts', async () => {
       const output = await run('pdffonts', [file]);
       const { stdout } = output;
       const rows = stdout.split('\n').slice(2).filter((line) => line.trim() !== '');
-      if (rows.length === 0) fail('pdffonts lists no fonts', output);
+      if (rows.length === 0 && text.trim() !== '') fail('pdffonts lists no fonts for a page with text', output);
       for (const row of rows) {
         // name type encoding emb sub uni object ID; the type may contain spaces, so read from the right.
         const cols = row.trim().split(/\s+/);
@@ -121,10 +125,6 @@ export async function checkPdf(pdf: Uint8Array): Promise<{ text: string; pageCou
           fail('a font is not embedded, subset and with a Unicode map', output);
         }
       }
-    });
-
-    await withTool('pdftotext', async () => {
-      text = (await run('pdftotext', ['-layout', '-enc', 'UTF-8', file, '-'])).stdout;
     });
   });
 
