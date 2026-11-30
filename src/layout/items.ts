@@ -32,6 +32,13 @@ export type Item =
       size: number;
       color: string;
       features: string[];
+      /** Set on a run that shows the page number or count; the text is a placeholder until pagination. */
+      token?: 'pageNumber' | 'pageCount';
+      /**
+       * Shared by the items of one line that holds a page token, so pagination can place that line again
+       * once the numbers are known. Ignored by the writer.
+       */
+      line?: TokenLine;
     } & TagRef)
   | ({
       kind: 'rect';
@@ -54,6 +61,12 @@ export type Item =
     } & TagRef)
   | ({ kind: 'png'; x: number; y: number; width: number; height: number; data: Uint8Array } & TagRef);
 
+/** The geometry of a line with a page token: its alignment and the width it was aligned in. */
+export interface TokenLine {
+  align: 'left' | 'right' | 'center';
+  width: number;
+}
+
 export type Paint =
   | string
   | { gradient: 'linear' | 'radial'; coords: number[]; stops: { offset: number; color: string }[] };
@@ -67,4 +80,34 @@ export interface Page {
 export interface LaidOut {
   pages: Page[];
   tags: TagNode[];
+}
+
+/** A drawing read from an SVG asset: its size and its paths, positioned from its top left. */
+export interface SvgDrawing {
+  width: number;
+  height: number;
+  items: Extract<Item, { kind: 'path' }>[];
+}
+
+/** The document's assets, decoded and checked, by name. */
+export type ResolvedAssets = Record<
+  string,
+  { type: 'png'; width: number; height: number; data: Uint8Array } | { type: 'svg'; drawing: SvgDrawing }
+>;
+
+/** The item moved by `dx` to the right and `dy` down. */
+export function translate(item: Item, dx: number, dy: number): Item {
+  switch (item.kind) {
+    case 'text':
+      return { ...item, x: item.x + dx, baseline: item.baseline + dy };
+    case 'rect':
+    case 'png':
+      return { ...item, x: item.x + dx, y: item.y + dy };
+    case 'line':
+      return { ...item, x1: item.x1 + dx, y1: item.y1 + dy, x2: item.x2 + dx, y2: item.y2 + dy };
+    case 'path': {
+      const [a = 1, b = 0, c = 0, d = 1, e = 0, f = 0] = item.transform;
+      return { ...item, transform: [a, b, c, d, e + dx, f + dy] };
+    }
+  }
 }

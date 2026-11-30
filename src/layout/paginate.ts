@@ -1,0 +1,210 @@
+// Copyright 2026 The Inkvero Authors
+// SPDX-License-Identifier: Apache-2.0
+
+import { RenderError } from '../errors.ts';
+import type { FontBook } from '../fonts.ts';
+import type { Band, DocumentNode } from '../tree.ts';
+import { avoidBreak, layoutBlocks } from './blocks.ts';
+import type { Fragment, LayoutContext } from './blocks.ts';
+import { translate } from './items.ts';
+import type { Item, LaidOut, Page, TokenLine } from './items.ts';
+
+/** Rounding slack when comparing lengths. */
+const EPSILON = 1e-6;
+
+/** Share of the margin used as the band offset when a band sets none. */
+const DEFAULT_OFFSET = 0.4;
+
+type BandKey = 'header' | 'footer' | 'firstHeader' | 'firstFooter';
+
+interface Placed {
+  fragment: Fragment;
+  /** Index into the document's fragment list. */
+  index: number;
+  /** Top of the fragment, from the top of the page body. */
+  y: number;
+  /** 0 for a fragment dropped at the top of a page. */
+  height: number;
+}
+
+const impossible = (message: string, path: string): RenderError =>
+  new RenderError('LAYOUT_IMPOSSIBLE', message, { path });
+
+/** Visible or space-taking: anything but page breaks and dropped spacers. */
+const isContent = (placed: Placed): boolean => placed.height > 0 || placed.fragment.items.length > 0;
+
+/**
+ * Lays out the document's content over pages, then each page's header and footer as pagination artifacts,
+ * and resolves page tokens. Always yields at least one page.
+ */
+export function paginate(doc: DocumentNode, ctx: LayoutContext): LaidOut {
+  const { width: pageWidth, height: pageHeight, margins } = doc.page;
+  const bodyWidth = pageWidth - margins.left - margins.right;
+  const bodyHeight = pageHeight - margins.top - margins.bottom;
+
+  const bands: Partial<Record<BandKey, Item[]>> = {};
+  for (const key of ['header', 'footer', 'firstHeader', 'firstFooter'] as const) {
+    const band = doc.page[key];
+    if (band) bands[key] = layoutBand(doc, band, key, bodyWidth, ctx);
+  }
+
+  const fragments = layoutBlocks(doc.content, bodyWidth, ctx, 'content');
+  applyKeepWithNext(fragments);
+  const bodies = flow(fragments, bodyHeight, ctx);
+
+  const pages = bodies.map((placed, index): Page => {
+    const first = index === 0;
+    const header = first && doc.page.firstHeader ? bands.firstHeader : bands.header;
+    const footer = first && doc.page.firstFooter ? bands.firstFooter : bands.footer;
+    const body = placed.flatMap(({ fragment, y }) =>
+      fragment.items.map((item) => translate(item, margins.left, margins.top + y)),
+    );
+    const items = [...(header ?? []), ...body, ...(footer ?? [])];
+    return {
+      width: pageWidth,
+      height: pageHeight,
+      items: resolveTokens(items, index + 1, bodies.length, ctx.book),
+    };
+  });
+  return { pages, tags: ctx.tags };
+}
+
+/** A header or footer laid out in page coordinates, its page tokens still placeholders. */
+function layoutBand(doc: DocumentNode, band: Band, key: BandKey, width: number, ctx: LayoutContext): Item[] {
+  const { height: pageHeight, margins } = doc.page;
+  const path = `page.${key}`;
+  const fragments = layoutBlocks(band.content, width, { ...ctx, artifact: 'pagination', path }, `${path}.content`);
+  const items: Item[] = [];
+  let y = 0;
+  fragments.forEach((fragment, index) => {
+    if (index > 0) y += fragments[index - 1]!.spaceAfter;
+    for (const item of fragment.items) items.push(translate(item, 0, y));
+    y += fragment.height;
+  });
+
+  let top: number;
+  if (key === 'header' || key === 'firstHeader') {
+    top = band.offset ?? DEFAULT_OFFSET * margins.top;
+    if (top + y > margins.top + EPSILON) throw impossible(`the ${key} reaches into the page body`, path);
+  } else {
+    top = pageHeight - (band.offset ?? DEFAULT_OFFSET * margins.bottom) - y;
+    if (top < pageHeight - margins.bottom - EPSILON) throw impossible(`the ${key} reaches into the page body`, path);
+  }
+  return items.map((item) => translate(item, margins.left, top));
+}
+
+/** Turns each `keepWithNext` into an `avoid` on the fragment after it, carried through spacers. */
+function applyKeepWithNext(fragments: Fragment[]): void {
+  for (let i = 1; i < fragments.length; i += 1) {
+    const previous = fragments[i - 1]!;
+    if (!previous.keepWithNext) continue;
+    const fragment = fragments[i]!;
+    avoidBreak(fragment);
+    if (fragment.discardable && fragment.breakBefore === 'avoid') fragment.keepWithNext = true;
+  }
+}
+
+/**
+ * Places fragments top to bottom and returns the fragments of each page. When a fragment does not fit, the
+ * page breaks before it, or before the nearest earlier fragment on the page that allows a break. Each new
+ * page starts at a later fragment than the one before, so the loop ends after at most one page per fragment.
+ */
+function flow(fragments: Fragment[], bodyHeight: number, ctx: LayoutContext): Placed[][] {
+  let page: Placed[] = [];
+  const pages: Placed[][] = [page];
+  ctx.checkpoint();
+  const newPage = (): void => {
+    page = [];
+    pages.push(page);
+    ctx.checkpoint();
+  };
+
+  let i = 0;
+  while (i < fragments.length) {
+    const fragment = fragments[i]!;
+    if (fragment.breakBefore === 'forced' && page.some(isContent)) newPage();
+    const content = page.filter(isContent);
+    const last = content[content.length - 1];
+    if (!last && fragment.discardable) {
+      page.push({ fragment, index: i, y: 0, height: 0 });
+      i += 1;
+      continue;
+    }
+    // Nothing is added at the top of a page: the gap counts only after content.
+    const y = last ? last.y + last.height + last.fragment.spaceAfter : 0;
+    if (y + fragment.height <= bodyHeight + EPSILON) {
+      page.push({ fragment, index: i, y, height: fragment.height });
+      i += 1;
+      continue;
+    }
+    if (!last) throw impossible('a part of the content is taller than the page body', fragment.path);
+
+    // When no break is allowed, a paragraph gives up its own widow or orphan mark on the line that does not
+    // fit and breaks right there. A hard `avoid` from a keep is never given up.
+    const at = breakIndex(page, fragment) ?? (fragment.soft ? page.length : undefined);
+    if (at === undefined) {
+      throw impossible('content kept together is taller than the page body', content[0]!.fragment.path);
+    }
+    if (at < page.length) {
+      i = page[at]!.index;
+      page.splice(at);
+    }
+    newPage();
+  }
+
+  // A page that ended up holding only page breaks or dropped spacers, after the last content.
+  while (pages.length > 1 && !pages[pages.length - 1]!.some(isContent)) pages.pop();
+  return pages;
+}
+
+/**
+ * Where the page breaks when `fragment` does not fit: `page.length` to break right before it, or the
+ * position of a placed fragment to move it and everything after it to the next page. Only positions with
+ * content before them on the page count, so the next page always starts later.
+ */
+function breakIndex(page: Placed[], fragment: Fragment): number | undefined {
+  if (fragment.breakBefore !== 'avoid') return page.length;
+  for (let at = page.length - 1; at > 0; at -= 1) {
+    if (page[at]!.fragment.breakBefore !== 'avoid' && page.slice(0, at).some(isContent)) return at;
+  }
+  return undefined;
+}
+
+type TextItem = Extract<Item, { kind: 'text' }>;
+
+/**
+ * Puts the page number and count into token runs and places each line that holds one again: the runs keep
+ * their order and the line keeps its alignment, with every run measured as drawn.
+ */
+function resolveTokens(items: Item[], pageNumber: number, pageCount: number, book: FontBook): Item[] {
+  const lines = new Map<TokenLine, number[]>();
+  items.forEach((item, index) => {
+    if (item.kind !== 'text' || !item.line) return;
+    const list = lines.get(item.line) ?? [];
+    list.push(index);
+    lines.set(item.line, list);
+  });
+  if (lines.size === 0) return items;
+
+  const out = [...items];
+  const widthOf = (item: TextItem, text: string): number => book.measure(item.face, text, item.size, item.features);
+  for (const [line, indexes] of lines) {
+    const runs = indexes.map((index) => out[index] as TextItem);
+    const offset = (width: number): number =>
+      line.align === 'right' ? line.width - width : line.align === 'center' ? (line.width - width) / 2 : 0;
+    const oldWidth = runs.reduce((sum, run) => sum + widthOf(run, run.text), 0);
+    const left = runs[0]!.x - offset(oldWidth);
+    const texts = runs.map((run) => {
+      if (!run.token) return run.text;
+      // The placeholder is `000`, followed by a hyphen when the line was hyphenated right after it.
+      return String(run.token === 'pageNumber' ? pageNumber : pageCount) + run.text.slice(3);
+    });
+    const widths = runs.map((run, k) => widthOf(run, texts[k]!));
+    let x = left + offset(widths.reduce((sum, w) => sum + w, 0));
+    indexes.forEach((index, k) => {
+      out[index] = { ...runs[k]!, text: texts[k]!, x };
+      x += widths[k]!;
+    });
+  }
+  return out;
+}

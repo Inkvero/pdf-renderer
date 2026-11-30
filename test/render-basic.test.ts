@@ -7,7 +7,8 @@ import { FontBook } from '../src/fonts.ts';
 import { RenderError } from '../src/errors.ts';
 import { render } from '../src/index.ts';
 import type { RenderResult } from '../src/index.ts';
-import { layoutDocument } from '../src/layout/blocks.ts';
+import { createLayoutContext } from '../src/layout/blocks.ts';
+import { paginate } from '../src/layout/paginate.ts';
 import type { Item } from '../src/layout/items.ts';
 import { validateDocument } from '../src/validate.ts';
 import { checkPdf, wordBoxes } from './support/checks.ts';
@@ -50,7 +51,7 @@ describe('render, basic document', () => {
 
     if (text !== '') {
       expect(text).toContain(SPECIAL);
-      const order = ['Abrechnung der Nebenkosten', SPECIAL, 'Bitte prüfen Sie', 'Seite 1', 'von 1', 'Hinweise', 'English'];
+      const order = ['Abrechnung der Nebenkosten', SPECIAL, 'Bitte prüfen Sie', 'Seite 1 von 1.', 'Hinweise', 'English'];
       const at = order.map((s) => text.indexOf(s));
       expect(at.every((i) => i >= 0)).toBe(true);
       expect([...at].sort((a, b) => a - b)).toEqual(at);
@@ -79,7 +80,8 @@ describe('render, basic document', () => {
     if (boxes === null) return;
 
     const book = new FontBook(fonts);
-    const laidOut = layoutDocument(validateDocument(document), book);
+    const doc = validateDocument(document);
+    const laidOut = paginate(doc, createLayoutContext(doc, book));
     const texts = laidOut.pages[0]!.items.filter((i): i is Extract<Item, { kind: 'text' }> => i.kind === 'text');
     // The first word of the heading and the bold run, both starting a text item.
     for (const word of ['Abrechnung', 'Bitte']) {
@@ -99,7 +101,7 @@ describe('render, layout and tags', () => {
   it('places blocks top to bottom from the top margin with tags in document order', () => {
     const { document, fonts } = basicFixture();
     const doc = validateDocument(document);
-    const laidOut = layoutDocument(doc, new FontBook(fonts));
+    const laidOut = paginate(doc, createLayoutContext(doc, new FontBook(fonts)));
     expect(laidOut.tags).toEqual([
       { id: 0, type: 'Document', parent: null, lang: 'de' },
       { id: 1, type: 'H1', parent: 0 },
@@ -136,13 +138,13 @@ describe('render, layout and tags', () => {
     await expectRenderError(render(document, { fonts }), 'DOCUMENT_INVALID', { path: 'style.font' });
   });
 
-  it('reports a missing glyph before layout', async () => {
+  it('reports a missing glyph', async () => {
     const { document, fonts } = variant((d) => d.content.push({ type: 'paragraph', content: ['日本'] }));
     await expectRenderError(render(document, { fonts }), 'MISSING_GLYPH', { char: 'U+65E5' });
   });
 
   it('refuses block types that are not supported yet', async () => {
-    const { document, fonts } = variant((d) => d.content.push({ type: 'spacer', height: 10 }));
+    const { document, fonts } = variant((d) => d.content.push({ type: 'line' }));
     await expectRenderError(render(document, { fonts }), 'DOCUMENT_INVALID', { path: 'content[4]' });
   });
 });

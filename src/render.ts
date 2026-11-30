@@ -4,8 +4,8 @@
 import { FontBook } from './fonts.ts';
 import type { FontInput } from './fonts.ts';
 import { sha256 } from './hash.ts';
-import { checkGlyphs, layoutDocument } from './layout/blocks.ts';
-import { resolveStyle } from './layout/style.ts';
+import { createLayoutContext } from './layout/blocks.ts';
+import { paginate } from './layout/paginate.ts';
 import { validateDocument } from './validate.ts';
 import { renderer } from './version.ts';
 import { PdfkitWriter } from './writer-pdfkit.ts';
@@ -38,9 +38,9 @@ export interface RenderResult {
 export async function render(document: unknown, options: RenderOptions): Promise<RenderResult> {
   const doc = validateDocument(document);
   const book = new FontBook(options.fonts);
-  resolveStyle(doc);
-  checkGlyphs(doc, book);
-  const laidOut = layoutDocument(doc, book);
+  // Glyphs are checked as text is laid out, on exactly the text that is drawn.
+  const ctx = createLayoutContext(doc, book, { checkpoint: () => {} });
+  const laidOut = paginate(doc, ctx);
   const pdf = await new PdfkitWriter().write(laidOut, {
     title: doc.meta.title,
     author: doc.meta.author,

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PDFDocument } from 'pdf-lib';
@@ -47,32 +47,39 @@ const withTool = async (name: string, check: () => Promise<void>): Promise<void>
   }
 };
 
-/** Writes the PDF to a fresh temporary directory, runs `fn` on it and removes the directory again. */
+/**
+ * Writes the PDF to a fresh temporary directory, runs `fn` on it and removes the directory again.
+ * The directory and file are readable by every user: the veraPDF container runs as its own unprivileged
+ * user, and on Linux it could not read a directory that `mkdtemp` creates with mode 0700.
+ */
 export const withPdfFile = async <T>(pdf: Uint8Array, fn: (dir: string, file: string) => Promise<T>): Promise<T> => {
   const dir = await mkdtemp(join(tmpdir(), 'inkvero-pdf-'));
   try {
+    await chmod(dir, 0o755);
     const file = join(dir, 'document.pdf');
-    await writeFile(file, pdf);
+    await writeFile(file, pdf, { mode: 0o644 });
+    await chmod(file, 0o644);
     return await fn(dir, file);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 };
 
-const fail = (what: string, output: string): never => {
-  throw new Error(`checkPdf: ${what}\n${output}`);
+/** Throws with both output streams of the tool, so a failure explains itself. */
+const fail = (what: string, { stdout, stderr }: Output = { stdout: '', stderr: '' }): never => {
+  throw new Error(`checkPdf: ${what}\n--- stdout\n${stdout}\n--- stderr\n${stderr}`);
 };
 
 /**
  * Checks a written PDF with independent tools and throws with the tool output when a check fails:
  * veraPDF validates PDF/A-2a, no refused name token occurs, poppler reports it tagged with every font
- * embedded, subset and with a Unicode map, and pdf-lib loads it and copies its pages.
+ * embedded, subset and with a Unicode map (and at least one font when there is text), and pdf-lib loads it and copies its pages.
  * Returns the `pdftotext -layout` text and the page count.
  */
 export async function checkPdf(pdf: Uint8Array): Promise<{ text: string; pageCount: number }> {
   const bytes = Buffer.from(pdf.buffer, pdf.byteOffset, pdf.byteLength).toString('latin1');
   for (const token of REFUSED) {
-    if (bytes.includes(token)) fail(`the refused name token ${token} occurs in the file`, '');
+    if (bytes.includes(token)) fail(`the refused name token ${token} occurs in the file`);
   }
 
   const copy = await PDFDocument.create();
@@ -85,37 +92,39 @@ export async function checkPdf(pdf: Uint8Array): Promise<{ text: string; pageCou
 
   await withPdfFile(pdf, async (dir, file) => {
     await withTool('veraPDF', async () => {
-      const { stdout } = await run('docker', [
+      const output = await run('docker', [
         'run', '--rm', '--platform', 'linux/amd64', '-v', `${dir}:/data:ro`,
         'verapdf/cli:latest', '--flavour', '2a', '--format', 'text', '/data/document.pdf',
       ], true);
-      if (!stdout.split('\n').some((line) => line.startsWith('PASS'))) fail('veraPDF does not report PASS', stdout);
+      if (!output.stdout.split('\n').some((line) => line.startsWith('PASS'))) fail('veraPDF does not report PASS', output);
     });
 
     await withTool('pdfinfo', async () => {
-      const { stdout } = await run('pdfinfo', [file]);
-      if (!/^Tagged:\s+yes$/m.test(stdout)) fail('pdfinfo does not report Tagged: yes', stdout);
+      const output = await run('pdfinfo', [file]);
+      const { stdout } = output;
+      if (!/^Tagged:\s+yes$/m.test(stdout)) fail('pdfinfo does not report Tagged: yes', output);
       const pagesLine = /^Pages:\s+(\d+)$/m.exec(stdout);
-      if (!pagesLine) fail('pdfinfo reports no page count', stdout);
+      if (!pagesLine) fail('pdfinfo reports no page count', output);
       pageCount = Number(pagesLine![1]);
     });
 
+    await withTool('pdftotext', async () => {
+      text = (await run('pdftotext', ['-layout', '-enc', 'UTF-8', file, '-'])).stdout;
+    });
+
     await withTool('pdffonts', async () => {
-      const { stdout } = await run('pdffonts', [file]);
+      const output = await run('pdffonts', [file]);
+      const { stdout } = output;
       const rows = stdout.split('\n').slice(2).filter((line) => line.trim() !== '');
-      if (rows.length === 0) fail('pdffonts lists no fonts', stdout);
+      if (rows.length === 0 && text.trim() !== '') fail('pdffonts lists no fonts for a page with text', output);
       for (const row of rows) {
         // name type encoding emb sub uni object ID; the type may contain spaces, so read from the right.
         const cols = row.trim().split(/\s+/);
         const [emb, sub, uni] = cols.slice(-5, -2);
         if (emb !== 'yes' || sub !== 'yes' || uni !== 'yes' || !/^[A-Z]{6}\+/.test(cols[0]!)) {
-          fail('a font is not embedded, subset and with a Unicode map', stdout);
+          fail('a font is not embedded, subset and with a Unicode map', output);
         }
       }
-    });
-
-    await withTool('pdftotext', async () => {
-      text = (await run('pdftotext', ['-layout', '-enc', 'UTF-8', file, '-'])).stdout;
     });
   });
 
