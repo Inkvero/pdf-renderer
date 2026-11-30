@@ -51,6 +51,30 @@ jobs:
       - name: Build
         run: npm run build
 
+      # The same input must give the same bytes on every supported Node version;
+      # the hashes job below compares these files.
+      - name: Fixture hashes
+        run: node scripts/print-hashes.mjs | tee hashes.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hashes-node-${{ matrix.node }}
+          path: hashes.txt
+
+  hashes:
+    name: Same bytes on every Node version
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: hashes-node-*
+
+      - name: Compare
+        run: |
+          cat hashes-node-*/hashes.txt
+          diff hashes-node-22/hashes.txt hashes-node-26/hashes.txt
+
   # Shows what merging would release, and dry-runs the publish.
   release:
     name: Release dry run
