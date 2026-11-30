@@ -67,6 +67,9 @@ function oneOf(value: unknown, path: string, allowed: readonly (string | number)
 
 function array(value: unknown, path: string): unknown[] {
   if (!Array.isArray(value)) fail(path, 'must be an array');
+  for (let i = 0; i < value.length; i++) {
+    if (!(i in value)) fail(`${path}[${i}]`, 'must not be missing');
+  }
   return value;
 }
 
@@ -74,13 +77,20 @@ function color(value: unknown, path: string): void {
   if (typeof value !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(value)) fail(path, 'must be a colour like #1a2b3c');
 }
 
-function size(value: unknown, path: string): void {
-  if (isObject(value)) {
-    const o = object(value, path, ['em']);
-    num(required(o, 'em', path), join(path, 'em'));
-  } else {
-    num(value, path);
-  }
+/** A length in points or `{ em }`; `positive` demands more than 0, otherwise 0 is allowed. */
+function size(positive: boolean): (value: unknown, path: string) => void {
+  const check = (value: unknown, path: string): void => {
+    const n = num(value, path, positive ? undefined : 0);
+    if (positive && n <= 0) fail(path, 'must be greater than 0');
+  };
+  return (value, path) => {
+    if (isObject(value)) {
+      const o = object(value, path, ['em']);
+      check(required(o, 'em', path), join(path, 'em'));
+    } else {
+      check(value, path);
+    }
+  };
 }
 
 /** Validates each optional field present on `o` with the given checker. */
@@ -94,7 +104,7 @@ function textStyle(o: Obj, path: string): void {
   optional(o, 'weight', path, (v, p) => oneOf(v, p, [400, 600, 700]));
   optional(o, 'italic', path, bool);
   optional(o, 'color', path, color);
-  optional(o, 'lineHeight', path, size);
+  optional(o, 'lineHeight', path, size(true));
   optional(o, 'features', path, (v, p) => {
     array(v, p).forEach((f, i) => str(f, `${p}[${i}]`));
   });
@@ -104,7 +114,7 @@ function textStyle(o: Obj, path: string): void {
 function paragraphStyle(o: Obj, path: string): void {
   textStyle(o, path);
   optional(o, 'align', path, (v, p) => oneOf(v, p, ALIGNS));
-  optional(o, 'spaceAfter', path, size);
+  optional(o, 'spaceAfter', path, size(false));
   optional(o, 'hyphenate', path, bool);
 }
 
@@ -153,8 +163,8 @@ function blocks(value: unknown, path: string, inCell: boolean): void {
 /** A row is a list of blocks, one block per cell. */
 function rowOfCells(value: unknown, path: string, columnCount: number, allowShort: boolean): void {
   const row = array(value, path);
-  if (row.length > columnCount || (row.length < columnCount && !allowShort)) {
-    fail(path, `must have ${allowShort ? 'at most ' : ''}${columnCount} cells, one per column`);
+  if (row.length > columnCount || (row.length < (allowShort ? 1 : columnCount))) {
+    fail(path, `must have ${allowShort ? '1 to ' : ''}${columnCount} cells, one per column`);
   }
   row.forEach((cell, i) => {
     block_(cell, `${path}[${i}]`, true);

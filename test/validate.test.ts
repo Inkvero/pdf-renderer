@@ -123,4 +123,34 @@ describe('validateDocument', () => {
     paged.page.margins.top = -1;
     expect(pathOf(paged)).toBe('page.margins.top');
   });
+
+  it('rejects an empty grid row', () => {
+    const doc = base();
+    doc.content = [{ type: 'grid', columns: [{ fr: 1 }], cells: [[]] }];
+    expect(pathOf(doc)).toBe('content[0].cells[0]');
+  });
+
+  it('rejects sparse arrays', () => {
+    const doc = base();
+    doc.content = new Array(3);
+    expect(pathOf(doc)).toBe('content[0]');
+    doc.content = [{ type: 'table', columns: [{ fr: 1 }, { fr: 1 }], rows: [new Array(2)] }];
+    expect(pathOf(doc)).toBe('content[0].rows[0][0]');
+  });
+
+  it('checks lineHeight and spaceAfter ranges', () => {
+    const doc = base();
+    for (const [key, value, bad] of [
+      ['lineHeight', -5, true],
+      ['lineHeight', { em: 0 }, true],
+      ['spaceAfter', -100, true],
+      ['spaceAfter', { em: -1 }, true],
+      ['lineHeight', { em: 1.4 }, false],
+      ['spaceAfter', 0, false],
+    ] as const) {
+      doc.content = [{ type: 'paragraph', content: ['x'], [key]: value }];
+      if (bad) expect(pathOf(doc)).toBe(`content[0].${key}${typeof value === 'object' ? '.em' : ''}`);
+      else expect(() => validateDocument(doc)).not.toThrow();
+    }
+  });
 });
