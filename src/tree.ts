@@ -69,8 +69,17 @@ export type Block =
   | { type: 'pageBreak' }
   | { type: 'spacer'; height: number };
 
+/**
+ * A header or footer, laid out on every page in the width of the page body as a pagination artifact.
+ * It may hold paragraphs, headings, groups and spacers.
+ */
 export interface Band {
   content: Block[];
+  /**
+   * In points, at least 0. For a header, the distance from the top page edge to the top of the band; for a
+   * footer, from the bottom page edge to the bottom of the band. Default: 0.4 times that margin.
+   */
+  offset?: number;
 }
 
 export interface PageSetup {

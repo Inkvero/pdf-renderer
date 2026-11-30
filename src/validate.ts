@@ -302,9 +302,30 @@ function block_(value: unknown, path: string, inCell: boolean): void {
   }
 }
 
+/** Block types that only make sense in the page flow, never in a header or footer. */
+const FLOW_ONLY = ['section', 'pageBreak', 'placed'];
+
+/** Refuses flow-only blocks anywhere inside already validated band content. */
+function bandBlocks(list: unknown[], path: string): void {
+  list.forEach((value, i) => {
+    const p = `${path}[${i}]`;
+    const o = value as Obj;
+    if (FLOW_ONLY.includes(o.type as string)) fail(p, `a ${String(o.type)} may not appear in a header or footer`);
+    if (Array.isArray(o.content)) bandBlocks(o.content, join(p, 'content'));
+    for (const key of ['header', 'rows', 'cells']) {
+      if (Array.isArray(o[key])) {
+        (o[key] as unknown[][]).forEach((row, r) => bandBlocks(row, `${join(p, key)}[${r}]`));
+      }
+    }
+  });
+}
+
 function band(value: unknown, path: string): void {
-  const o = object(value, path, ['content']);
-  blocks(required(o, 'content', path), join(path, 'content'), false);
+  const o = object(value, path, ['content', 'offset']);
+  const content = required(o, 'content', path);
+  blocks(content, join(path, 'content'), false);
+  bandBlocks(content as unknown[], join(path, 'content'));
+  optional(o, 'offset', path, (v, p) => num(v, p, 0));
 }
 
 /** True when `date` is `YYYY-MM-DD` and names a real calendar date. */
