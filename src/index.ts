@@ -40,3 +40,5 @@ export {
   table,
   text,
 } from './build.ts';
+export { FontBook } from './fonts.ts';
+export type { Face, FontInput } from './fonts.ts';
