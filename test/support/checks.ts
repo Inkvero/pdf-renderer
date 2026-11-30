@@ -17,11 +17,14 @@ interface Output {
 
 class ToolMissing extends Error {}
 
-/** Runs a tool with an argument array. A tool that is not installed (or a docker without a daemon) is `ToolMissing`. */
-const run = (file: string, args: string[]): Promise<Output> =>
+/**
+ * Runs a tool with an argument array. A tool that is not installed (or a docker without a daemon) is
+ * `ToolMissing`; a non-zero exit is an error unless `anyExit` is set.
+ */
+const run = (file: string, args: string[], anyExit = false): Promise<Output> =>
   new Promise((resolve, reject) => {
     execFile(file, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
-      if (error) {
+      if (error && !(anyExit && typeof error.code === 'number')) {
         const missing =
           (error as NodeJS.ErrnoException).code === 'ENOENT' ||
           (file === 'docker' && /Cannot connect to the Docker daemon/i.test(stderr));
@@ -85,7 +88,7 @@ export async function checkPdf(pdf: Uint8Array): Promise<{ text: string; pageCou
       const { stdout } = await run('docker', [
         'run', '--rm', '--platform', 'linux/amd64', '-v', `${dir}:/data:ro`,
         'verapdf/cli:latest', '--flavour', '2a', '--format', 'text', '/data/document.pdf',
-      ]);
+      ], true);
       if (!stdout.split('\n').some((line) => line.startsWith('PASS'))) fail('veraPDF does not report PASS', stdout);
     });
 
