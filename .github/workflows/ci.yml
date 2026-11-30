@@ -78,8 +78,13 @@ jobs:
 
       - run: npm run build
 
+      # A private package (before the first release) cannot be published, not even as a dry run.
       - name: npm publish --dry-run
         run: |
+          if [ "$(node -p "require('./package.json').private === true")" = "true" ]; then
+            echo "package is private: no publish dry run"
+            exit 0
+          fi
           name="$(node -p "require('./package.json').name")"
           version="$(node -p "require('./package.json').version")"
           tag=latest

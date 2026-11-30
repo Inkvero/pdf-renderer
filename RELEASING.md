@@ -4,6 +4,10 @@
 
 One package is published, `@inkvero/pdf-renderer`, from the repository root. Its changelog is `CHANGELOG.md`.
 
+## Before the first release
+
+The package is marked `"private": true` so that nothing is published by accident: a push to `main` reports "no release" and creates no tag. The first release removes `"private": true` in the same pull request that sets the version to `0.1.0`.
+
 ## 1. Add a changeset to your pull request
 
 Every pull request that changes the published package adds a changeset:
@@ -84,7 +88,7 @@ Trusted publishing checks the **workflow file name** (`release.yml`) and the env
 
 Trusted publishing is configured on npmjs.com, not in this repository, and only for a package that already exists there. So the very first version, `0.1.0`, is published once by hand, and everything after it goes through the flow above. Until then, the version in `package.json` is `0.0.0`; the first release pull request (a changeset, then `npm run version-packages`) makes it `0.1.0`.
 
-1. First version, from a maintainer's terminal on an up-to-date `main` (npm asks for two-factor authentication):
+1. First version, from a maintainer's terminal on an up-to-date `main`, after the release pull request has removed `"private": true` (npm asks for two-factor authentication):
 
    ```sh
    npm ci && npm run typecheck && npm run lint && npm test && npm run build
