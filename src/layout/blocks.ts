@@ -36,6 +36,8 @@ export interface Fragment {
    * page and the fragment before it carries the same array, these are placed above it first.
    */
   repeat?: Fragment[];
+  /** Named instead of `path` when a run of fragments kept together from this one fits on no page. */
+  keepPath?: string;
 }
 
 /** The structure element new tags go under. Created on first use, so an empty section leaves no tag. */

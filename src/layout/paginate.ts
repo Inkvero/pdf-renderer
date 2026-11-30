@@ -146,13 +146,18 @@ function flow(fragments: Fragment[], bodyHeight: number, ctx: LayoutContext): Pl
       i += 1;
       continue;
     }
+    // Too tall for any page: named by its own path, whatever it is kept with.
+    if (fragment.height > bodyHeight + EPSILON) {
+      throw impossible('a part of the content is taller than the page body', fragment.path);
+    }
     if (!last) throw impossible('a part of the content is taller than the page body', fragment.path);
 
     // When no break is allowed, a paragraph gives up its own widow or orphan mark on the line that does not
     // fit and breaks right there. A hard `avoid` from a keep is never given up.
     const at = breakIndex(page, fragment) ?? (fragment.soft ? page.length : undefined);
     if (at === undefined) {
-      throw impossible('content kept together is taller than the page body', content[0]!.fragment.path);
+      const first = content[0]!.fragment;
+      throw impossible('content kept together is taller than the page body', first.keepPath ?? first.path);
     }
     if (at < page.length) {
       i = page[at]!.index;

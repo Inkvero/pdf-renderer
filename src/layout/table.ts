@@ -187,6 +187,8 @@ export function layoutTable(block: TableBlock, width: number, ctx: LayoutContext
   const rows = block.rows.map((cells, r) => layRow(cells, 'TD', `${ctx.path}.rows[${r}]`, rules));
 
   heads.slice(1).forEach(avoidBreak);
+  // The header rows are kept with each other and with the first row: when that fails, the table is named.
+  for (const head of heads) head.keepPath = ctx.path;
   if (heads.length > 0 && rows.length > 0) {
     avoidBreak(rows[0]!);
     const repeat = heads.map((head): Fragment => ({ ...head, items: head.items.map(asLayoutArtifact), path: ctx.path }));

@@ -226,6 +226,18 @@ describe('table, pages', () => {
     // Also on a continuation page, where the header would be drawn above it.
     error = layoutError(() => lay([table({ columns: [{ fr: 1 }], header: [[p('Kopf')]], rows: [[p('kurz')], [tall]] })]));
     expect(error.details).toMatchObject({ path: 'content[0].rows[1]' });
+    // The first row, kept with the header above it.
+    error = layoutError(() => lay([table({ columns: [{ fr: 1 }], header: [[p('Kopf')]], rows: [[tall]] })]));
+    expect(error.details).toMatchObject({ path: 'content[0].rows[0]' });
+  });
+
+  it('throws LAYOUT_IMPOSSIBLE with the table path when the header and the first row never fit on one page', () => {
+    // Each fits alone (56 and 112 pt of 160), together they do not.
+    const header = [[p('Kopf 1\nKopf 2\nKopf 3\nKopf 4')]];
+    const rows = [[p(Array.from({ length: 8 }, (_, i) => `Zeile ${i + 1}`).join('\n'))]];
+    const error = layoutError(() => lay([p('Vorher'), table({ columns: [{ fr: 1 }], inset: 0, header, rows })]));
+    expect(error.code).toBe('LAYOUT_IMPOSSIBLE');
+    expect(error.details).toMatchObject({ path: 'content[1]' });
   });
 
   it('throws LAYOUT_IMPOSSIBLE with the table path when the header and a row never fit on one page', () => {
