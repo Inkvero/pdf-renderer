@@ -1,11 +1,9 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import pkg from '../package.json' with { type: 'json' };
-
-/** The version of this package. */
-export const version: string = pkg.version;
-
+export { version } from './version.ts';
+export { render } from './render.ts';
+export type { Limits, RenderOptions, RenderResult } from './render.ts';
 export { RenderError } from './errors.ts';
 export type { RenderErrorCode } from './errors.ts';
 export { A4, mm } from './units.ts';
