@@ -71,7 +71,8 @@ export type Block =
 
 /**
  * A header or footer, laid out on every page in the width of the page body as a pagination artifact.
- * It may hold paragraphs, headings, groups and spacers.
+ * It may hold paragraphs, headings, groups, spacers and grids; tables, sections, page breaks and placed
+ * blocks are refused.
  */
 export interface Band {
   content: Block[];

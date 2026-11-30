@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { RenderError } from '../src/errors.ts';
 import { FontBook } from '../src/fonts.ts';
 import {
+  grid,
   group,
   heading,
   pageBreak,
@@ -15,6 +16,7 @@ import {
   render,
   section,
   spacer,
+  table,
 } from '../src/index.ts';
 import { createLayoutContext } from '../src/layout/blocks.ts';
 import type { Item, LaidOut, Page } from '../src/layout/items.ts';
@@ -378,6 +380,14 @@ describe('validateDocument, bands', () => {
     expect(invalidPath({ footer: { content: [group([pageBreak()])] } })).toBe('page.footer.content[0].content[0]');
     const placedBlock = { type: 'placed', x: 0, y: 0, width: 10, height: 10, content: [] };
     expect(invalidPath({ firstFooter: { content: [placedBlock] } })).toBe('page.firstFooter.content[0]');
+  });
+
+  it('accepts a grid inside a band and refuses a table there, also nested', () => {
+    const cells = [[paragraph(['Kopf'])]];
+    expect(() => validateDocument(documentOf([], { header: { content: [grid({ columns: [{ fr: 1 }], cells })] } }))).not.toThrow();
+    const tableBlock = table({ columns: [{ fr: 1 }], rows: [] });
+    expect(invalidPath({ header: { content: [tableBlock] } })).toBe('page.header.content[0]');
+    expect(invalidPath({ footer: { content: [group([tableBlock])] } })).toBe('page.footer.content[0].content[0]');
   });
 });
 
