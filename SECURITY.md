@@ -1,0 +1,25 @@
+# Security policy
+
+## Reporting a vulnerability
+
+**Please do not report security problems in public issues, discussions or pull requests.**
+
+Report them privately through GitHub: go to the repository's [Security tab](https://github.com/Inkvero/pdf-renderer/security) and choose **Report a vulnerability** ([direct link](https://github.com/Inkvero/pdf-renderer/security/advisories/new)). This opens a private security advisory that only the maintainers can see.
+
+Please include:
+
+- the package version, or the commit;
+- the Node.js version and operating system;
+- what an attacker can achieve, and the steps to reproduce it;
+- if possible, a minimal input that demonstrates the problem.
+
+We will acknowledge the report within a few working days, keep you informed while we investigate, and credit you in the advisory once a fix is released, unless you prefer not to be named.
+
+## Supported versions
+
+There has been no release yet. Until 1.0, security fixes go into the latest published version only. After 1.0, the latest minor release of the current major version receives security fixes.
+
+| Version | Supported |
+| --- | --- |
+| Latest release | Yes |
+| Older releases | No |

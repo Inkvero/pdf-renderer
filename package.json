@@ -1,0 +1,64 @@
+{
+  "name": "@inkvero/pdf-renderer",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A Node library that lays out a plain document description and writes deterministic, tagged PDF/A-2a.",
+  "license": "Apache-2.0",
+  "author": "Afzal Ahmad",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Inkvero/pdf-renderer.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Inkvero/pdf-renderer/issues"
+  },
+  "homepage": "https://github.com/Inkvero/pdf-renderer#readme",
+  "keywords": [
+    "pdf",
+    "pdf/a",
+    "pdf-a",
+    "accessibility",
+    "tagged-pdf",
+    "layout",
+    "document"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.mjs",
+  "module": "./dist/index.mjs",
+  "types": "./dist/index.d.mts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "default": "./dist/index.mjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsdown",
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "oxlint src test scripts",
+    "test": "vitest run",
+    "test:release": "node --test \"scripts/*.test.mjs\"",
+    "version-packages": "changeset version && npm install --package-lock-only --no-audit --no-fund"
+  },
+  "devDependencies": {
+    "@changesets/cli": "3.1.0",
+    "@types/node": "26.6.11",
+    "oxlint": "1.95.0",
+    "tsdown": "0.23.7",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}
