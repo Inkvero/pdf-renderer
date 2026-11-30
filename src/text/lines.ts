@@ -141,6 +141,7 @@ export function breakLines(runs: Run[], maxWidth: number, opts: BreakOptions): L
     let best = -1;
     for (let cut = start + charLength(start); cut <= stop; cut += charLength(cut)) {
       if (cut < stop && !canCutAt(cut)) continue;
+      if (contentEnd(start, cut) === start) continue;
       if (first === -1) first = cut;
       if (cut < stop && fits(start, cut, false)) best = cut;
       else break;
@@ -162,11 +163,16 @@ export function breakLines(runs: Run[], maxWidth: number, opts: BreakOptions): L
       const { position, required } = breaks[k]!;
       const soft = all[position - 1] === SOFT_HYPHEN;
       if (!fits(pos, position, soft)) break;
+      // Leading spaces alone are not a line: extend to the first word.
+      if (!required && contentEnd(pos, position) === pos) continue;
       end = position;
       hyphen = soft;
       if (required) break;
     }
-    if (k < breaks.length && end !== breaks[k]!.position) {
+    if (k === breaks.length && end === -1) {
+      // Nothing but spaces up to the end of the text.
+      end = all.length;
+    } else if (k < breaks.length && end !== breaks[k]!.position) {
       // The segment ending at breaks[k] does not fit.
       const segStart = end === -1 ? pos : end;
       const segEnd = breaks[k]!.position;

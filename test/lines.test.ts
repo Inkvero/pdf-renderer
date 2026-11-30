@@ -104,6 +104,22 @@ describe('breakLines', () => {
     expect(lines[0]!.width).toBe(width('aaa'));
   });
 
+  it('gives no empty line when leading spaces leave no room for the first word', () => {
+    const max = width('abc') + 1;
+    expect(width('   abc')).toBeGreaterThan(max);
+    for (const text of ['   abc def', 'x\n   abc def']) {
+      const lines = lay([run(text)], max);
+      for (const line of lines) {
+        expect(line.runs.length).toBeGreaterThan(0);
+        expect(line.width).toBeLessThanOrEqual(max);
+      }
+      expect(lines.map(textOf).join('').replace(/ /g, '')).toBe(text.replace(/[ \n]/g, ''));
+      expect(lines.some((l) => textOf(l).startsWith('   '))).toBe(true);
+    }
+    expect(lay([run('   ')], max).map(textOf)).toEqual(['']);
+    expect(lay([run('x\n   ')], max).map(textOf)).toEqual(['x', '']);
+  });
+
   it('keeps inner spaces', () => {
     expect(textOf(lay([run('a  b')], 200)[0]!)).toBe('a  b');
   });
