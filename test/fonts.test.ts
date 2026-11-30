@@ -84,6 +84,14 @@ describe('FontBook', () => {
     expect(book.measure(regular, 'a­b', 10)).toBeCloseTo(book.measure(regular, 'ab', 10), 6);
   });
 
+  it('removes the invisible characters from visible text', () => {
+    expect(book.visibleText('a­b​c‌d‍e⁠f')).toBe('abcdef');
+    expect(book.visibleText('10 000 km\n')).toBe('10 000 km\n');
+    expect(book.visibleText('')).toBe('');
+    const text = 'Be­triebs​kosten';
+    expect(book.measure(regular, text, 10)).toBe(book.measure(regular, book.visibleText(text), 10));
+  });
+
   it('cleans text', () => {
     expect(book.cleanText('a\tb\r\nc')).toBe('a b\nc');
     expect(book.cleanText('a\u0000b\u0007c\u001Fd')).toBe('abcd');

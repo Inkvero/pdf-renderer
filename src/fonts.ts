@@ -50,14 +50,6 @@ const parse = (input: FontInput): Font => {
   return parsed;
 };
 
-const withoutInvisible = (text: string): string => {
-  let out = '';
-  for (const ch of text) {
-    if (!INVISIBLE.has(ch.codePointAt(0) as number)) out += ch;
-  }
-  return out;
-};
-
 /** Registered faces, with measuring and glyph checks. Holds no state that changes while measuring. */
 export class FontBook {
   readonly #faces = new Map<string, Face>();
@@ -97,13 +89,25 @@ export class FontBook {
 
   /** Advance width in points, with kerning and standard ligatures; `features` are extra OpenType tags. */
   measure(face: Face, text: string, size: number, features: string[] = []): number {
-    const visible = withoutInvisible(text);
+    const visible = this.visibleText(text);
     if (visible === '') return 0;
     const font = face._font as Font;
     const run = font.layout(visible, features.length > 0 ? features : undefined);
     let units = 0;
     for (const position of run.positions) units += position.xAdvance;
     return (units / font.unitsPerEm) * size;
+  }
+
+  /**
+   * The text as it is drawn: soft hyphen (U+00AD) and the zero-width characters U+200B, U+200C, U+200D
+   * and U+2060 are removed. `measure` measures exactly this string.
+   */
+  visibleText(text: string): string {
+    let out = '';
+    for (const ch of text) {
+      if (!INVISIBLE.has(ch.codePointAt(0) as number)) out += ch;
+    }
+    return out;
   }
 
   /** Tab becomes a space, carriage returns and other control characters are removed, newlines stay. */
