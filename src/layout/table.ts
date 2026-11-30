@@ -1,0 +1,225 @@
+// Copyright 2026 The Inkvero Authors
+// SPDX-License-Identifier: Apache-2.0
+
+import { RenderError } from '../errors.ts';
+import type { FontBook } from '../fonts.ts';
+import type { Block, Column } from '../tree.ts';
+import { avoidBreak, layoutBlock, naturalWidth } from './blocks.ts';
+import type { Fragment, LayoutContext, TagParent } from './blocks.ts';
+import { translate } from './items.ts';
+import type { Item } from './items.ts';
+import { spaceAfterOf } from './style.ts';
+
+type TableBlock = Extract<Block, { type: 'table' }>;
+type GridBlock = Extract<Block, { type: 'grid' }>;
+
+/** Rounding slack when comparing lengths. */
+const EPSILON = 1e-6;
+/** Padding inside table cells when a table sets no `inset`. */
+const DEFAULT_INSET = 2;
+const RULE = { thickness: 0.3, color: '#000000' };
+
+/** Where the columns of a table or grid go, relative to its left edge. */
+interface Geometry {
+  columns: Column[];
+  /** Left edge of each column. */
+  x: number[];
+  /** Width each cell's content is laid out in: the column width less the inset on both sides. */
+  inner: number[];
+  /** From the left edge of the first column to the right edge of the last. */
+  total: number;
+  inset: number;
+}
+
+const sum = (values: number[]): number => values.reduce((a, b) => a + b, 0);
+
+/**
+ * Column widths within `width`: fixed columns take their width, `auto` columns the natural width of their
+ * widest cell plus the inset on both sides (all shrunk by one factor when they do not fit next to the fixed
+ * columns), and `fr` columns share what is left in proportion. Without an `fr` column the table is only as
+ * wide as its columns. Never wider than `width`.
+ */
+function columnGeometry(
+  columns: Column[],
+  rows: Block[][],
+  width: number,
+  inset: number,
+  gutter: number,
+  ctx: LayoutContext,
+): Geometry {
+  const impossible = (message: string): RenderError => new RenderError('LAYOUT_IMPOSSIBLE', message, { path: ctx.path });
+  const widestCell = (c: number): number => Math.max(0, ...rows.map((row) => (row[c] ? naturalWidth(row[c], ctx) : 0)));
+
+  const gutters = gutter * Math.max(0, columns.length - 1);
+  const fixed = sum(columns.map((col) => ('width' in col ? col.width : 0)));
+  if (fixed + gutters > width + EPSILON) {
+    throw impossible('the fixed columns and gutters are wider than the space available');
+  }
+  const room = width - fixed - gutters;
+  const natural = columns.map((col, c) => ('auto' in col ? widestCell(c) : 0));
+  const autoTotal = sum(columns.map((col, c) => ('auto' in col ? natural[c]! + 2 * inset : 0)));
+  const shrink = autoTotal > room + EPSILON ? room / autoTotal : 1;
+  const rest = Math.max(0, room - autoTotal * shrink);
+  const frTotal = sum(columns.map((col) => ('fr' in col ? col.fr : 0)));
+
+  const x: number[] = [];
+  const inner: number[] = [];
+  let left = 0;
+  columns.forEach((col, c) => {
+    let w: number;
+    if ('width' in col) w = col.width;
+    else if ('fr' in col) w = (rest * col.fr) / frTotal;
+    else w = (natural[c]! + 2 * inset) * shrink;
+    if (w <= 2 * inset + EPSILON && rows.some((row) => row[c] && naturalWidth(row[c], ctx) > 0)) {
+      throw impossible(`column ${c + 1} has no room for its content`);
+    }
+    x.push(left);
+    // An unshrunk auto column holds its widest cell exactly, without rounding in between.
+    inner.push('auto' in col && shrink === 1 ? natural[c]! : Math.max(0, w - 2 * inset));
+    left += w + gutter;
+  });
+  const total = columns.length > 0 ? left - gutter : 0;
+  return { columns, x, inner, total, inset };
+}
+
+/** The right edge of what an item draws. */
+function rightEdge(item: Item, book: FontBook): number {
+  switch (item.kind) {
+    case 'text':
+      return item.x + book.measure(item.face, item.text, item.size, item.features);
+    case 'rect':
+    case 'png':
+      return item.x + item.width;
+    case 'line':
+      return Math.max(item.x1, item.x2);
+    case 'path':
+      // Paths are sized by the block that draws them; none is drawn in a cell yet.
+      return 0;
+  }
+}
+
+/** A cell's block laid out in `inner` width, its fragments stacked: items relative to the content box. */
+function layoutCell(block: Block, inner: number, ctx: LayoutContext): { items: Item[]; height: number } {
+  // A cell is never split: breaks and keeps inside it do not apply.
+  const fragments = layoutBlock(block, inner, ctx);
+  const items: Item[] = [];
+  let y = 0;
+  fragments.forEach((fragment, index) => {
+    if (index > 0) y += fragments[index - 1]!.spaceAfter;
+    for (const item of fragment.items) {
+      // A glyph wider than a narrow column would be drawn across its edge.
+      if (rightEdge(item, ctx.book) > inner + EPSILON) {
+        throw new RenderError('LAYOUT_IMPOSSIBLE', 'the content of a cell is wider than its column', { path: ctx.path });
+      }
+      items.push(translate(item, 0, y));
+    }
+    y += fragment.height;
+  });
+  return { items, height: y };
+}
+
+/**
+ * One row: each cell laid out in its column, top-aligned below the inset, with the column's `align` as the
+ * default for its text. `parentOf` gives the structure element each cell's content goes under, in order.
+ */
+function layoutRow(
+  cells: Block[],
+  geometry: Geometry,
+  ctx: LayoutContext,
+  path: string,
+  parentOf: () => TagParent,
+): { items: Item[]; height: number } {
+  const { columns, x, inner, inset } = geometry;
+  const items: Item[] = [];
+  let height = 0;
+  cells.forEach((block, c) => {
+    const align = columns[c]!.align;
+    const cell = layoutCell(block, inner[c]!, {
+      ...ctx,
+      path: `${path}[${c}]`,
+      style: align !== undefined ? { ...ctx.style, align } : ctx.style,
+      parent: parentOf(),
+    });
+    for (const item of cell.items) items.push(translate(item, x[c]! + inset, inset));
+    height = Math.max(height, cell.height);
+  });
+  return { items, height: height + 2 * inset };
+}
+
+/** The item as a layout artifact, for header rows drawn again on a continuation page. */
+const asLayoutArtifact = (item: Item): Item => {
+  if (!('tag' in item)) return item;
+  const copy: Record<string, unknown> = { ...item, artifact: 'layout' };
+  delete copy.tag;
+  return copy as Item;
+};
+
+/**
+ * One unbreakable fragment per header row and per body row, tagged `Table` > `TR` > `TH` or `TD`. The
+ * header rows stay together and with the first body row, and are drawn again as artifacts above the rows
+ * on each page the table continues on.
+ */
+export function layoutTable(block: TableBlock, width: number, ctx: LayoutContext): Fragment[] {
+  const header = block.header ?? [];
+  if (header.length === 0 && block.rows.length === 0) return [];
+  const inset = block.inset ?? DEFAULT_INSET;
+  const geometry = columnGeometry(block.columns, [...header, ...block.rows], width, inset, block.gutter ?? 0, ctx);
+  const table = ctx.artifact ? undefined : ctx.newTag('Table', ctx.parent.id());
+
+  const layRow = (cells: Block[], cellType: 'TH' | 'TD', path: string, rule: boolean): Fragment => {
+    const row = table === undefined ? undefined : ctx.newTag('TR', table);
+    // Every cell gets its element, an empty one too, so the table keeps its shape.
+    const parentOf = (): TagParent => {
+      if (row === undefined) return ctx.parent;
+      const id = ctx.newTag(cellType, row);
+      return { lang: ctx.parent.lang, id: () => id };
+    };
+    const { items, height } = layoutRow(cells, geometry, ctx, path, parentOf);
+    if (rule) {
+      const y = height - RULE.thickness / 2;
+      items.push({ kind: 'line', x1: 0, y1: y, x2: geometry.total, y2: y, ...RULE, artifact: 'layout' });
+    }
+    return { height, items, breakBefore: 'allowed', spaceAfter: 0, path };
+  };
+
+  const rules = block.rules === true;
+  const heads = header.map((cells, r) => layRow(cells, 'TH', `${ctx.path}.header[${r}]`, rules && r === header.length - 1));
+  const rows = block.rows.map((cells, r) => layRow(cells, 'TD', `${ctx.path}.rows[${r}]`, rules));
+
+  heads.slice(1).forEach(avoidBreak);
+  if (heads.length > 0 && rows.length > 0) {
+    avoidBreak(rows[0]!);
+    const repeat = heads.map((head): Fragment => ({ ...head, items: head.items.map(asLayoutArtifact), path: ctx.path }));
+    for (const row of rows) row.repeat = repeat;
+  }
+  // The last `keepLastRows` rows go on one page together.
+  const keep = Math.min(Math.floor(block.keepLastRows ?? 0), rows.length);
+  if (keep > 1) rows.slice(rows.length - keep + 1).forEach(avoidBreak);
+
+  const fragments = [...heads, ...rows];
+  fragments[fragments.length - 1]!.spaceAfter = spaceAfterOf(ctx.style);
+  return fragments;
+}
+
+/** One unbreakable fragment with the cells row by row; their content is tagged under the current parent. */
+export function layoutGrid(block: GridBlock, width: number, ctx: LayoutContext): Fragment[] {
+  if (block.cells.length === 0) return [];
+  const geometry = columnGeometry(block.columns, block.cells, width, 0, block.gutter ?? 0, ctx);
+  const items: Item[] = [];
+  let y = 0;
+  block.cells.forEach((cells, r) => {
+    const row = layoutRow(cells, geometry, ctx, `${ctx.path}.cells[${r}]`, () => ctx.parent);
+    for (const item of row.items) items.push(translate(item, 0, y));
+    y += row.height;
+  });
+  return [{ height: y, items, breakBefore: 'allowed', spaceAfter: spaceAfterOf(ctx.style), path: ctx.path }];
+}
+
+/** A grid's natural width: fixed columns at their width, the others at their widest cell, plus gutters. */
+export function gridNaturalWidth(block: GridBlock, ctx: LayoutContext): number {
+  const { columns, cells } = block;
+  const widths = columns.map((col, c) =>
+    'width' in col ? col.width : Math.max(0, ...cells.map((row) => (row[c] ? naturalWidth(row[c], ctx) : 0))),
+  );
+  return sum(widths) + (block.gutter ?? 0) * Math.max(0, columns.length - 1);
+}

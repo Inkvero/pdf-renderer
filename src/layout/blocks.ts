@@ -9,6 +9,7 @@ import type { Block, DocumentNode } from '../tree.ts';
 import type { Item, ResolvedAssets, TagNode, TagRef, TagType, TokenLine } from './items.ts';
 import { documentStyle, resolveStyle, spaceAfterOf } from './style.ts';
 import type { ResolvedStyle } from './style.ts';
+import { gridNaturalWidth, layoutGrid, layoutTable } from './table.ts';
 
 /**
  * A piece of a block that pagination places as a whole: a line of a paragraph, a table row, an image.
@@ -30,6 +31,11 @@ export interface Fragment {
   keepWithNext?: true;
   /** Dropped (laid out with height 0) when it would be the first thing on a page, like a spacer. */
   discardable?: true;
+  /**
+   * Shared, as the same array, by the rows of one table: its header rows as artifacts. When a row starts a
+   * page and the fragment before it carries the same array, these are placed above it first.
+   */
+  repeat?: Fragment[];
 }
 
 /** The structure element new tags go under. Created on first use, so an empty section leaves no tag. */
@@ -106,8 +112,41 @@ export function layoutBlock(block: Block, width: number, ctx: LayoutContext): Fr
       return [{ height: 0, items: [], breakBefore: 'forced', spaceAfter: 0, path: ctx.path }];
     case 'spacer':
       return [{ height: block.height, items: [], breakBefore: 'allowed', spaceAfter: 0, path: ctx.path, discardable: true }];
+    case 'table':
+      return layoutTable(block, width, ctx);
+    case 'grid':
+      return layoutGrid(block, width, ctx);
     default:
       throw new RenderError('DOCUMENT_INVALID', 'block type not supported yet', { path: ctx.path });
+  }
+}
+
+/**
+ * The width a block takes when nothing limits it, used for `auto` table and grid columns: the widest line
+ * of a paragraph or heading between forced breaks, the widest block of a group or section, a grid's
+ * columns at their natural widths. Block types without a natural width count as 0.
+ */
+export function naturalWidth(block: Block, ctx: LayoutContext): number {
+  switch (block.type) {
+    case 'paragraph':
+    case 'heading': {
+      const style = resolveStyle(ctx.style, block);
+      const lines = breakLines(runsOf(block, ctx), Infinity, {
+        align: 'left',
+        lineHeight: style.lineHeight,
+        hyphenate: false,
+        book: ctx.book,
+        fallback: { face: faceOf(ctx.book, style), size: style.size },
+      });
+      return Math.max(0, ...lines.map((line) => line.width));
+    }
+    case 'group':
+    case 'section':
+      return Math.max(0, ...block.content.map((child) => naturalWidth(child, ctx)));
+    case 'grid':
+      return gridNaturalWidth(block, ctx);
+    default:
+      return 0;
   }
 }
 
