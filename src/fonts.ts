@@ -1,0 +1,138 @@
+// Copyright 2026 The Inkvero Authors
+// SPDX-License-Identifier: Apache-2.0
+
+import * as fontkit from 'fontkit';
+import type { Font } from 'fontkit';
+import { RenderError } from './errors.ts';
+
+export interface FontInput {
+  family: string;
+  weight: 400 | 600 | 700;
+  style: 'normal' | 'italic';
+  data: Uint8Array;
+}
+
+export interface Face {
+  /** Unique name of this face, for example `Inter-600-italic`. */
+  readonly key: string;
+  /** The font file bytes exactly as they were supplied. */
+  readonly data: Uint8Array;
+  /** Distance from the baseline to the top of the line, in points. */
+  ascent(size: number): number;
+  /** Distance from the baseline to the bottom of the line, in points (positive). */
+  descent(size: number): number;
+  /** @internal The parsed font; opaque to callers. */
+  readonly _font: unknown;
+}
+
+/** Characters that take no space and are never reported as missing. */
+const INVISIBLE = new Set([0x00ad, 0x200b, 0x200c, 0x200d, 0x2060]);
+
+const keyOf = (family: string, weight: number, italic: boolean): string =>
+  `${family}-${weight}-${italic ? 'italic' : 'normal'}`;
+
+const invalid = (family: string, reason: string): RenderError =>
+  new RenderError('DOCUMENT_INVALID', `Font "${family}" cannot be used: ${reason}.`, {
+    family,
+    reason,
+  });
+
+const parse = (input: FontInput): Font => {
+  let parsed: ReturnType<typeof fontkit.create>;
+  try {
+    parsed = fontkit.create(input.data);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw invalid(input.family, `the file could not be read (${detail})`);
+  }
+  if ('fonts' in parsed) throw invalid(input.family, 'font collection');
+  if ('fvar' in parsed.directory.tables) throw invalid(input.family, 'variable font');
+  return parsed;
+};
+
+/** Registered faces, with measuring and glyph checks. Holds no state that changes while measuring. */
+export class FontBook {
+  readonly #faces = new Map<string, Face>();
+
+  constructor(fonts: FontInput[]) {
+    for (const input of fonts) {
+      const key = keyOf(input.family, input.weight, input.style === 'italic');
+      if (this.#faces.has(key)) {
+        throw new RenderError('DOCUMENT_INVALID', `Font face ${key} is registered twice.`, {
+          family: input.family,
+          reason: 'duplicate face',
+        });
+      }
+      const font = parse(input);
+      const upem = font.unitsPerEm;
+      this.#faces.set(key, {
+        key,
+        data: input.data,
+        ascent: (size) => (font.ascent / upem) * size,
+        descent: (size) => (Math.abs(font.descent) / upem) * size,
+        _font: font,
+      });
+    }
+  }
+
+  face(family: string, weight: number, italic: boolean): Face {
+    const found = this.#faces.get(keyOf(family, weight, italic));
+    if (!found) {
+      throw new RenderError(
+        'DOCUMENT_INVALID',
+        `No font face registered for ${keyOf(family, weight, italic)}.`,
+        { family, weight, italic },
+      );
+    }
+    return found;
+  }
+
+  /** Advance width in points, with kerning and standard ligatures; `features` are extra OpenType tags. */
+  measure(face: Face, text: string, size: number, features: string[] = []): number {
+    const visible = this.visibleText(text);
+    if (visible === '') return 0;
+    const font = face._font as Font;
+    const run = font.layout(visible, features.length > 0 ? features : undefined);
+    let units = 0;
+    for (const position of run.positions) units += position.xAdvance;
+    return (units / font.unitsPerEm) * size;
+  }
+
+  /**
+   * The text as it is drawn: soft hyphen (U+00AD) and the zero-width characters U+200B, U+200C, U+200D
+   * and U+2060 are removed. `measure` measures exactly this string.
+   */
+  visibleText(text: string): string {
+    let out = '';
+    for (const ch of text) {
+      if (!INVISIBLE.has(ch.codePointAt(0) as number)) out += ch;
+    }
+    return out;
+  }
+
+  /** Tab becomes a space, carriage returns and other control characters are removed, newlines stay. */
+  cleanText(text: string): string {
+    let out = '';
+    for (const ch of text) {
+      if (ch === '\t') out += ' ';
+      else if (ch === '\n' || ch >= ' ') out += ch;
+    }
+    return out;
+  }
+
+  /** Throws MISSING_GLYPH for the first character the face has no glyph for. */
+  assertGlyphs(face: Face, text: string): void {
+    for (const ch of text) {
+      const codePoint = ch.codePointAt(0) as number;
+      if (INVISIBLE.has(codePoint)) continue;
+      if ((face._font as Font).glyphForCodePoint(codePoint).id === 0) {
+        const hex = codePoint.toString(16).toUpperCase().padStart(4, '0');
+        throw new RenderError(
+          'MISSING_GLYPH',
+          `Font ${face.key} has no glyph for U+${hex}.`,
+          { char: `U+${hex}`, font: face.key },
+        );
+      }
+    }
+  }
+}

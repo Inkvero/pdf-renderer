@@ -1,0 +1,47 @@
+{
+  "fonts": [
+    { "family": "Inter", "weight": 400, "style": "normal", "file": "Inter-Regular.ttf" },
+    { "family": "Inter", "weight": 400, "style": "italic", "file": "Inter-Italic.ttf" },
+    { "family": "Inter", "weight": 600, "style": "normal", "file": "Inter-SemiBold.ttf" },
+    { "family": "Inter", "weight": 700, "style": "normal", "file": "Inter-Bold.ttf" }
+  ],
+  "document": {
+    "meta": {
+      "title": "Abrechnung der Nebenkosten 2026",
+      "author": "Muster Hausverwaltung",
+      "lang": "de",
+      "creationDate": "2026-11-30",
+      "templateVersion": "basic-1"
+    },
+    "page": {
+      "width": 595.28,
+      "height": 841.89,
+      "margins": { "top": 72, "right": 56, "bottom": 72, "left": 64 }
+    },
+    "style": { "font": "Inter", "size": 10 },
+    "content": [
+      { "type": "heading", "level": 1, "content": ["Abrechnung der Nebenkosten"] },
+      {
+        "type": "paragraph",
+        "content": [
+          "äöüß € ğşıİ čćđšž stehen hier gemeinsam in einem Absatz. Sehr geehrte Frau Petrović, die Abrechnung für das vergangene Jahr liegt bei. ",
+          { "text": "Bitte prüfen Sie die Beträge", "weight": 700 },
+          " und melden Sie sich bei Fragen innerhalb von vier Wochen. Seite ",
+          { "pageNumber": true },
+          " von ",
+          { "pageCount": true },
+          "."
+        ]
+      },
+      { "type": "heading", "level": 2, "content": ["Hinweise"] },
+      {
+        "type": "paragraph",
+        "lang": "en",
+        "content": [
+          "This paragraph is written in English inside a German document, ",
+          { "text": "and this part is set in italics.", "italic": true }
+        ]
+      }
+    ]
+  }
+}

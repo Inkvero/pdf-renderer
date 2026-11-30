@@ -51,6 +51,43 @@ jobs:
       - name: Build
         run: npm run build
 
+      # The same input must give the same bytes on every supported Node version;
+      # the hashes job below compares these files.
+      # bash (not the default `bash -e`) adds pipefail, so a crash of the script fails the step.
+      - name: Fixture hashes
+        shell: bash
+        run: node scripts/print-hashes.mjs | tee hashes.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hashes-node-${{ matrix.node }}
+          path: hashes.txt
+
+  hashes:
+    name: Same bytes on every Node version
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: hashes-node-*
+
+      # Each file must hold N `name sha256` lines plus one `count N` line, and the files must be equal.
+      - name: Compare
+        shell: bash
+        run: |
+          for file in hashes-node-22/hashes.txt hashes-node-26/hashes.txt; do
+            cat "$file"
+            expected="$(sed -n 's/^count \([1-9][0-9]*\)$/\1/p' "$file")"
+            hashes="$(grep -cE '^[a-z0-9-]+ [0-9a-f]{64}$' "$file" || true)"
+            lines="$(wc -l < "$file" | tr -d ' ')"
+            if [ -z "$expected" ] || [ "$hashes" != "$expected" ] || [ "$lines" != "$((expected + 1))" ]; then
+              echo "$file: expected 'count N' after N hash lines, found $hashes hash lines in $lines lines"
+              exit 1
+            fi
+          done
+          diff hashes-node-22/hashes.txt hashes-node-26/hashes.txt
+
   # Shows what merging would release, and dry-runs the publish.
   release:
     name: Release dry run
