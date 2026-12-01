@@ -9,6 +9,7 @@ import type { Guard } from './guard.ts';
 import { sha256 } from './hash.ts';
 import type { Item, LaidOut, Paint, TagRef } from './layout/items.ts';
 import { parsePath } from './path.ts';
+import type { PathCommand } from './path.ts';
 import type { Writer, WriterMeta } from './writer.ts';
 
 const ARTIFACT_TYPES = { layout: 'Layout', pagination: 'Pagination' } as const;
@@ -61,9 +62,9 @@ class Images {
   }
 }
 
-/** Adds normalised path data to the current path. */
-const trace = (doc: PDFDocument, d: string): void => {
-  for (const { op, points: p } of parsePath(d)) {
+/** Adds path commands to the current path. */
+const trace = (doc: PDFDocument, commands: PathCommand[]): void => {
+  for (const { op, points: p } of commands) {
     if (op === 'M') doc.moveTo(p[0]!, p[1]!);
     else if (op === 'L') doc.lineTo(p[0]!, p[1]!);
     else if (op === 'C') doc.bezierCurveTo(p[0]!, p[1]!, p[2]!, p[3]!, p[4]!, p[5]!);
@@ -110,17 +111,41 @@ const paintOf = (doc: PDFDocument, shared: Shared, paint: Paint, transform: numb
   return gradient;
 };
 
-const drawPath = (doc: PDFDocument, shared: Shared, item: Extract<Item, { kind: 'path' }>): void => {
-  const { fill, stroke } = item;
-  if (!fill && !stroke) return;
-  doc.save();
+type PathItem = Extract<Item, { kind: 'path' }>;
+
+/** The clip paths of an item read back into commands. */
+const clipsOf = (item: PathItem): { commands: PathCommand[]; rule: 'nonzero' | 'evenodd' }[] =>
+  (item.clip ?? []).map(({ d, rule }) => ({ commands: parsePath(d), rule }));
+
+/**
+ * Charges `n` segments of path data to the document's budget before they are written; past it,
+ * `LIMIT_EXCEEDED`, with nothing of the item written.
+ */
+const spend = (shared: Shared, n: number): void => {
+  const { budget } = shared;
+  if (budget.segments + n > budget.maxSegments) {
+    throw new RenderError('LIMIT_EXCEEDED', `the document needs more than ${budget.maxSegments} path segments`, {
+      limit: 'maxPathSegments',
+      value: budget.maxSegments,
+    });
+  }
+  budget.segments += n;
+};
+
+/** Sets the item's transform and its clip paths, which stay in force until the next restore. */
+const enter = (doc: PDFDocument, item: PathItem, clips: ReturnType<typeof clipsOf>): void => {
   const [a = 1, b = 0, c = 0, d = 1, e = 0, f = 0] = item.transform;
   doc.transform(a, b, c, d, e, f);
-  for (const clip of item.clip ?? []) {
-    trace(doc, clip.d);
+  for (const clip of clips) {
+    trace(doc, clip.commands);
     doc.clip(clip.rule);
   }
-  trace(doc, item.d);
+};
+
+/** The item's own path, stroke settings and paint, in the coordinates and clip already set. */
+const paintPath = (doc: PDFDocument, shared: Shared, item: PathItem, commands: PathCommand[]): void => {
+  const { fill, stroke } = item;
+  trace(doc, commands);
   const rule = item.fillRule ?? 'nonzero';
   if (stroke) {
     doc.lineWidth(stroke.width);
@@ -132,6 +157,54 @@ const drawPath = (doc: PDFDocument, shared: Shared, item: Extract<Item, { kind: 
   if (fill && stroke) doc.fillAndStroke(paint(fill), paint(stroke.color), rule);
   else if (fill) doc.fill(paint(fill), rule);
   else doc.stroke(paint(stroke!.color));
+};
+
+const isDrawn = (item: Item): item is PathItem => item.kind === 'path' && (Boolean(item.fill) || Boolean(item.stroke));
+
+/** Same transform and same, non-empty clip paths: the clip set for one holds for the other. */
+const sameClip = (a: PathItem, b: PathItem): boolean => {
+  const [ca = [], cb = []] = [a.clip, b.clip];
+  return (
+    ca.length > 0 &&
+    ca.length === cb.length &&
+    a.transform.length === b.transform.length &&
+    a.transform.every((v, k) => v === b.transform[k]) &&
+    ca.every((clip, k) => clip.d === cb[k]!.d && clip.rule === cb[k]!.rule)
+  );
+};
+
+const drawPath = (doc: PDFDocument, shared: Shared, item: PathItem): void => {
+  if (!isDrawn(item)) return;
+  const clips = clipsOf(item);
+  const commands = parsePath(item.d);
+  spend(shared, commands.length + clips.reduce((n, clip) => n + clip.commands.length, 0));
+  doc.save();
+  enter(doc, item, clips);
+  paintPath(doc, shared, item, commands);
+  doc.restore();
+};
+
+/**
+ * Draws consecutive drawn paths with the same transform and clip (the shapes of one SVG drawing, clipped
+ * to its view box or to a clip path of their group) with that transform and clip set once, each shape in
+ * a graphics state of its own inside it. What is painted is the same as when each sets them itself.
+ */
+const drawClipRun = (doc: PDFDocument, shared: Shared, items: PathItem[]): void => {
+  const clips = clipsOf(items[0]!);
+  let commands = parsePath(items[0]!.d);
+  spend(shared, commands.length + clips.reduce((n, clip) => n + clip.commands.length, 0));
+  doc.save();
+  enter(doc, items[0]!, clips);
+  items.forEach((item, k) => {
+    if (k > 0) {
+      shared.checkpoint();
+      commands = parsePath(item.d);
+      spend(shared, commands.length);
+    }
+    doc.save();
+    paintPath(doc, shared, item, commands);
+    doc.restore();
+  });
   doc.restore();
 };
 
@@ -139,12 +212,15 @@ const drawPath = (doc: PDFDocument, shared: Shared, item: Extract<Item, { kind: 
 const isPlainFill = (item: Item): item is Extract<Item, { kind: 'rect' }> & { fill: string } =>
   item.kind === 'rect' && item.fill !== undefined && !item.stroke && !item.radius;
 
-/** Gradients and their stops made so far in the document, and the limits on both. */
-interface GradientBudget {
+/** Gradients, their stops and path segments written so far in the document, and the limits on them. */
+interface DrawingBudget {
   gradients: number;
   stops: number;
   maxGradients: number;
   maxStops: number;
+  /** Segments of path data written, of the paths of SVG drawings and of their clip paths. */
+  segments: number;
+  maxSegments: number;
 }
 
 /**
@@ -154,7 +230,7 @@ interface GradientBudget {
 interface Shared {
   images: Images;
   gradients: Gradients;
-  budget: GradientBudget;
+  budget: DrawingBudget;
   /** Called for every item drawn; throws to stop on a time limit or an abort. */
   checkpoint: () => void;
 }
@@ -196,6 +272,7 @@ const draw = (doc: PDFDocument, shared: Shared, item: Item): void => {
 /**
  * Draws a run of items. Consecutive plain filled rects of one colour (the modules of a QR code) are filled
  * as one path: separate fills of touching rectangles show hairline gaps when rasterised with anti-aliasing.
+ * Consecutive paths with the same transform and clip are drawn with the clip set once.
  */
 const drawAll = (doc: PDFDocument, shared: Shared, items: Item[]): void => {
   for (let i = 0; i < items.length; ) {
@@ -208,8 +285,14 @@ const drawAll = (doc: PDFDocument, shared: Shared, items: Item[]): void => {
         if (!isPlainFill(next) || next.fill !== item.fill) break;
         j += 1;
       }
+    } else if (isDrawn(item)) {
+      while (j < items.length) {
+        const next = items[j]!;
+        if (!isDrawn(next) || !sameClip(item, next)) break;
+        j += 1;
+      }
     }
-    if (j - i > 1) {
+    if (j - i > 1 && isPlainFill(item)) {
       doc.save();
       for (const rect of items.slice(i, j) as Extract<Item, { kind: 'rect' }>[]) {
         shared.checkpoint();
@@ -217,6 +300,8 @@ const drawAll = (doc: PDFDocument, shared: Shared, items: Item[]): void => {
       }
       doc.fill((item as { fill: string }).fill);
       doc.restore();
+    } else if (j - i > 1) {
+      drawClipRun(doc, shared, items.slice(i, j) as PathItem[]);
     } else {
       draw(doc, shared, item);
     }
@@ -228,16 +313,19 @@ const drawAll = (doc: PDFDocument, shared: Shared, items: Item[]): void => {
 export class PdfkitWriter implements Writer {
   private readonly maxGradientStops: number;
   private readonly maxGradients: number;
+  private readonly maxPathSegments: number;
   private readonly guard: Guard | undefined;
 
   /**
-   * `maxGradientStops` and `maxGradients`: the gradient stops and the gradients the PDF may hold in all;
-   * past either, `LIMIT_EXCEEDED`. `guard`: checked for every item and structure element, and given a
-   * chance to pause after every page.
+   * `maxGradientStops`, `maxGradients` and `maxPathSegments`: the gradient stops, the gradients and the
+   * segments of path data (of SVG paths and their clip paths) the PDF may hold in all; past any,
+   * `LIMIT_EXCEEDED`. `guard`: checked for every item and structure element, and given a chance to pause
+   * after every page.
    */
-  constructor(options: { maxGradientStops?: number; maxGradients?: number; guard?: Guard } = {}) {
+  constructor(options: { maxGradientStops?: number; maxGradients?: number; maxPathSegments?: number; guard?: Guard } = {}) {
     this.maxGradientStops = options.maxGradientStops ?? Infinity;
     this.maxGradients = options.maxGradients ?? Infinity;
+    this.maxPathSegments = options.maxPathSegments ?? Infinity;
     this.guard = options.guard;
   }
 
@@ -320,7 +408,14 @@ export class PdfkitWriter implements Writer {
     }
 
     const images = new Images(doc);
-    const budget: GradientBudget = { gradients: 0, stops: 0, maxGradients: this.maxGradients, maxStops: this.maxGradientStops };
+    const budget: DrawingBudget = {
+      gradients: 0,
+      stops: 0,
+      maxGradients: this.maxGradients,
+      maxStops: this.maxGradientStops,
+      segments: 0,
+      maxSegments: this.maxPathSegments,
+    };
     for (const page of laidOut.pages) {
       doc.addPage({ size: [page.width, page.height], margin: 0 });
       const shared: Shared = { images, gradients: new Map(), budget, checkpoint };

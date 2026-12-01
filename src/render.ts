@@ -61,6 +61,13 @@ export interface Limits {
    * a logo and ten 800 by 300 signatures need 6.6 million. Checked before an asset's image data is read.
    */
   maxDocumentImagePixels: number;
+  /**
+   * Segments of path data the PDF may hold: every segment (move, line, curve, close) of each SVG shape
+   * drawn and of its clip paths, counted for every placement on every page; a clip that consecutive shapes
+   * share is written, and counted, once for them. Default 250,000, which keeps the memory of the largest
+   * accepted case under about 300 MB. A logo repeated on every page counts once per page.
+   */
+  maxPathSegments: number;
 }
 
 export interface RenderOptions {
@@ -161,7 +168,12 @@ export async function render(document: unknown, options: RenderOptions): Promise
   // Glyphs are checked as text is laid out, on exactly the text that is drawn.
   const ctx = createLayoutContext(doc, book, { assets, checkpoint: guard.checkpoint });
   const laidOut = await drive(paginateSteps(doc, ctx, { maxPages: limits.maxPages }), guard);
-  const writer = new PdfkitWriter({ maxGradientStops: limits.maxGradientStops, maxGradients: limits.maxGradients, guard });
+  const writer = new PdfkitWriter({
+    maxGradientStops: limits.maxGradientStops,
+    maxGradients: limits.maxGradients,
+    maxPathSegments: limits.maxPathSegments,
+    guard,
+  });
   const pdf = await writer.write(laidOut, {
     title: doc.meta.title,
     author: doc.meta.author,

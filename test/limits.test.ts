@@ -139,7 +139,7 @@ describe('render options', () => {
     ['true', true],
     ['Infinity', Number.POSITIVE_INFINITY],
   ])('refuses %s as any limit', async (_name, value) => {
-    for (const key of ['maxPages', 'maxInputBytes', 'maxGradientStops', 'maxGradients', 'maxImagePixels', 'maxDocumentImagePixels']) {
+    for (const key of ['maxPages', 'maxInputBytes', 'maxGradientStops', 'maxGradients', 'maxImagePixels', 'maxDocumentImagePixels', 'maxPathSegments']) {
       const error = await errorOf(() => render(doc, { fonts, limits: { [key]: value } as never }));
       expect(error.code).toBe('DOCUMENT_INVALID');
       expect(error.details).toEqual({ path: `limits.${key}` });
@@ -154,6 +154,7 @@ describe('render options', () => {
       maxGradients: undefined,
       maxImagePixels: undefined,
       maxDocumentImagePixels: undefined,
+      maxPathSegments: undefined,
     };
     await expect(render(doc, { fonts, limits })).resolves.toBeDefined();
   });
