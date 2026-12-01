@@ -176,16 +176,28 @@ export function layoutBlock(block: Block, width: number, ctx: LayoutContext): Fr
 }
 
 /**
+ * Code units a line of a cell (text between forced breaks) may have when its natural width is measured for
+ * an `auto` column. Such a line would need a column tens of thousands of points wide; refusing it before
+ * it is shaped keeps that measurement bounded and changes no table that has shorter lines.
+ */
+const MAX_MEASURED_LINE = 20_000;
+
+/**
  * The width a block takes when nothing limits it, used for `auto` table and grid columns: the widest line
  * of a paragraph or heading between forced breaks, the widest block of a group or section, a grid's
- * columns at their natural widths. Block types without a natural width count as 0.
+ * columns at their natural widths. Block types without a natural width count as 0. With `forColumn`, a
+ * paragraph line longer than `MAX_MEASURED_LINE` is `LAYOUT_IMPOSSIBLE` at `ctx.path`, before it is shaped.
  */
-export function naturalWidth(block: Block, ctx: LayoutContext): number {
+export function naturalWidth(block: Block, ctx: LayoutContext, forColumn = false): number {
+  const children = (content: Block[]): number[] =>
+    content.map((child, i) => naturalWidth(child, { ...ctx, path: `${ctx.path}.content[${i}]` }, forColumn));
   switch (block.type) {
     case 'paragraph':
     case 'heading': {
       const style = resolveStyle(ctx.style, block);
-      const lines = breakLines(runsOf(block, ctx), Infinity, {
+      const runs = runsOf(block, ctx);
+      if (forColumn) refuseLongLine(runs, ctx.path);
+      const lines = breakLines(runs, Infinity, {
         align: 'left',
         lineHeight: style.lineHeight,
         hyphenate: false,
@@ -197,16 +209,16 @@ export function naturalWidth(block: Block, ctx: LayoutContext): number {
     }
     case 'group':
     case 'section':
-      return Math.max(0, ...block.content.map((child) => naturalWidth(child, ctx)));
+      return Math.max(0, ...children(block.content));
     case 'grid':
-      return gridNaturalWidth(block, ctx);
+      return gridNaturalWidth(block, ctx, forColumn);
     case 'box':
-      return Math.max(0, ...block.content.map((child) => naturalWidth(child, ctx))) + 2 * (block.inset ?? 0);
+      return Math.max(0, ...children(block.content)) + 2 * (block.inset ?? 0);
     case 'line':
       return block.width ?? 0;
     case 'checkbox': {
       const size = block.size ?? CHECKBOX_SIZE;
-      const label = block.label ? naturalWidth({ type: 'paragraph', content: block.label }, ctx) : 0;
+      const label = block.label ? naturalWidth({ type: 'paragraph', content: block.label }, ctx, forColumn) : 0;
       return label > 0 ? size + size * CHECKBOX_GAP + label : size;
     }
     case 'image':
@@ -215,6 +227,28 @@ export function naturalWidth(block: Block, ctx: LayoutContext): number {
       return block.size;
     default:
       return 0;
+  }
+}
+
+/** Throws when a line of the runs (between forced breaks) is longer than `MAX_MEASURED_LINE`. */
+function refuseLongLine(runs: Run[], path: string): void {
+  const tooLong = (): RenderError =>
+    new RenderError(
+      'LAYOUT_IMPOSSIBLE',
+      `a line of this cell has more than ${MAX_MEASURED_LINE} characters, too long for a content-measured (auto) column; give the column a fixed or fractional width`,
+      { path },
+    );
+  let length = 0;
+  for (const run of runs) {
+    const text = run.token ? '000' : run.text;
+    let from = 0;
+    for (let newline = text.indexOf('\n'); newline !== -1; newline = text.indexOf('\n', from)) {
+      if (length + newline - from > MAX_MEASURED_LINE) throw tooLong();
+      length = 0;
+      from = newline + 1;
+    }
+    length += text.length - from;
+    if (length > MAX_MEASURED_LINE) throw tooLong();
   }
 }
 

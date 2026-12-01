@@ -43,13 +43,15 @@ const sum = (values: number[]): number => values.reduce((a, b) => a + b, 0);
 function columnGeometry(
   columns: Column[],
   rows: Block[][],
+  rowPaths: string[],
   width: number,
   inset: number,
   gutter: number,
   ctx: LayoutContext,
 ): Geometry {
   const impossible = (message: string): RenderError => new RenderError('LAYOUT_IMPOSSIBLE', message, { path: ctx.path });
-  const widestCell = (c: number): number => Math.max(0, ...rows.map((row) => (row[c] ? naturalWidth(row[c], ctx) : 0)));
+  const widestCell = (c: number): number =>
+    Math.max(0, ...rows.map((row, r) => (row[c] ? naturalWidth(row[c], { ...ctx, path: `${rowPaths[r]}[${c}]` }, true) : 0)));
 
   const gutters = gutter * Math.max(0, columns.length - 1);
   const fixed = sum(columns.map((col) => ('width' in col ? col.width : 0)));
@@ -153,7 +155,8 @@ export function layoutTable(block: TableBlock, width: number, ctx: LayoutContext
   const header = block.header ?? [];
   if (header.length === 0 && block.rows.length === 0) return [];
   const inset = block.inset ?? DEFAULT_INSET;
-  const geometry = columnGeometry(block.columns, [...header, ...block.rows], width, inset, block.gutter ?? 0, ctx);
+  const rowPaths = [...header.map((_, r) => `${ctx.path}.header[${r}]`), ...block.rows.map((_, r) => `${ctx.path}.rows[${r}]`)];
+  const geometry = columnGeometry(block.columns, [...header, ...block.rows], rowPaths, width, inset, block.gutter ?? 0, ctx);
   const table = ctx.artifact ? undefined : ctx.newTag('Table', ctx.parent.id());
 
   const layRow = (cells: Block[], cellType: 'TH' | 'TD', path: string, rule: boolean): Fragment => {
@@ -197,7 +200,8 @@ export function layoutTable(block: TableBlock, width: number, ctx: LayoutContext
 /** One unbreakable fragment with the cells row by row; their content is tagged under the current parent. */
 export function layoutGrid(block: GridBlock, width: number, ctx: LayoutContext): Fragment[] {
   if (block.cells.length === 0) return [];
-  const geometry = columnGeometry(block.columns, block.cells, width, 0, block.gutter ?? 0, ctx);
+  const rowPaths = block.cells.map((_, r) => `${ctx.path}.cells[${r}]`);
+  const geometry = columnGeometry(block.columns, block.cells, rowPaths, width, 0, block.gutter ?? 0, ctx);
   // The grid is one fragment: the whole of it must fit on a page.
   const inner = onOnePage(ctx, ctx.path);
   const items: Item[] = [];
@@ -212,10 +216,12 @@ export function layoutGrid(block: GridBlock, width: number, ctx: LayoutContext):
 }
 
 /** A grid's natural width: fixed columns at their width, the others at their widest cell, plus gutters. */
-export function gridNaturalWidth(block: GridBlock, ctx: LayoutContext): number {
+export function gridNaturalWidth(block: GridBlock, ctx: LayoutContext, forColumn = false): number {
   const { columns, cells } = block;
   const widths = columns.map((col, c) =>
-    'width' in col ? col.width : Math.max(0, ...cells.map((row) => (row[c] ? naturalWidth(row[c], ctx) : 0))),
+    'width' in col
+      ? col.width
+      : Math.max(0, ...cells.map((row, r) => (row[c] ? naturalWidth(row[c], { ...ctx, path: `${ctx.path}.cells[${r}][${c}]` }, forColumn) : 0))),
   );
   return sum(widths) + (block.gutter ?? 0) * Math.max(0, columns.length - 1);
 }

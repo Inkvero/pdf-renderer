@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { RenderError } from '../src/errors.ts';
 import { FontBook, MAX_SHAPED } from '../src/fonts.ts';
 import { grid, group, pageCount, pageNumber, paragraph, render, section, table } from '../src/index.ts';
-import { createLayoutContext } from '../src/layout/blocks.ts';
+import { createLayoutContext, naturalWidth } from '../src/layout/blocks.ts';
 import type { Item, LaidOut, Page } from '../src/layout/items.ts';
 import { paginate } from '../src/layout/paginate.ts';
 import type { Block, Column, PageSetup } from '../src/tree.ts';
@@ -147,6 +147,35 @@ describe('table, columns', () => {
     expect(alphaLines.size).toBeGreaterThan(1);
     // The fixed column keeps its width.
     expect(find(page, 'Erste').x).toBeCloseTo(50 + 80 + 2, 9);
+  });
+
+  /** A single line of exactly `length` characters made of one recognisable word. */
+  const longLine = (length: number): string => 'Zellenwort '.repeat(Math.ceil(length / 11)).slice(0, length - 1) + 'x';
+
+  it('refuses a cell line over 20,000 characters in an auto column before shaping any of it', () => {
+    const proto = Object.getPrototypeOf(book.face('Inter', 400, false)._font) as { layout: (text: string, ...rest: unknown[]) => unknown };
+    const layout = proto.layout;
+    const shaped: string[] = [];
+    const spy = vi.spyOn(proto, 'layout').mockImplementation(function (this: unknown, text: string, ...rest: unknown[]) {
+      shaped.push(text);
+      return layout.call(this, text, ...rest);
+    });
+    const cell = paragraph(['Kurz\n', longLine(20_001)]);
+    const error = layoutError(() => lay([table({ columns: [{ width: 80 }, { auto: true }], header: [[p('A'), p('B')]], rows: [[p('Wert'), cell]] })]));
+    spy.mockRestore();
+    expect(error.code).toBe('LAYOUT_IMPOSSIBLE');
+    expect(error.details).toEqual({ path: 'content[0].rows[0][1]' });
+    expect(error.message).toMatch(/fixed or fractional width/);
+    expect(shaped.some((text) => text.includes('Zellenwort'))).toBe(false);
+  });
+
+  it('measures a cell line of 20,000 characters for an auto column exactly as without the cap', () => {
+    const doc = validateDocument(documentOf([]));
+    const ctx = createLayoutContext(doc, book);
+    const cell = paragraph([longLine(20_000), '\nKurz']);
+    const measured = naturalWidth(cell, { ...ctx, path: 'content[0].rows[0][1]' }, true);
+    expect(measured).toBe(naturalWidth(cell, ctx));
+    expect(measured).toBeGreaterThan(1000);
   });
 
   it('measures a huge single-line cell in an auto column in calls of bounded size, each character about once', () => {
