@@ -302,15 +302,44 @@ describe('maxInputBytes', () => {
     expect(readInput({ a: 1 }, [font], assets, Infinity).bytes).toBe(tree + 157);
   });
 
-  it('returns a copy that keeps keys, holes and values', () => {
-    // oxlint-disable-next-line no-sparse-arrays
-    const input = { a: [1, , 'x'], ['__proto__']: { b: true }, c: undefined };
+  it('returns a copy that keeps keys and values', () => {
+    const bare = Object.assign(Object.create(null) as object, { d: 1 });
+    const input = { a: [1, 'x'], ['__proto__']: { b: true }, c: undefined, bare };
     const { document } = readInput(input, [], undefined, Infinity) as { document: Record<string, unknown> };
     expect(document).not.toBe(input);
-    expect(Object.keys(document)).toEqual(['a', '__proto__', 'c']);
+    expect(Object.keys(document)).toEqual(['a', '__proto__', 'c', 'bare']);
     expect(Object.getPrototypeOf(document)).toBe(Object.prototype);
-    expect(1 in (document.a as unknown[])).toBe(false);
     expect(document.a).toEqual(input.a);
+    expect(document.bare).toEqual({ d: 1 });
+  });
+
+  it('refuses what has no place in a document tree before looking at its keys', async () => {
+    class Note {
+      text = 'x';
+    }
+    const big = new Uint8Array(50_000_000);
+    const keys = vi.spyOn(Object, 'keys');
+    // oxlint-disable-next-line no-sparse-arrays
+    const sparse = [p('a'), , p('b')];
+    const cases: [string, unknown, string][] = [
+      ['a typed array', documentOf([big]), 'content[0]'],
+      ['an ArrayBuffer', documentOf([new ArrayBuffer(8)]), 'content[0]'],
+      ['a Map', documentOf([new Map([['type', 'line']])]), 'content[0]'],
+      ['a Set', documentOf([new Set([1])]), 'content[0]'],
+      ['a Date', documentOf([new Date(0)]), 'content[0]'],
+      ['a class instance', documentOf([new Note()]), 'content[0]'],
+      // oxlint-disable-next-line no-new-wrappers
+      ['a boxed string', documentOf([new String('x'.repeat(1_000))]), 'content[0]'],
+      ['a function', documentOf([() => {}]), 'content[0]'],
+      ['a symbol', documentOf([Symbol('x')]), 'content[0]'],
+      ['a hole', documentOf(sparse), 'content[1]'],
+    ];
+    for (const [name, input, path] of cases) {
+      const error = await errorOf(() => render(input, { fonts }));
+      expect(error.code, name).toBe('DOCUMENT_INVALID');
+      expect(error.details, name).toEqual({ path });
+    }
+    expect(keys.mock.calls.some(([value]) => value === big || value instanceof String)).toBe(false);
   });
 
   it('refuses a document over the limit', async () => {

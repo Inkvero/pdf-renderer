@@ -3,7 +3,7 @@
 
 import { RenderError } from './errors.ts';
 
-/** Bytes counted for every value of the tree, holes in arrays included. */
+/** Bytes counted for every value of the tree. */
 const VALUE_BYTES = 8;
 /**
  * Objects and arrays the copy descends into, one inside the other. Far more than a valid document needs
@@ -52,6 +52,10 @@ const pathOf = (stack: Frame[], last: string | number | undefined): string => {
   return path === '' ? '(document)' : path;
 };
 
+const invalid = (path: string, message: string): never => {
+  throw new RenderError('DOCUMENT_INVALID', `${path}: ${message}`, { path });
+};
+
 const set = (copy: Container, key: string | number, value: unknown): void => {
   // `__proto__` stays an own key, so validation still sees and refuses it.
   if (key === '__proto__') Object.defineProperty(copy, key, { value, enumerable: true, writable: true, configurable: true });
@@ -63,10 +67,12 @@ const set = (copy: Container, key: string | number, value: unknown): void => {
  * after this works on plain data that was read exactly once: no getter or proxy runs again.
  *
  * The size is the byte length of every font and asset plus the size of the tree, counted as 8 bytes for
- * every value (object, array, string, number, boolean, null, and each hole in an array) plus the UTF-8
- * length of every string and object key. Counting stops as soon as the limit is passed, so a tree that
+ * every value (object, array, string, number, boolean, null) plus the UTF-8 length of every string and
+ * object key. Counting stops as soon as the limit is passed, so a tree that
  * shares its parts many times over is never walked in full. Throws `LIMIT_EXCEEDED` past the limit and
- * `DOCUMENT_INVALID` for a tree that contains itself, nests deeper than 1,000 objects or cannot be read.
+ * `DOCUMENT_INVALID` for a tree that contains itself, nests deeper than 1,000 objects, cannot be read, has
+ * a hole in an array or holds anything but plain objects, arrays, strings, numbers, booleans, null and
+ * undefined.
  */
 export function readInput(
   document: unknown,
@@ -103,14 +109,22 @@ export function readInput(
       charge(utf8Length(value) - value.length);
       return value;
     }
+    const fail = (message: string): never => invalid(pathOf(stack, key), message);
+    if (typeof value === 'function' || typeof value === 'symbol' || typeof value === 'bigint') fail('has no place in a document');
     if (typeof value !== 'object' || value === null) return value;
-    const fail = (message: string): never => {
-      throw new RenderError('DOCUMENT_INVALID', `${pathOf(stack, key)}: ${message}`, { path: pathOf(stack, key) });
-    };
     if (open.has(value)) fail('contains itself');
     if (stack.length >= MAX_DEPTH) fail(`nested deeper than ${MAX_DEPTH} levels`);
+    // Only plain objects and arrays, told apart by their prototype before any key is listed: a typed array,
+    // a boxed string, a Map or a class instance could list millions of keys, or hide its data from them.
+    // A proxy looks like a plain object; its traps are the caller's own code, and what they list is charged
+    // like any other key.
+    const prototype: unknown = Object.getPrototypeOf(value);
+    const isArray = Array.isArray(value);
+    if (isArray ? prototype !== Array.prototype : prototype !== Object.prototype && prototype !== null) {
+      fail('must be a plain object, an array or a primitive value');
+    }
     let frame: Frame;
-    if (Array.isArray(value)) {
+    if (isArray) {
       const length = value.length;
       // Every slot counts, so a sparse array of huge length is refused before it is walked.
       if (length * VALUE_BYTES > maxBytes - bytes) charge(length * VALUE_BYTES);
@@ -147,8 +161,8 @@ export function readInput(
         set(frame.copy, key, enter((frame.source as Record<string, unknown>)[key], key));
       } else {
         current = index;
-        if (index in frame.source) set(frame.copy, index, enter((frame.source as unknown[])[index], index));
-        else charge(VALUE_BYTES);
+        if (!(index in frame.source)) invalid(pathOf(stack, index), 'must not be missing');
+        set(frame.copy, index, enter((frame.source as unknown[])[index], index));
       }
       current = undefined;
     }
