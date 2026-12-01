@@ -167,6 +167,17 @@ describe('breakLines', () => {
     }
   });
 
+  it('cuts a word longer than 1,000 code units without hyphenating it, and hyphenates what is left once shorter', () => {
+    const word = 'Betriebskostenabrechnung'.repeat(42);
+    expect(word.length).toBeGreaterThan(1000);
+    const lines = lay([run(word)], 120, { hyphenate: true });
+    expect(textOf(lines[0]!)).not.toMatch(/-$/);
+    expect(lines.slice(1).some((line) => textOf(line).endsWith('-'))).toBe(true);
+    expect(lines.map((l) => textOf(l).replace(/-$/, '')).join('')).toBe(word);
+    const shorter = lay([run(word.slice(0, 960))], 120, { hyphenate: true });
+    expect(textOf(shorter[0]!)).toMatch(/-$/);
+  });
+
   it('places one code point per line at maxWidth 1, and terminates at maxWidth 0', () => {
     const text = 'ab cd\u{1F600}';
     const lines = lay([run(text)], 1);

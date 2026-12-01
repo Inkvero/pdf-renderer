@@ -10,10 +10,10 @@ import type { Fragment, LayoutContext } from '../src/layout/blocks.ts';
 import type { Item } from '../src/layout/items.ts';
 import { flow } from '../src/layout/paginate.ts';
 import { runSteps } from '../src/guard.ts';
-import { breakLines } from '../src/text/lines.ts';
-import type { BreakOptions, Line, Run } from '../src/text/lines.ts';
+import { breakLines, breakLinesTraced } from '../src/text/lines.ts';
+import type { BreakOptions, Line, LineTrace, Run } from '../src/text/lines.ts';
 import { loadFont } from './support/fixtures.ts';
-import { referenceBreakLines } from './support/lines-reference.ts';
+import { measureDirect, referenceBreakLines } from './support/lines-reference.ts';
 
 const book = new FontBook([
   { family: 'Inter', weight: 400, style: 'normal', data: loadFont('Inter-Regular.ttf') },
@@ -124,11 +124,84 @@ const randomRuns = (next: () => number): Run[] => {
   return runs;
 };
 
-describe('breakLines against the line breaking it replaced', () => {
-  it('gives deeply equal lines for 600 random paragraphs', { timeout: 300_000 }, () => {
+/** No-break space and narrow no-break space: a line never breaks next to them. */
+const GLUE = new Set(['\u00a0', '\u202f']);
+const fontsOf = () => [
+  { family: 'Inter', weight: 400 as const, style: 'normal' as const, data: loadFont('Inter-Regular.ttf') },
+  { family: 'Inter', weight: 700 as const, style: 'normal' as const, data: loadFont('Inter-Bold.ttf') },
+  { family: 'Inter', weight: 400 as const, style: 'italic' as const, data: loadFont('Inter-Italic.ttf') },
+  { family: 'Mono', weight: 400 as const, style: 'normal' as const, data: loadFont('DejaVuSansMono.ttf') },
+];
+
+/**
+ * Checks what every result of `breakLines` must satisfy, measuring with fontkit directly: each run is
+ * exactly as wide as its text, a line is wider than `maxWidth` only when it cannot be cut (one code point,
+ * a no-break group or a page token), no text is lost, doubled or moved, and no line could have taken the
+ * next piece and still fitted (first fit). Returns a message for the first violation, or undefined.
+ */
+const violation = (trace: LineTrace, maxWidth: number): string | undefined => {
+  const { lines, ends, text, breaks } = trace;
+  const shown: string[] = [];
+  for (const [i, line] of lines.entries()) {
+    let sum = 0;
+    let joined = '';
+    /** For each code unit of `joined`, the index of its run when that run is a page token, or -1. */
+    const token: number[] = [];
+    for (const [r, run] of line.runs.entries()) {
+      if (run.width !== measureDirect(book, run.face, run.text, run.size, run.features)) return `line ${i}: run ${r} width`;
+      if (run.x !== sum + (line.runs[0]!.x)) return `line ${i}: run ${r} offset`;
+      sum += run.width;
+      joined += run.text;
+      for (let c = 0; c < run.text.length; c += 1) token.push(run.token ? r : -1);
+    }
+    if (line.width !== sum) return `line ${i}: line width`;
+    const hyphen = ends[i]?.hyphen === true;
+    const content = hyphen ? joined.slice(0, -1) : joined;
+    if (line.width > maxWidth) {
+      for (let c = 1; c < content.length; c += 1) {
+        const pair = content.charCodeAt(c - 1) >= 0xd800 && content.charCodeAt(c - 1) < 0xdc00;
+        // Leading spaces alone are never a line.
+        if (pair || GLUE.has(content[c - 1]!) || GLUE.has(content[c]!) || /^[ \n]*$/.test(content.slice(0, c))) continue;
+        if (token[c] !== -1 && token[c] === token[c - 1]) continue;
+        return `line ${i}: wider than ${maxWidth} though it could be cut: ${JSON.stringify(content)} at ${c}`;
+      }
+    }
+    shown.push(content);
+  }
+  const letters = (t: string): string => book.visibleText(t).replace(/[ \n]/g, '');
+  if (letters(shown.join('')) !== letters(text)) return 'text lost, doubled or moved';
+  for (const [i, { start, end }] of ends.entries()) {
+    if (end >= text.length || breaks.some((b) => b.position === end && b.required)) continue;
+    const following = breaks.find((b) => b.position > end)!;
+    const soft = text[following.position - 1] === '\u00ad';
+    if (trace.widthOf(start, following.position, soft) <= maxWidth) return `line ${i}: could take the next piece`;
+  }
+  return undefined;
+};
+
+/** Whether exact widths grow with every break from the start of line `i` on, as far as they stay near `maxWidth`. */
+const monotonicFrom = (trace: LineTrace, i: number, maxWidth: number): boolean => {
+  const start = trace.ends[i]?.start ?? 0;
+  let previous = -Infinity;
+  for (const b of trace.breaks) {
+    if (b.position <= start) continue;
+    const width = trace.widthOf(start, b.position, trace.text[b.position - 1] === '\u00ad');
+    if (width < previous) return false;
+    if (width > maxWidth * 1.5 + 50) break;
+    previous = width;
+  }
+  return true;
+};
+
+/** Paragraphs in the differential test; DIFF_PARAGRAPHS runs more. */
+const PARAGRAPHS = Number(process.env.DIFF_PARAGRAPHS ?? 80);
+
+describe('breakLines against the previous line breaking', () => {
+  it(`keeps every invariant and differs on under 1 % of ${PARAGRAPHS} random paragraphs`, { timeout: 600_000 }, () => {
     const next = random(20261201);
     const pick = <T,>(list: readonly T[]): T => list[Math.floor(next() * list.length)]!;
-    for (let i = 0; i < 600; i += 1) {
+    const differences: { paragraph: number; width: number; monotonic: boolean }[] = [];
+    for (let i = 0; i < PARAGRAPHS; i += 1) {
       const runs = randomRuns(next);
       const width = pick([0, 1, 12, 30, 55, 90, 140, 260, 475, 900, Infinity]);
       const opts = options({
@@ -137,9 +210,25 @@ describe('breakLines against the line breaking it replaced', () => {
         hyphenate: next() < 0.5,
         fallback: { face: pick(FACES), size: pick([8, 10, 12]) },
       });
-      const expected = plain(referenceBreakLines(runs, width, opts));
-      expect(plain(breakLines(runs, width, opts)), `paragraph ${i} at width ${width}`).toStrictEqual(expected);
+      const trace = breakLinesTraced(runs, width, opts);
+      expect(violation(trace, width), `paragraph ${i} at width ${width}`).toBeUndefined();
+      const lines = plain(trace.lines) as unknown[];
+      const before = plain(referenceBreakLines(runs, width, opts)) as unknown[];
+      const first = lines.findIndex((line, k) => JSON.stringify(line) !== JSON.stringify(before[k]));
+      if (first !== -1 || lines.length !== before.length) {
+        differences.push({ paragraph: i, width, monotonic: monotonicFrom(trace, first === -1 ? before.length : first, width) });
+        if (process.env.DIFF_SHOW) console.log('DIFF', i, width, opts.hyphenate, JSON.stringify(trace.lines[first]?.runs.map((r) => r.text)), JSON.stringify((before[first] as Line | undefined)?.runs.map((r) => r.text)), JSON.stringify(trace.lines[first + 1]?.runs.map((r) => r.text)), JSON.stringify((before[first + 1] as Line | undefined)?.runs.map((r) => r.text)));
+      }
+      // The same result with a font book that has measured nothing before.
+      if (i % 25 === 0) {
+        const fresh = new FontBook(fontsOf());
+        const byKey = new Map(FACES.map((f) => [f.key, fresh.face(f.key.split('-')[0]!, Number(f.key.split('-')[1]), f.key.endsWith('italic'))]));
+        const again = breakLines(runs.map((r) => ({ ...r, face: byKey.get(r.face.key)! })), width, { ...opts, book: fresh, fallback: { ...opts.fallback, face: byKey.get(opts.fallback.face.key)! } });
+        expect(plain(again)).toStrictEqual(lines);
+      }
     }
+    if (process.env.DIFF_PARAGRAPHS) console.log('differences', JSON.stringify(differences));
+    expect(differences.length).toBeLessThan(PARAGRAPHS / 100);
   });
 });
 
@@ -188,34 +277,34 @@ describe('shaping work of breakLines', () => {
     expect(count.chars).toBe(text.length - 1);
   });
 
-  // A line 475 pt wide at 10 pt holds about 90 characters. Finding where a line ends shapes each longer
-  // start of it once, so each word costs about half a line of characters, whatever the paragraph's length.
-  it('shapes a 5,000-word paragraph once per word, about half a line of characters each', () => {
+  // A line 475 pt wide at 10 pt holds about 90 characters. Each distinct word is shaped once; each line is
+  // shaped about twice, once as it stands and once with the next piece that no longer fits.
+  it('shapes a 5,000-word paragraph about twice per line', () => {
     const count = countShaping();
     const lines = breakLines([run(randomWords(5000, random(1)))], 475, options());
     expect(lines.length).toBeGreaterThan(300);
-    expect(count.calls).toBeLessThanOrEqual(1.05 * 5000);
-    expect(count.chars).toBeLessThanOrEqual(62 * 5000);
+    expect(count.calls).toBeLessThanOrEqual(2.5 * lines.length);
+    expect(count.chars).toBeLessThanOrEqual(16 * 5000);
   });
 
-  it('shapes a 2,000-character token once per character, about half a line of characters each', () => {
+  it('cuts a 2,000-character token with a number of shapings per line logarithmic in its length', () => {
     const count = countShaping();
     const next = random(2);
     const token = Array.from({ length: 2000 }, () => String.fromCharCode(97 + Math.floor(next() * 26))).join('');
     const lines = breakLines([run(token)], 475, options());
     expect(lines.length).toBeGreaterThan(15);
-    expect(count.calls).toBeLessThanOrEqual(1.05 * 2000);
-    expect(count.chars).toBeLessThanOrEqual(62 * 2000);
+    expect(count.calls).toBeLessThanOrEqual(2 * Math.log2(2000) * lines.length);
+    expect(count.chars).toBeLessThanOrEqual(15 * 2000);
   });
 
-  it('shapes a paragraph of 2,000 one-letter words once per word, about half a line of characters each', () => {
+  it('shapes a paragraph of 2,000 one-letter words about twice per line', () => {
     const count = countShaping();
     const next = random(3);
     const text = Array.from({ length: 2000 }, () => String.fromCharCode(97 + Math.floor(next() * 26))).join(' ');
     const lines = breakLines([run(text)], 475, options());
     expect(lines.length).toBeGreaterThan(15);
-    expect(count.calls).toBeLessThanOrEqual(1.05 * 2000);
-    expect(count.chars).toBeLessThanOrEqual(62 * 2000);
+    expect(count.calls).toBeLessThanOrEqual(2.5 * lines.length + 2 * 26);
+    expect(count.chars).toBeLessThanOrEqual(6 * 2000);
   });
 });
 

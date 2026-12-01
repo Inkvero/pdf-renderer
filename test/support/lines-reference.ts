@@ -1,9 +1,9 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// The line breaking of `src/text/lines.ts` as it was before its measuring was made cheaper, kept unchanged
-// apart from measuring every string with fontkit directly. The differential test in `test/speed.test.ts`
-// checks that `breakLines` gives exactly the same lines, texts, widths and offsets as this.
+// The previous line breaking of `src/text/lines.ts`: first fit by measuring every longer start of a line,
+// kept unchanged apart from measuring every string with fontkit directly. Test-only: the differential test
+// in `test/speed.test.ts` compares `breakLines` with it.
 
 import { LineBreaker } from 'linebreak';
 import type { Font } from 'fontkit';
@@ -12,8 +12,8 @@ import { hyphenationPoints } from '../../src/hyphenate.ts';
 import type { Line, Run } from '../../src/text/lines.ts';
 import type { Size } from '../../src/tree.ts';
 
-/** `FontBook.measure` as it was: every call shapes the visible text with fontkit. */
-const measure = (book: FontBook, face: Face, text: string, size: number, features: string[] = []): number => {
+/** `FontBook.measure` as it was: every call shapes the visible text with fontkit, nothing remembered. */
+export const measureDirect = (book: FontBook, face: Face, text: string, size: number, features: string[] = []): number => {
   const visible = book.visibleText(text);
   if (visible === '') return 0;
   const font = face._font as Font;
@@ -104,7 +104,7 @@ export function referenceBreakLines(runs: Run[], maxWidth: number, opts: BreakOp
     if (hyphen && last) last.text += '-';
     let width = 0;
     const pieces = texts.map(({ run, text }) => {
-      const w = measure(book, run.face, text, run.size, run.features);
+      const w = measureDirect(book, run.face, text, run.size, run.features);
       width += w;
       return { run, text, width: w };
     });

@@ -208,6 +208,32 @@ const drawClipRun = (doc: PDFDocument, shared: Shared, items: PathItem[]): void 
   doc.restore();
 };
 
+/** The part of pdfkit's embedded font that lays out text: fontkit's run, scaled to the font's units. */
+interface LayoutFont {
+  layoutRun(text: string, features?: string[]): unknown;
+}
+
+/**
+ * Makes the current font of `doc` reuse its last layout for the same text and features. pdfkit lays out
+ * every drawn text three times, once to encode its glyphs and twice to measure it, each with fontkit; the
+ * layout is the same each time and only read afterwards, so the bytes written do not change. One entry per
+ * font: nothing grows.
+ */
+const layoutOnce = (doc: PDFDocument, done: WeakSet<object>): void => {
+  const font = (doc as unknown as { _font?: LayoutFont | null })._font;
+  if (!font || done.has(font)) return;
+  done.add(font);
+  const layoutRun = font.layoutRun.bind(font);
+  let last: { text: string; features: string | undefined; run: unknown } | undefined;
+  font.layoutRun = (text, features) => {
+    const key = features === undefined ? undefined : JSON.stringify(features);
+    if (last?.text === text && last.features === key) return last.run;
+    const run = layoutRun(text, features);
+    last = { text, features: key, run };
+    return run;
+  };
+};
+
 /** A rect drawn as a plain fill: these are batched, so that touching rectangles leave no seam between them. */
 const isPlainFill = (item: Item): item is Extract<Item, { kind: 'rect' }> & { fill: string } =>
   item.kind === 'rect' && item.fill !== undefined && !item.stroke && !item.radius;
@@ -233,6 +259,8 @@ interface Shared {
   budget: DrawingBudget;
   /** Called for every item drawn; throws to stop on a time limit or an abort. */
   checkpoint: () => void;
+  /** The fonts of the document whose layouts are reused (see `layoutOnce`). */
+  fonts: WeakSet<object>;
 }
 
 const draw = (doc: PDFDocument, shared: Shared, item: Item): void => {
@@ -241,6 +269,7 @@ const draw = (doc: PDFDocument, shared: Shared, item: Item): void => {
       if (item.text === '') return;
       // With the alphabetic baseline pdfkit puts the baseline exactly at y; no ascent conversion needed.
       doc.font(item.face.key).fontSize(item.size).fillColor(item.color);
+      layoutOnce(doc, shared.fonts);
       doc.text(item.text, item.x, item.baseline, { lineBreak: false, features: item.features, baseline: 'alphabetic' });
       return;
     case 'rect': {
@@ -408,6 +437,7 @@ export class PdfkitWriter implements Writer {
     }
 
     const images = new Images(doc);
+    const fonts = new WeakSet<object>();
     const budget: DrawingBudget = {
       gradients: 0,
       stops: 0,
@@ -418,7 +448,7 @@ export class PdfkitWriter implements Writer {
     };
     for (const page of laidOut.pages) {
       doc.addPage({ size: [page.width, page.height], margin: 0 });
-      const shared: Shared = { images, gradients: new Map(), budget, checkpoint };
+      const shared: Shared = { images, gradients: new Map(), budget, checkpoint, fonts };
       for (const group of groupByRef(page.items)) {
         const ref = group[0]!;
         if ('tag' in ref) {
