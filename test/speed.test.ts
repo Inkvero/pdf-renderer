@@ -205,10 +205,12 @@ describe('breakLines against the previous line breaking', () => {
     const next = random(20261201);
     const pick = <T,>(list: readonly T[]): T => list[Math.floor(next() * list.length)]!;
     const differences: { paragraph: number; width: number; monotonic: boolean }[] = [];
-    /** Differences by design: the previous line breaking let a no-break group overflow the line, and ended a
-     * line at a soft-hyphen break that failed only because of its hyphen. */
+    /** Differences by design: the previous line breaking let a no-break group overflow the line, ended a
+     * line at a soft-hyphen break that failed only because of its hyphen, and drew a hyphen for a soft hyphen
+     * at the very end of the text. */
     let noBreak = 0;
     let softHyphen = 0;
+    let trailingSoftHyphen = 0;
     for (let i = 0; i < PARAGRAPHS; i += 1) {
       const runs = randomRuns(next);
       const width = pick([0, 1, 12, 30, 55, 90, 140, 260, 475, 900, Infinity]);
@@ -232,7 +234,11 @@ describe('breakLines against the previous line breaking', () => {
       // The new line takes more text than the previous one, in a paragraph with a soft hyphen.
       const furtherAfterSoftHyphen =
         trace.text.includes('\u00ad') && textAt(lines, at).replace(/-$/, '').length > textAt(before, at).replace(/-$/, '').length;
+      // Only the last line differs, by the hyphen the previous breaking drew for a soft hyphen that ends the text.
+      const hyphenAtEnd =
+        trace.text.endsWith('\u00ad') && lines.length === before.length && at === lines.length - 1 && textAt(before, at) === `${textAt(lines, at)}-`;
       if (differs && aroundGlue) noBreak += 1;
+      else if (differs && hyphenAtEnd) trailingSoftHyphen += 1;
       else if (differs && furtherAfterSoftHyphen) softHyphen += 1;
       else if (first !== -1 || lines.length !== before.length) {
         differences.push({ paragraph: i, width, monotonic: monotonicFrom(trace, first === -1 ? before.length : first, width) });
@@ -246,7 +252,9 @@ describe('breakLines against the previous line breaking', () => {
         expect(plain(again)).toStrictEqual(lines);
       }
     }
-    if (process.env.DIFF_PARAGRAPHS) console.log('differences', JSON.stringify(differences), 'no-break by design', noBreak, 'soft hyphen by design', softHyphen);
+    if (process.env.DIFF_PARAGRAPHS) {
+      console.log('differences', JSON.stringify(differences), 'no-break by design', noBreak, 'soft hyphen by design', softHyphen, 'soft hyphen at the end by design', trailingSoftHyphen);
+    }
     expect(differences).toEqual([]);
   });
 });

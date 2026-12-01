@@ -10,6 +10,7 @@ import type { DocumentNode } from './tree.ts';
 import { sha256 } from './hash.ts';
 import { readInput } from './input.ts';
 import { DEFAULT_LIMITS, readOptions } from './options.ts';
+import type { AssetInput } from './options.ts';
 import { createLayoutContext } from './layout/blocks.ts';
 import type { ResolvedAssets } from './layout/items.ts';
 import { paginateSteps } from './layout/paginate.ts';
@@ -110,25 +111,20 @@ export interface RenderResult {
   templateVersion?: string;
 }
 
-const ASSET_SHAPE = 'must be { type: "png" | "svg", data: Uint8Array }';
-
 /**
- * Checks and decodes every provided asset, used or not. Throws `RenderError('ASSET_INVALID', ...,
- * { asset, reason })` naming the first asset that fails, and `LIMIT_EXCEEDED` past
- * `maxDocumentImagePixels`; a PNG with more than `maxImagePixels` pixels is `ASSET_INVALID`. A PNG whose
- * bytes were already read is not read again. `guard` is checked while each asset is read and may pause
- * between assets.
+ * Checks and decodes every provided asset, used or not; their shape was checked when the options were read.
+ * Throws `RenderError('ASSET_INVALID', ..., { asset, reason })` naming the first asset that fails, and
+ * `LIMIT_EXCEEDED` past `maxDocumentImagePixels`; a PNG with more than `maxImagePixels` pixels is
+ * `ASSET_INVALID`. A PNG whose bytes were already read is not read again. `guard` is checked while each
+ * asset is read and may pause between assets.
  */
 export async function resolveAssets(
-  assets: RenderOptions['assets'],
+  assets: Record<string, AssetInput> | undefined,
   guard?: Guard,
   limits: Pick<Limits, 'maxImagePixels' | 'maxDocumentImagePixels'> = DEFAULT_LIMITS,
 ): Promise<ResolvedAssets> {
   const resolved: ResolvedAssets = Object.create(null) as ResolvedAssets;
   if (assets === undefined) return resolved;
-  if (typeof assets !== 'object' || assets === null || Array.isArray(assets)) {
-    throw new RenderError('ASSET_INVALID', 'options.assets must be an object of named assets', { reason: 'not an object' });
-  }
   const checkpoint = (): void => guard?.checkpoint();
   /** The size of each PNG read so far, by the SHA-256 of its bytes. */
   const pngs = new Map<string, { width: number; height: number }>();
@@ -143,9 +139,6 @@ export async function resolveAssets(
     }
   };
   for (const [name, asset] of Object.entries(assets)) {
-    const valid =
-      typeof asset === 'object' && asset !== null && (asset.type === 'png' || asset.type === 'svg') && asset.data instanceof Uint8Array;
-    if (!valid) throw new RenderError('ASSET_INVALID', `asset "${name}": ${ASSET_SHAPE}`, { asset: name, reason: ASSET_SHAPE });
     if (asset.type === 'png') {
       const key = sha256(asset.data);
       let size = pngs.get(key);

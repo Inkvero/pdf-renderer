@@ -915,6 +915,7 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
     checkpoint();
     el.props = readProps(el, ids);
     if (inClipPath && el.props.clip !== undefined) refuse('clip-path inside a clipPath is not supported');
+    if (el.name === 'clipPath' && el.props.clip !== undefined) refuse('clip-path on a clipPath is not supported');
     if (el.name === 'clipPath') {
       const units = el.attrs.get('clipPathUnits')?.trim() ?? 'userSpaceOnUse';
       if (units !== 'userSpaceOnUse') refuse(`clipPathUnits ${units} is not supported`);

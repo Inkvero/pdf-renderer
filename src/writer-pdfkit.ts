@@ -38,6 +38,8 @@ const groupByRef = (items: Item[]): Item[][] => {
 /** Each distinct PNG once, by content, opened in order of first use: the same bytes are embedded once. */
 class Images {
   private readonly opened = new Map<string, PDFImage>();
+  /** The SHA-256 of each asset's bytes: every drawing of an asset shares its bytes, which are hashed once. */
+  private readonly keys = new WeakMap<Uint8Array, string>();
   private readonly doc: PDFDocument;
 
   constructor(doc: PDFDocument) {
@@ -45,7 +47,11 @@ class Images {
   }
 
   draw(item: Extract<Item, { kind: 'png' }>): void {
-    const key = sha256(item.data);
+    let key = this.keys.get(item.data);
+    if (key === undefined) {
+      key = sha256(item.data);
+      this.keys.set(item.data, key);
+    }
     try {
       let image = this.opened.get(key);
       if (!image) {

@@ -240,11 +240,12 @@ describe('resolveAssets', () => {
 
   it('refuses an asset that is not a png or svg with bytes', async () => {
     for (const bad of [{ type: 'gif', data: rgbPng }, { type: 'png', data: 'abc' }, null, 'x']) {
-      const error = await errorOf(() => resolveAssets({ bild: bad as never }));
+      const error = await errorOf(() => render(documentOf('Text'), { fonts, assets: { bild: bad as never } }));
       expect(error.code).toBe('ASSET_INVALID');
       expect(error.details).toEqual({ asset: 'bild', reason: 'must be { type: "png" | "svg", data: Uint8Array }' });
     }
-    const error = await errorOf(() => resolveAssets([] as never));
-    expect(error.code).toBe('ASSET_INVALID');
+    const error = await errorOf(() => render(documentOf('Text'), { fonts, assets: [] as never }));
+    expect(error.code).toBe('DOCUMENT_INVALID');
+    expect(error.details).toEqual({ path: 'options.assets' });
   });
 });
