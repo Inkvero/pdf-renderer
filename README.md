@@ -1,8 +1,132 @@
 # @inkvero/pdf-renderer
 
-A Node library that lays out a plain document description and writes deterministic, tagged PDF/A-2a. It runs in Node only: no binary to install and no DOM.
+A Node library that lays out a plain document description and writes deterministic, tagged PDF/A-2a. You describe a document as a tree of blocks (headings, paragraphs, tables, images, QR codes and a few more), pass the fonts as bytes, and get the PDF back as bytes. It runs in Node only, with no binary to install and no DOM.
 
-This library is under development and is not on npm yet.
+## Install
+
+```sh
+npm install @inkvero/pdf-renderer
+```
+
+Node 22 or newer. The package is an ES module.
+
+## Example
+
+```js
+import { readFile, writeFile } from 'node:fs/promises';
+import { A4, heading, mm, paragraph, render } from '@inkvero/pdf-renderer';
+
+const fonts = [
+  { family: 'Inter', weight: 400, style: 'normal', data: await readFile('fonts/Inter-Regular.ttf') },
+  { family: 'Inter', weight: 700, style: 'normal', data: await readFile('fonts/Inter-Bold.ttf') },
+];
+
+const document = {
+  meta: { title: 'Hello', author: 'Example Ltd', lang: 'en', creationDate: '2026-12-01' },
+  page: { ...A4, margins: { top: mm(25), right: mm(20), bottom: mm(25), left: mm(20) } },
+  style: { font: 'Inter', size: 11 },
+  content: [
+    heading(1, ['Hello']),
+    paragraph(['This paragraph is laid out, tagged and written as PDF/A-2a.']),
+  ],
+};
+
+const { pdf, pageCount, sha256 } = await render(document, { fonts });
+await writeFile('hello.pdf', pdf);
+console.log(pageCount, sha256);
+```
+
+`render(document, options)` returns `{ pdf, sha256, pageCount, renderer, templateVersion }`: the file as a `Uint8Array`, its SHA-256, the number of pages, the name and version of the renderer (`inkvero-pdf-renderer 0.1.0 a-2a`, also written into the file) and the `templateVersion` from the document's metadata, if it has one.
+
+## What it does
+
+- **Blocks:** headings (two levels), paragraphs, tables, grids, boxes, lines, checkboxes, PNG and SVG images, QR codes, placed blocks at a fixed position, groups, sections, page breaks and spacers.
+- **Text:** font, size, weight, italic, colour, line height, OpenType features (tabular figures, for example), language; left, right or centred lines; hyphenation for German, English, Turkish and Bosnian; page numbers and the page count anywhere in the text.
+- **Pages:** any page size and margins, headers and footers (a different one on the first page if you like), widow and orphan control, keeps, table header rows repeated on every page and the last rows of a table kept together.
+- **Accessibility:** a tag tree that follows the content, alt text for images and QR codes, the language of the document and of sections in other languages.
+
+Every node and option is described in [docs/document-tree.md](docs/document-tree.md).
+
+## What it does not do
+
+- No justified text, lists, cell spans, footnotes or multi-column text.
+- No markup or template file format: documents are built in code, as a plain tree.
+- No PDF/A-3 with embedded files, no PDF/UA claim, no watermarks, links or bookmarks.
+- It does not work on existing PDFs (merging, stamping) and does not turn pages into images.
+- Scripts: left-to-right scripts that need no reordering or complex shaping, such as Latin, Greek and Cyrillic. Right-to-left and bidirectional text, CJK line breaking and Indic scripts are not supported.
+- Fonts: static TrueType or OpenType files only. Variable fonts are refused. A weight or style with no registered face is an error; it is never synthesised.
+- Hyphenation is off by default, and only for the four languages above.
+
+## Output
+
+- **PDF/A-2a.** Tagged, with every font embedded and subset and an sRGB output intent. The test suite validates the files it writes with [veraPDF](https://verapdf.org/).
+- **Deterministic.** The same input and the same library version give the same bytes, on every supported Node version and operating system. CI checks this on Node 22 and 26. The bytes are not promised to stay the same across library versions.
+- **Self-contained.** No clock (dates come from `meta.creationDate`), no network, no file access. Fonts and images are passed as bytes.
+
+## Errors
+
+`render` rejects with a `RenderError` for every problem with the input. It has a `code`, a `message` and `details`. The codes are `DOCUMENT_INVALID` (a malformed tree or options, an unusable font, a missing font face), `MISSING_GLYPH` (a character not in its font), `ASSET_INVALID` (a PNG or SVG outside the accepted subset), `LIMIT_EXCEEDED`, `TIMEOUT`, `ABORTED` and `LAYOUT_IMPOSSIBLE` (content that cannot be placed, such as a table row taller than a page). `details` names the place: `path` in the document, `asset`, `limit`, `char` and `font`. See [docs/limits.md](docs/limits.md#errors).
+
+## Limits
+
+| Limit | Default |
+| --- | --- |
+| `maxPages` | 200 |
+| `maxInputBytes` | 8,000,000 (document tree, fonts and assets) |
+| `maxImagePixels` | 2048 × 2048 per PNG |
+| `maxDocumentImagePixels` | 2 × 2048 × 2048 for all PNGs |
+| `maxGradients` | 3,000 |
+| `maxGradientStops` | 20,000 |
+| `maxPathSegments` | 250,000 |
+| `maxShapedCharacters` | 5,000,000 |
+
+Pass `limits` to `render` to change them, and `timeoutMs` or `signal` to stop a render. [docs/limits.md](docs/limits.md) explains each limit, the fixed bounds, the PNG and SVG subsets, the determinism promise and the security stance.
+
+## Examples
+
+[`examples/`](examples) holds three made-up documents, built the way an application would build them:
+
+- [`letter.ts`](examples/letter.ts): a two-page letter with an address field for a window envelope, a table of facts, a QR code, a footer with page numbers and a summary in English on its own page;
+- [`invoice.ts`](examples/invoice.ts): a three-page invoice whose table repeats its header row on every page, with totals and a payment box with a QR code;
+- [`form.ts`](examples/form.ts): a one-page form with lines to write on, checkboxes, a framed area and two signature lines.
+
+To render them into a directory:
+
+```sh
+npm run examples -- out
+```
+
+This builds the package and runs `examples/run.ts`, which writes `letter.pdf`, `invoice.pdf` and `form.pdf` and prints the page count and SHA-256 of each. Node runs the TypeScript files directly from version 22.18 on. The examples import the package by its name, `@inkvero/pdf-renderer`, as your code would; inside this repository that name resolves to the build in `dist`. They use the fonts in `test/fonts`. The tests render the same documents and validate them, and CI compares their bytes between Node versions.
+
+## Timings
+
+Measured with `scripts/measure-examples.mjs` on 1 December 2026, on an Apple M2 (8 cores), macOS 27.2, Node 26.13.1. The machine was busy with other work at the time (a load average of about 8 to 12). These are measurements on one development machine, not guarantees.
+
+| Example | Pages | Median of 20 renders | Peak memory of one render in a new process |
+| --- | --- | --- | --- |
+| letter | 2 | 142 ms | 213 MB |
+| invoice | 3 | 186 ms | 230 MB |
+| form | 1 | 104 ms | 188 MB |
+
+The times are for `render` alone, in a process that has rendered the document three times before; the memory is the maximum resident set size of the whole Node process.
+
+Longer documents take longer. Measured during development with generated prose: about 0.5 s for a three-page letter of about 1,400 words with a table, about 2 s for 15 pages, and about 24 s and about 325 MB for about 200 pages. Long documents are slow; if you render input you do not control, set `timeoutMs`.
+
+## Fonts
+
+The package bundles no fonts. Pass each face you use as bytes: `{ family, weight, style, data }`, with `weight` 400, 600 or 700 and `style` `normal` or `italic`. Static TrueType or OpenType files work; variable fonts are refused, and a face the text uses but you did not pass is an error. The tests and examples use [Inter](https://rsms.me/inter/), whose static faces come with its releases ([github.com/rsms/inter](https://github.com/rsms/inter/releases)), and DejaVu Sans Mono. The licences of the fonts you embed are yours to check.
+
+## Dependencies
+
+- [pdfkit](https://github.com/foliojs/pdfkit) writes the PDF.
+- [fontkit](https://github.com/foliojs/fontkit) reads the fonts and shapes the text.
+- [linebreak](https://github.com/devongovett/linebreaker) finds the places where a line may break.
+- [hyphen](https://github.com/ytiurin/hyphen) supplies the hyphenation patterns for German, English, Turkish and Croatian (used for Bosnian).
+- [qrcode](https://github.com/soldair/node-qrcode) builds the QR code matrix.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Security problems: see [SECURITY.md](SECURITY.md).
 
 ## Licence
 

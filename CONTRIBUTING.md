@@ -17,7 +17,9 @@ Use Node `>=22` (`.nvmrc` pins 26). The library is one package at the repository
 ```
 src/       the library
 test/      tests (vitest)
-scripts/   release tooling and its tests
+examples/  example documents, also rendered by the tests
+docs/      the reference documentation
+scripts/   release tooling, the fixture hash script and the timing script
 ```
 
 ## Before opening a pull request
@@ -30,7 +32,16 @@ npm run test:release   # the release script's unit tests
 npm run build
 ```
 
-CI runs the same commands on Node 22 and 26. Some tests compare the written files with independent tools (Poppler, veraPDF); CI installs them.
+CI runs the same commands on Node 22 and 26, then renders the fixtures and the examples with `node scripts/print-hashes.mjs` on both and requires the same SHA-256 from each.
+
+Many tests check the written PDFs with independent tools:
+
+- [veraPDF](https://verapdf.org/) validates PDF/A-2a. The tests run it with Docker (`docker run verapdf/cli`), so Docker must be installed and running; pull the image once with `docker pull verapdf/cli`.
+- [Poppler](https://poppler.freedesktop.org/) (`pdfinfo`, `pdftotext`, `pdffonts`, `pdftoppm`) reads the text, fonts and pages back and rasterises pages, for example to read QR codes again. Install it with your package manager (`brew install poppler`, `apt-get install poppler-utils`).
+
+When a tool is missing on your machine, the checks that need it are skipped with a warning and the rest of the test runs. In CI (when the `CI` environment variable is set) a missing tool fails the test instead. Before you rely on a local run for a change to the writer or the layout, install both.
+
+`npm run examples -- <directory>` writes the example PDFs, so you can look at them in a viewer.
 
 - Everything is TypeScript with `strict` on.
 - Add or update a test for the behaviour you change.

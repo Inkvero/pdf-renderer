@@ -48,9 +48,10 @@
   "scripts": {
     "build": "tsdown",
     "typecheck": "tsc -p tsconfig.json",
-    "lint": "oxlint src test scripts",
+    "lint": "oxlint src test scripts examples",
     "test": "vitest run",
     "test:release": "node --test \"scripts/*.test.mjs\"",
+    "examples": "npm run build && node examples/run.ts",
     "version-packages": "changeset version && npm install --package-lock-only --no-audit --no-fund"
   },
   "devDependencies": {

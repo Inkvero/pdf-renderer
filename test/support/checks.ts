@@ -160,12 +160,12 @@ export async function wordBoxes(pdf: Uint8Array): Promise<WordBox[] | null> {
   return boxes;
 }
 
-/** The first page rasterised by `pdftoppm` at `dpi` as PNG bytes, or `null` when poppler is missing outside CI. */
-export async function rasterize(pdf: Uint8Array, dpi: number): Promise<Uint8Array | null> {
+/** One page (the first by default) rasterised by `pdftoppm` at `dpi` as PNG bytes, or `null` when poppler is missing outside CI. */
+export async function rasterize(pdf: Uint8Array, dpi: number, page = 1): Promise<Uint8Array | null> {
   let png: Uint8Array | null = null;
   await withPdfFile(pdf, (dir, file) =>
     withTool('pdftoppm', async () => {
-      await run('pdftoppm', ['-r', String(dpi), '-png', '-singlefile', '-f', '1', '-l', '1', file, join(dir, 'page')]);
+      await run('pdftoppm', ['-r', String(dpi), '-png', '-singlefile', '-f', String(page), '-l', String(page), file, join(dir, 'page')]);
       png = new Uint8Array(await readFile(join(dir, 'page.png')));
     }),
   );

@@ -17,7 +17,9 @@
     "noFallthroughCasesInSwitch": true,
     "forceConsistentCasingInFileNames": true,
     "resolveJsonModule": true,
-    "noEmit": true
+    "noEmit": true,
+    // The examples import the package by its name, as an application would; here it is the source.
+    "paths": { "@inkvero/pdf-renderer": ["./src/index.ts"] }
   },
-  "include": ["src", "test", "tsdown.config.ts", "vitest.config.ts"]
+  "include": ["src", "test", "examples", "tsdown.config.ts", "vitest.config.ts"]
 }
