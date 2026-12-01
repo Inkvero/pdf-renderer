@@ -1,12 +1,17 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { A4, mm, RenderError, validateDocument } from '../src/index.ts';
+import { readFileSync } from 'node:fs';
+import { A4, mm, render, RenderError, validateDocument } from '../src/index.ts';
+import type { DocumentNode } from '../src/index.ts';
+import { checkPdf } from './support/checks.ts';
+import { basicFixture } from './support/fixtures.ts';
 
 function base(): Record<string, any> {
   return {
     meta: { title: 'Report', author: 'Example Author', lang: 'en', creationDate: '2026-11-30' },
     page: { width: A4.width, height: A4.height, margins: { top: 50, right: 50, bottom: 50, left: 50 } },
+    style: { font: 'Inter' },
     content: [{ type: 'paragraph', content: ['Hello'] }],
   };
 }
@@ -147,12 +152,204 @@ describe('validateDocument', () => {
     expect(() => validateDocument(doc)).not.toThrow();
   });
 
+  it('refuses a page break or a section inside a box or a placed block, also through a group', () => {
+    const para = { type: 'paragraph', content: ['x'] };
+    const at = { x: 0, y: 0, width: 100, height: 100 };
+    const doc = base();
+    doc.content = [{ type: 'box', content: [para, { type: 'pageBreak' }] }];
+    expect(pathOf(doc)).toBe('content[0].content[1]');
+    doc.content = [{ type: 'box', content: [{ type: 'group', content: [{ type: 'section', content: [para] }] }] }];
+    expect(pathOf(doc)).toBe('content[0].content[0].content[0]');
+    doc.content = [{ type: 'placed', ...at, content: [{ type: 'pageBreak' }] }];
+    expect(pathOf(doc)).toBe('content[0].content[0]');
+    doc.content = [{ type: 'section', content: [{ type: 'placed', ...at, content: [{ type: 'group', content: [{ type: 'section', content: [] }] }] }] }];
+    expect(pathOf(doc)).toBe('content[0].content[0].content[0].content[0]');
+    doc.content = [{ type: 'group', content: [{ type: 'section', content: [para, { type: 'pageBreak' }] }] }];
+    expect(() => validateDocument(doc)).not.toThrow();
+  });
+
+  it('requires a style with a font that is not empty', () => {
+    const doc = base();
+    delete doc.style;
+    expect(pathOf(doc)).toBe('style');
+    doc.style = { size: 10 };
+    expect(pathOf(doc)).toBe('style.font');
+    doc.style = { font: '' };
+    expect(pathOf(doc)).toBe('style.font');
+  });
+
+  it('reports a missing style before it reads any font', async () => {
+    const doc = base();
+    delete doc.style;
+    const broken = [{ family: 'Broken', weight: 400 as const, style: 'normal' as const, data: Uint8Array.of(1, 2, 3) }];
+    const error = await render(doc as DocumentNode, { fonts: broken }).then(() => undefined, (e: unknown) => e);
+    expect(error).toBeInstanceOf(RenderError);
+    expect((error as RenderError).details).toEqual({ path: 'style' });
+  });
+
+  it('checks the keep field of a spacer', () => {
+    const doc = base();
+    doc.content = [{ type: 'spacer', height: 10, keep: 'yes' }];
+    expect(pathOf(doc)).toBe('content[0].keep');
+    doc.content = [{ type: 'spacer', height: 10, keep: true }, { type: 'spacer', height: 10, keep: false }];
+    expect(() => validateDocument(doc)).not.toThrow();
+  });
+
+  it('refuses a line height on a text run, and keeps it on paragraphs, headings and the document style', () => {
+    const doc = base();
+    doc.content = [{ type: 'paragraph', content: [{ text: 'x', lineHeight: 12 }] }];
+    expect(pathOf(doc)).toBe('content[0].content[0].lineHeight');
+    doc.content = [{ type: 'heading', level: 1, content: ['x'], lineHeight: 20 }];
+    doc.style = { font: 'Inter', lineHeight: { em: 1.2 } };
+    expect(() => validateDocument(doc)).not.toThrow();
+  });
+
   it('rejects sparse arrays', () => {
     const doc = base();
     doc.content = new Array(3);
     expect(pathOf(doc)).toBe('content[0]');
     doc.content = [{ type: 'table', columns: [{ fr: 1 }, { fr: 1 }], rows: [new Array(2)] }];
     expect(pathOf(doc)).toBe('content[0].rows[0][0]');
+  });
+
+  it('refuses a language tag that is not well formed, everywhere a language is set', () => {
+    const where: [string, (doc: Record<string, any>, lang: unknown) => void][] = [
+      ['meta.lang', (doc, lang) => (doc.meta.lang = lang)],
+      ['style.lang', (doc, lang) => (doc.style.lang = lang)],
+      ['content[0].lang', (doc, lang) => (doc.content[0].lang = lang)],
+      ['content[0].content[0].lang', (doc, lang) => (doc.content[0].content = [{ text: 'x', lang }])],
+      ['content[0].lang', (doc, lang) => (doc.content = [{ type: 'section', lang, content: [] }])],
+    ];
+    const bad = ['de_AT', 'en_US', 'de ', ' de', '123', 'abcdefghi', 'd', '', 'de--AT', 'de-', 'de-abcdefghi', 'dé', `en${'-abcdefgh'.repeat(7)}`];
+    const good = ['de', 'deu', 'de-AT', 'en-GB', 'sr-Latn-RS', 'de-CH-1996', 'zh-Hant-TW', 'en-x-private', `en${'-abcdefgh'.repeat(6)}`];
+    for (const [path, set] of where) {
+      for (const lang of bad) {
+        const doc = base();
+        set(doc, lang);
+        expect(pathOf(doc), `${path} = ${JSON.stringify(lang)}`).toBe(path);
+      }
+      for (const lang of good) {
+        const doc = base();
+        set(doc, lang);
+        expect(() => validateDocument(doc), `${path} = ${lang}`).not.toThrow();
+      }
+    }
+  });
+
+  it('tells to use a hyphen instead of an underscore in a language tag', () => {
+    const doc = base();
+    doc.meta.lang = 'de_AT';
+    expect(() => validateDocument(doc)).toThrow(/hyphen.*de-AT/);
+  });
+
+  it('bounds the title, the author, every alt text and the template version by the bytes the PDF writes', () => {
+    // Plain ASCII is written one byte per character; anything else as UTF-16 with a byte order mark.
+    const ascii = (n: number): string => 'a'.repeat(n);
+    const wide = (n: number): string => 'Ä'.repeat(n);
+    const fields: [string, (doc: Record<string, any>, value: string) => void][] = [
+      ['meta.title', (doc, v) => (doc.meta.title = v)],
+      ['meta.author', (doc, v) => (doc.meta.author = v)],
+      ['meta.templateVersion', (doc, v) => (doc.meta.templateVersion = v)],
+      ['content[0].alt', (doc, v) => (doc.content = [{ type: 'image', asset: 'logo', maxWidth: 10, maxHeight: 10, alt: v }])],
+      ['content[0].alt', (doc, v) => (doc.content = [{ type: 'qr', payload: 'x', size: 50, alt: v }])],
+    ];
+    for (const [path, set] of fields) {
+      for (const [value, ok] of [
+        [ascii(32_767), true],
+        [ascii(32_768), false],
+        [wide(16_382), true],
+        [wide(16_383), false],
+        [`${ascii(16_381)}Ä`, true],
+        [`${ascii(16_382)}Ä`, false],
+      ] as const) {
+        const doc = base();
+        set(doc, value);
+        if (ok) expect(() => validateDocument(doc), `${path} of ${value.length}`).not.toThrow();
+        else expect(pathOf(doc), `${path} of ${value.length}`).toBe(path);
+      }
+    }
+  });
+
+  it('bounds the page size from 3 to 14,400 points and needs a page body', () => {
+    for (const side of ['width', 'height'] as const) {
+      for (const [value, ok] of [[2, false], [2.99, false], [3, true], [14_400, true], [14_400.5, false], [1.5e21, false]] as const) {
+        const doc = base();
+        doc.page[side] = value;
+        doc.page.margins = { top: 0, right: 0, bottom: 0, left: 0 };
+        if (ok) expect(() => validateDocument(doc), `${side} ${value}`).not.toThrow();
+        else expect(pathOf(doc), `${side} ${value}`).toBe(`page.${side}`);
+      }
+    }
+    const doc = base();
+    doc.page.margins = { top: 50, right: 300, bottom: 50, left: 295.28 };
+    expect(pathOf(doc)).toBe('page.margins');
+    doc.page.margins = { top: 421, right: 50, bottom: 420.89, left: 50 };
+    expect(pathOf(doc)).toBe('page.margins');
+    doc.page.margins = { top: 14_401, right: 50, bottom: 0, left: 50 };
+    expect(pathOf(doc)).toBe('page.margins.top');
+    doc.page.margins = { top: 421, right: 50, bottom: 420, left: 50 };
+    expect(() => validateDocument(doc)).not.toThrow();
+  });
+
+  it('needs at least one column in a table or a grid', () => {
+    const doc = base();
+    doc.content = [{ type: 'table', columns: [], rows: [] }];
+    expect(pathOf(doc)).toBe('content[0].columns');
+    doc.content = [{ type: 'grid', columns: [], cells: [] }];
+    expect(pathOf(doc)).toBe('content[0].columns');
+  });
+
+  it('takes whole numbers for keepLastRows and quietZone, within bounds', () => {
+    const doc = base();
+    for (const [value, ok] of [[0, true], [1000, true], [1.5, false], [1001, false], [1e9, false]] as const) {
+      doc.content = [{ type: 'table', columns: [{ fr: 1 }], rows: [], keepLastRows: value }];
+      if (ok) expect(() => validateDocument(doc)).not.toThrow();
+      else expect(pathOf(doc)).toBe('content[0].keepLastRows');
+    }
+    for (const [value, ok] of [[0, true], [100, true], [0.5, false], [101, false], [1e9, false]] as const) {
+      doc.content = [{ type: 'qr', payload: 'x', size: 50, quietZone: value, alt: 'x' }];
+      if (ok) expect(() => validateDocument(doc)).not.toThrow();
+      else expect(pathOf(doc)).toBe('content[0].quietZone');
+    }
+  });
+
+  it('takes a creation date from the year 1000 to the year 9999', () => {
+    const doc = base();
+    for (const [date, ok] of [['0099-01-01', false], ['0999-12-31', false], ['1000-01-01', true], ['9999-12-31', true]] as const) {
+      doc.meta.creationDate = date;
+      if (ok) expect(() => validateDocument(doc)).not.toThrow();
+      else expect(pathOf(doc)).toBe('meta.creationDate');
+    }
+  });
+
+  it('bounds font sizes, line heights, space after and fractions', () => {
+    const doc = base();
+    for (const [key, value, path, ok] of [
+      ['size', 0, 'size', false],
+      ['size', 0.1, 'size', true],
+      ['size', 2000, 'size', true],
+      ['size', 2000.5, 'size', false],
+      ['lineHeight', 0.05, 'lineHeight', false],
+      ['lineHeight', 0.1, 'lineHeight', true],
+      ['lineHeight', 14_400, 'lineHeight', true],
+      ['lineHeight', 14_401, 'lineHeight', false],
+      ['lineHeight', { em: 0.05 }, 'lineHeight.em', false],
+      ['lineHeight', { em: 100 }, 'lineHeight.em', true],
+      ['lineHeight', { em: 101 }, 'lineHeight.em', false],
+      ['spaceAfter', { em: 100 }, 'spaceAfter.em', true],
+      ['spaceAfter', { em: 100.5 }, 'spaceAfter.em', false],
+      ['spaceAfter', 14_400, 'spaceAfter', true],
+      ['spaceAfter', 14_401, 'spaceAfter', false],
+    ] as const) {
+      doc.content = [{ type: 'paragraph', content: ['x'], [key]: value }];
+      if (ok) expect(() => validateDocument(doc), `${key} ${JSON.stringify(value)}`).not.toThrow();
+      else expect(pathOf(doc), `${key} ${JSON.stringify(value)}`).toBe(`content[0].${path}`);
+    }
+    for (const [fr, ok] of [[1e-9, true], [1000, true], [0, false], [1001, false]] as const) {
+      doc.content = [{ type: 'grid', columns: [{ fr }], cells: [] }];
+      if (ok) expect(() => validateDocument(doc)).not.toThrow();
+      else expect(pathOf(doc)).toBe('content[0].columns[0].fr');
+    }
   });
 
   it('checks lineHeight and spaceAfter ranges', () => {
@@ -169,5 +366,42 @@ describe('validateDocument', () => {
       if (bad) expect(pathOf(doc)).toBe(`content[0].${key}${typeof value === 'object' ? '.em' : ''}`);
       else expect(() => validateDocument(doc)).not.toThrow();
     }
+  });
+});
+
+describe('the accepted extremes', () => {
+  const { fonts } = basicFixture();
+  const logo = new Uint8Array(readFileSync(new URL('./assets/logo.svg', import.meta.url)));
+  /** The longest language tag accepted: 64 characters. */
+  const longTag = `en${'-abcdefgh'.repeat(6)}-abcdefg`;
+
+  it('writes valid PDF/A-2a with the longest strings, a long language tag and the largest page', { timeout: 120_000 }, async () => {
+    expect(longTag).toHaveLength(64);
+    const doc = {
+      meta: { title: 'T'.repeat(32_767), author: 'Ä'.repeat(16_382), lang: longTag, creationDate: '1000-01-01', templateVersion: 'v'.repeat(32_767) },
+      page: { width: 14_400, height: 14_400, margins: { top: 0, right: 0, bottom: 0, left: 0 } },
+      style: { font: 'Inter', size: 2_000, lineHeight: { em: 1.2 } },
+      content: [
+        { type: 'paragraph', content: ['Groß'], lang: 'de-AT' },
+        { type: 'section', lang: 'sr-Latn-RS', content: [{ type: 'paragraph', content: ['Zdravo'] }] },
+        { type: 'image', asset: 'logo', maxWidth: 14_400, maxHeight: 2_000, alt: 'Ä'.repeat(16_382) },
+        { type: 'qr', payload: 'https://example.org/', size: 2_000, alt: 'q'.repeat(32_767) },
+      ],
+    } as DocumentNode;
+    const result = await render(doc, { fonts, assets: { logo: { type: 'svg', data: logo } } });
+    expect(result.pageCount).toBeGreaterThanOrEqual(1);
+    await checkPdf(result.pdf);
+  });
+
+  it('writes valid PDF/A-2a on a small page that still holds a line', { timeout: 120_000 }, async () => {
+    const doc = {
+      meta: { title: 'Klein', author: 'Example Author', lang: 'de', creationDate: '9999-12-31' },
+      page: { width: 30, height: 12, margins: { top: 1, right: 1, bottom: 1, left: 1 } },
+      style: { font: 'Inter', size: 4, lineHeight: 5 },
+      content: [{ type: 'paragraph', content: ['Ja'] }],
+    } as DocumentNode;
+    const result = await render(doc, { fonts });
+    expect(result.pageCount).toBe(1);
+    await checkPdf(result.pdf);
   });
 });

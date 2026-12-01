@@ -41,7 +41,7 @@ export function letter(): Example {
   const document: DocumentNode = {
     meta: {
       title: `Betriebskostenabrechnung 2026, ${REFERENCE}`,
-      author: 'Nordlicht Hausverwaltung',
+      author: 'Beispiel Hausverwaltung',
       lang: 'de-AT',
       creationDate: '2026-12-01',
     },
@@ -55,7 +55,7 @@ export function letter(): Example {
             columns: [{ fr: 1 }, { auto: true }],
             cells: [
               [
-                paragraph([text('Nordlicht Hausverwaltung', { weight: 700, size: 12 }), '\nMusterplatz 3 · 9999 Musterort'], {
+                paragraph([text('Beispiel Hausverwaltung', { weight: 700, size: 12 }), '\nMusterplatz 3 · 9999 Musterort'], {
                   size: 8,
                   color: '#0b2e4a',
                 }),
@@ -81,32 +81,33 @@ export function letter(): Example {
     },
     style: { font: 'Inter', size: 10, lineHeight: 14, spaceAfter: 7, hyphenate: true },
     content: [
-      // The address window of a DL window envelope, measured from the top left corner of the page. A placed
-      // block takes no space in the flow ...
+      // The address window of a DL window envelope, measured from the top left corner of the page, and the
+      // information block to its right. Placed blocks take no space in the flow ...
       placed({
         x: mm(25),
         y: mm(47),
         width: mm(80),
         height: mm(40),
         content: [
-          paragraph(['Nordlicht Hausverwaltung · Musterplatz 3 · 9999 Musterort'], { size: 7, spaceAfter: 6 }),
+          paragraph(['Beispiel Hausverwaltung · Musterplatz 3 · 9999 Musterort'], { size: 7, spaceAfter: 6 }),
           paragraph(['Frau\nJohanna Beispiel\nBeispielgasse 12/7\n9999 Musterort'], { size: 10, lineHeight: 13 }),
         ],
       }),
-      // ... so the flow keeps clear of it with a fixed column of the same height, and the information
-      // block sits beside it.
-      grid({
-        columns: [{ width: mm(100) }, { fr: 1 }],
-        cells: [
-          [
-            spacer(mm(45)),
-            paragraph(
-              ['Ihre Ansprechpartnerin\n', text('Erika Musterfrau', { weight: 600 }), '\nerika.musterfrau@example.org\nSprechzeiten Mo–Do 9–12 Uhr'],
-              { size: 8, lineHeight: 11 },
-            ),
-          ],
+      placed({
+        x: mm(125),
+        y: mm(47),
+        width: mm(65),
+        height: mm(40),
+        content: [
+          paragraph(
+            ['Ihre Ansprechpartnerin\n', text('Erika Musterfrau', { weight: 600 }), '\nerika.musterfrau@example.org\nSprechzeiten Mo–Do 9–12 Uhr'],
+            { size: 8, lineHeight: 11 },
+          ),
         ],
       }),
+      // ... so a kept spacer holds the text of the first page below them. An ordinary spacer would be dropped
+      // here, at the top of the page.
+      spacer(mm(45), { keep: true }),
       paragraph(['Musterort, 1. Dezember 2026'], { align: 'right' }),
       heading(1, ['Betriebskostenabrechnung 2026']),
       paragraph(['Sehr geehrte Frau Beispiel,']),
@@ -145,7 +146,7 @@ export function letter(): Example {
               ' ein.',
             ]),
             group([
-              qr({ payload: `https://example.org/nordlicht/abrechnung/${REFERENCE}`, size: mm(28), alt: 'QR-Code: Abrechnung online ansehen' }),
+              qr({ payload: `https://example.org/beispiel/abrechnung/${REFERENCE}`, size: mm(28), alt: 'QR-Code: Abrechnung online ansehen' }),
               paragraph(['Abrechnung online'], { size: 7, align: 'center' }),
             ]),
           ],
@@ -155,7 +156,7 @@ export function letter(): Example {
       group(
         [
           paragraph(['Mit freundlichen Grüßen'], { spaceAfter: mm(8) }),
-          paragraph(['Erika Musterfrau\nNordlicht Hausverwaltung']),
+          paragraph(['Erika Musterfrau\nBeispiel Hausverwaltung']),
         ],
         { keepTogether: true },
       ),
@@ -178,5 +179,5 @@ export function letter(): Example {
     ],
   };
 
-  return { document, assets: { logo: { type: 'svg', data: readAsset('nordlicht.svg') } } };
+  return { document, assets: { logo: { type: 'svg', data: readAsset('logo.svg') } } };
 }

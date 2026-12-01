@@ -13,6 +13,7 @@ import {
   pageCount,
   pageNumber,
   paragraph,
+  placed,
   render,
   section,
   spacer,
@@ -21,9 +22,9 @@ import {
 import { createLayoutContext } from '../src/layout/blocks.ts';
 import type { Item, LaidOut, Page } from '../src/layout/items.ts';
 import { paginate } from '../src/layout/paginate.ts';
-import type { Block, PageSetup } from '../src/tree.ts';
+import type { Block, DocumentNode, PageSetup } from '../src/tree.ts';
 import { validateDocument } from '../src/validate.ts';
-import { checkPdf, withPdfFile } from './support/checks.ts';
+import { checkPdf, need, withPdfFile } from './support/checks.ts';
 import { basicFixture } from './support/fixtures.ts';
 
 type TextItem = Extract<Item, { kind: 'text' }>;
@@ -36,10 +37,10 @@ const STYLE = { font: 'Inter', size: 10, lineHeight: 14, spaceAfter: 0 };
 /** A small page whose body holds exactly 11 lines of 14 pt (160 pt). */
 const SMALL: PageSetup = { width: 300, height: 200, margins: { top: 20, right: 20, bottom: 20, left: 20 } };
 
-const documentOf = (content: Block[], page: Partial<PageSetup> = {}, style: object = STYLE): Record<string, unknown> => ({
+const documentOf = (content: Block[], page: Partial<PageSetup> = {}, style: object = STYLE): DocumentNode => ({
   meta: { title: 'Pagination', author: 'Example Author', lang: 'de', creationDate: '2026-11-30' },
   page: { ...SMALL, ...page },
-  style,
+  style: style as DocumentNode['style'],
   content,
 });
 
@@ -215,6 +216,69 @@ describe('paginate, flow', () => {
     // The heading still goes with the block after the spacer when that one is pushed to the next page.
     const laidOut = lay([...fillers(10), tall, spacer(500), paragraph(['Absatz']), paragraph(['Ende'])]);
     expect(laidOut.pages.map(linesOf)).toEqual([fillers(10).map((_, i) => `Zeile ${i + 1}`), ['Titel', 'Absatz', 'Ende']]);
+  });
+
+  it('keeps a spacer with keep at the top of a page, so the text stays clear of a placed block', () => {
+    /** The top of the line box of the first line that reads `text`, from the top of the page. */
+    const topOf = (laidOut: LaidOut, text: string): number => {
+      for (const page of laidOut.pages) {
+        const item = textsOf(page).find((i) => i.text === text);
+        if (item) return item.baseline;
+      }
+      throw new Error(`no line ${text}`);
+    };
+    const window = placed({ x: 20, y: 20, width: 200, height: 80, content: [paragraph(['Adresse'])] });
+    // An ordinary spacer at the top of a page is dropped: the text runs under the placed block.
+    expect(topOf(lay([window, spacer(80), paragraph(['Text'])]), 'Text')).toBeLessThan(40);
+    // A kept one is not: the text starts below it.
+    const kept = lay([window, spacer(80, { keep: true }), paragraph(['Text'])]);
+    expect(kept.pages).toHaveLength(1);
+    expect(topOf(kept, 'Text')).toBeGreaterThan(100);
+    expect(topOf(kept, 'Text')).toBeLessThan(114);
+  });
+
+  it('keeps a spacer with keep at the top of the page after a page break', () => {
+    const laidOut = lay([paragraph(['Eins']), pageBreak(), spacer(50, { keep: true }), paragraph(['Zwei'])]);
+    expect(laidOut.pages.map(linesOf)).toEqual([['Eins'], ['Zwei']]);
+    const zwei = textsOf(laidOut.pages[1]!)[0]!;
+    expect(zwei.baseline).toBeGreaterThan(70);
+    expect(zwei.baseline).toBeLessThan(84);
+    // Without keep the spacer is dropped there, as before.
+    const dropped = lay([paragraph(['Eins']), pageBreak(), spacer(50), paragraph(['Zwei'])]);
+    expect(textsOf(dropped.pages[1]!)[0]!.baseline).toBeLessThan(34);
+  });
+
+  it('keeps a heading with the block after a kept spacer, as one run', () => {
+    const title = heading(1, ['Titel'], { size: 10 });
+    // 8 lines, the heading, a kept spacer of 30 pt: the first line of the paragraph would end at 170 pt of 160.
+    const moved = lay([...fillers(8), title, spacer(30, { keep: true }), lines('Absatz', 3)]);
+    expect(moved.pages.map(linesOf)).toEqual([fillers(8).map((_, i) => `Zeile ${i + 1}`), ['Titel', 'Absatz 1', 'Absatz 2', 'Absatz 3']]);
+    // Two kept spacers in between: the same.
+    const two = lay([...fillers(8), title, spacer(15, { keep: true }), spacer(15, { keep: true }), lines('Absatz', 3)]);
+    expect(two.pages.map(linesOf)).toEqual(moved.pages.map(linesOf));
+    // When it all fits, nothing moves.
+    expect(lay([...fillers(5), title, spacer(30, { keep: true }), lines('Absatz', 3)]).pages).toHaveLength(1);
+    // A run that cannot fit on an empty page fails; the kept spacer is not given up.
+    const error = layoutError(() => lay([title, spacer(150, { keep: true }), paragraph(['Absatz'])]));
+    expect(error.code).toBe('LAYOUT_IMPOSSIBLE');
+  });
+
+  it('leaves a heading in place when only kept spacers follow it', () => {
+    const title = heading(1, ['Titel'], { size: 10 });
+    // The spacer does not fit after the heading and nothing visible follows: it goes to a page of its own.
+    const laidOut = lay([...fillers(9), title, spacer(40, { keep: true })]);
+    expect(laidOut.pages.map(linesOf)).toEqual([[...fillers(9).map((_, i) => `Zeile ${i + 1}`), 'Titel'], []]);
+    expect(lay([...fillers(9), title, spacer(10, { keep: true })]).pages).toHaveLength(1);
+  });
+
+  it('never drops a kept spacer, also not in a kept run or when it is taller than the page body', () => {
+    const run = group([paragraph(['Eins']), spacer(150, { keep: true }), paragraph(['Zwei'])], { keepTogether: true });
+    expect(layoutError(() => lay([run])).code).toBe('LAYOUT_IMPOSSIBLE');
+    const tall = layoutError(() => lay([paragraph(['Vorher']), spacer(500, { keep: true })]));
+    expect(tall.code).toBe('LAYOUT_IMPOSSIBLE');
+    expect(tall.details).toEqual({ path: 'content[1]' });
+    // The same run with an ordinary spacer gives up the spacer and fits.
+    expect(lay([group([paragraph(['Eins']), spacer(150), paragraph(['Zwei'])], { keepTogether: true })]).pages.map(linesOf)).toEqual([['Eins', 'Zwei']]);
   });
 
   it('drops the spacers of a kept run that is too tall only because of them', () => {
@@ -398,7 +462,7 @@ describe('paginate, headers and footers', () => {
   });
 
   it('reports a missing glyph inside a group and inside a footer', async () => {
-    const missing = (doc: Record<string, unknown>) =>
+    const missing = (doc: DocumentNode) =>
       render(doc, { fonts }).then(
         () => null,
         (e: unknown) => e,
@@ -449,7 +513,7 @@ describe('validateDocument, bands', () => {
 });
 
 describe('render, pagination', () => {
-  it('writes a valid three-page PDF with footers, a Turkish section and a paragraph over two pages', { timeout: 60_000 }, async () => {
+  it('writes a valid three-page PDF with footers, a Turkish section and a paragraph over two pages', { timeout: 60_000 }, async ({ skip }) => {
     const document = documentOf(
       [
         ...fillers(9),
@@ -465,21 +529,17 @@ describe('render, pagination', () => {
     );
     const result = await render(document, { fonts });
     expect(result.pageCount).toBe(4);
+    expect(Buffer.from(result.pdf).toString('latin1')).toContain('/Lang (tr)');
     const { text, pageCount: pages } = await checkPdf(result.pdf);
     expect(pages).toBe(4);
-    if (text !== '') {
-      const perPage = text.split('\f');
-      expect(perPage[1]).toMatch(/Seite 2 von 4/);
-      expect(perPage[2]).toContain('İstanbul’da');
-    }
+    const perPage = need(text, skip, 'pdftotext').split('\f');
+    expect(perPage[1]).toMatch(/Seite 2 von 4/);
+    expect(perPage[2]).toContain('İstanbul’da');
 
-    const struct = await structOf(result.pdf);
-    if (struct !== null) {
-      // 9 fillers, the paragraph over two pages, one in the section, the last one: 12 P elements, not 13.
-      expect(struct.match(/^\s*P\b/gm)).toHaveLength(12);
-      expect(struct).toMatch(/^\s*Sect$/m);
-    }
-    expect(Buffer.from(result.pdf).toString('latin1')).toContain('/Lang (tr)');
+    const struct = need(await structOf(result.pdf), skip, 'pdfinfo');
+    // 9 fillers, the paragraph over two pages, one in the section, the last one: 12 P elements, not 13.
+    expect(struct.match(/^\s*P\b/gm)).toHaveLength(12);
+    expect(struct).toMatch(/^\s*Sect$/m);
   });
 
   it('writes a valid one-page PDF for an empty document and for one empty paragraph', { timeout: 60_000 }, async () => {

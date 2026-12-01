@@ -1,7 +1,7 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { PDFDocument } from 'pdf-lib';
+import { PDFDocument, PDFName, PDFString } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { FontBook } from '../src/fonts.ts';
 import { RenderError } from '../src/errors.ts';
@@ -11,7 +11,7 @@ import { createLayoutContext } from '../src/layout/blocks.ts';
 import { paginate } from '../src/layout/paginate.ts';
 import type { Item } from '../src/layout/items.ts';
 import { validateDocument } from '../src/validate.ts';
-import { checkPdf, wordBoxes } from './support/checks.ts';
+import { checkPdf, need, refusedNames, wordBoxes } from './support/checks.ts';
 import { basicFixture } from './support/fixtures.ts';
 
 const SPECIAL = 'äöüß € ğşıİ čćđšž';
@@ -38,8 +38,24 @@ const expectRenderError = async (promise: Promise<unknown>, code: string, detail
   expect((error as RenderError).details).toMatchObject(details);
 };
 
+describe('the check for refused names', () => {
+  it('finds a refused name in an object, and not the same bytes in the body of a stream', async () => {
+    const pdf = await PDFDocument.create();
+    pdf.addPage();
+    pdf.context.register(pdf.context.flateStream('/JS /JavaScript /Launch'));
+    pdf.context.register(pdf.context.stream('/XFA /RichMedia binary', { Type: 'XObject' }));
+    expect(await refusedNames(await pdf.save())).toEqual([]);
+    pdf.catalog.set(PDFName.of('OpenAction'), pdf.context.obj({ S: 'JavaScript', JS: PDFString.of('app.alert(1)') }));
+    expect(await refusedNames(await pdf.save())).toEqual(['JavaScript', 'JS']);
+  });
+
+  it('finds no refused name in the basic document', async () => {
+    expect(await refusedNames((await renderBasic()).pdf)).toEqual([]);
+  });
+});
+
 describe('render, basic document', () => {
-  it('writes a valid tagged PDF/A-2a with the text, title and metadata', { timeout: 60_000 }, async () => {
+  it('writes a valid tagged PDF/A-2a with the text, title and metadata', { timeout: 60_000 }, async ({ skip }) => {
     const result = await renderBasic();
     const { text, pageCount } = await checkPdf(result.pdf);
 
@@ -49,14 +65,6 @@ describe('render, basic document', () => {
     expect(result.templateVersion).toBe('basic-1');
     expect(result.sha256).toMatch(/^[0-9a-f]{64}$/);
 
-    if (text !== '') {
-      expect(text).toContain(SPECIAL);
-      const order = ['Abrechnung der Nebenkosten', SPECIAL, 'Bitte prüfen Sie', 'Seite 1 von 1.', 'Hinweise', 'English'];
-      const at = order.map((s) => text.indexOf(s));
-      expect(at.every((i) => i >= 0)).toBe(true);
-      expect([...at].sort((a, b) => a - b)).toEqual(at);
-    }
-
     const pdf = await PDFDocument.load(result.pdf, { updateMetadata: false });
     expect(pdf.getTitle()).toBe('Abrechnung der Nebenkosten 2026');
     expect(pdf.getAuthor()).toBe('Muster Hausverwaltung');
@@ -64,6 +72,13 @@ describe('render, basic document', () => {
     expect(pdf.getCreator()).toBe(result.renderer);
     expect(pdf.getCreationDate()?.toISOString()).toBe('2026-11-30T00:00:00.000Z');
     expect(pdf.getModificationDate()?.toISOString()).toBe('2026-11-30T00:00:00.000Z');
+
+    const extracted = need(text, skip, 'pdftotext');
+    expect(extracted).toContain(SPECIAL);
+    const order = ['Abrechnung der Nebenkosten', SPECIAL, 'Bitte prüfen Sie', 'Seite 1 von 1.', 'Hinweise', 'English'];
+    const at = order.map((s) => extracted.indexOf(s));
+    expect(at.every((i) => i >= 0)).toBe(true);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
   });
 
   it('gives the same bytes and sha256 when rendered twice', async () => {
@@ -73,11 +88,10 @@ describe('render, basic document', () => {
     expect(Buffer.from(b.pdf).equals(Buffer.from(a.pdf))).toBe(true);
   });
 
-  it('draws a word where layout measured it, within 0.75 pt', async () => {
+  it('draws a word where layout measured it, within 0.75 pt', async ({ skip }) => {
     const { document, fonts } = basicFixture();
     const result = await render(document, { fonts });
-    const boxes = await wordBoxes(result.pdf);
-    if (boxes === null) return;
+    const boxes = need(await wordBoxes(result.pdf), skip, 'pdftotext');
 
     const book = new FontBook(fonts);
     const doc = validateDocument(document);

@@ -8,7 +8,12 @@ export type RenderErrorCode =
   | 'LIMIT_EXCEEDED'
   | 'TIMEOUT'
   | 'ABORTED'
-  | 'LAYOUT_IMPOSSIBLE';
+  | 'LAYOUT_IMPOSSIBLE'
+  /**
+   * A defect in the renderer or one of its dependencies, not a problem with the input: please report it.
+   * `details.cause` holds the message of the original error as a string.
+   */
+  | 'INTERNAL';
 
 /** The error thrown for every problem the renderer reports. */
 export class RenderError extends Error {

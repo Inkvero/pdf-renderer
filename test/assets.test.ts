@@ -5,7 +5,7 @@ import { deflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { RenderError } from '../src/errors.ts';
 import { paragraph, render } from '../src/index.ts';
-import type { RenderOptions } from '../src/index.ts';
+import type { DocumentNode, RenderOptions } from '../src/index.ts';
 import { readPng } from '../src/png.ts';
 import { resolveAssets } from '../src/render.ts';
 import { basicFixture } from './support/fixtures.ts';
@@ -16,7 +16,7 @@ type Assets = NonNullable<RenderOptions['assets']>;
 
 const { fonts } = basicFixture();
 
-const documentOf = (text: string): Record<string, unknown> => ({
+const documentOf = (text: string): DocumentNode => ({
   meta: { title: 'Bilder', author: 'Example Author', lang: 'de', creationDate: '2026-12-01' },
   page: { width: 300, height: 200, margins: { top: 20, right: 20, bottom: 20, left: 20 } },
   style: { font: 'Inter', size: 10 },
@@ -240,11 +240,12 @@ describe('resolveAssets', () => {
 
   it('refuses an asset that is not a png or svg with bytes', async () => {
     for (const bad of [{ type: 'gif', data: rgbPng }, { type: 'png', data: 'abc' }, null, 'x']) {
-      const error = await errorOf(() => resolveAssets({ bild: bad as never }));
+      const error = await errorOf(() => render(documentOf('Text'), { fonts, assets: { bild: bad as never } }));
       expect(error.code).toBe('ASSET_INVALID');
       expect(error.details).toEqual({ asset: 'bild', reason: 'must be { type: "png" | "svg", data: Uint8Array }' });
     }
-    const error = await errorOf(() => resolveAssets([] as never));
-    expect(error.code).toBe('ASSET_INVALID');
+    const error = await errorOf(() => render(documentOf('Text'), { fonts, assets: [] as never }));
+    expect(error.code).toBe('DOCUMENT_INVALID');
+    expect(error.details).toEqual({ path: 'options.assets' });
   });
 });

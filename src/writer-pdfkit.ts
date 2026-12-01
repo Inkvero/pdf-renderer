@@ -7,6 +7,7 @@ import { RenderError } from './errors.ts';
 import type { Face } from './fonts.ts';
 import type { Guard } from './guard.ts';
 import { sha256 } from './hash.ts';
+import { sameClip } from './layout/items.ts';
 import type { Item, LaidOut, Paint, TagRef } from './layout/items.ts';
 import { parsePath } from './path.ts';
 import type { PathCommand } from './path.ts';
@@ -37,6 +38,8 @@ const groupByRef = (items: Item[]): Item[][] => {
 /** Each distinct PNG once, by content, opened in order of first use: the same bytes are embedded once. */
 class Images {
   private readonly opened = new Map<string, PDFImage>();
+  /** The SHA-256 of each asset's bytes: every drawing of an asset shares its bytes, which are hashed once. */
+  private readonly keys = new WeakMap<Uint8Array, string>();
   private readonly doc: PDFDocument;
 
   constructor(doc: PDFDocument) {
@@ -44,7 +47,11 @@ class Images {
   }
 
   draw(item: Extract<Item, { kind: 'png' }>): void {
-    const key = sha256(item.data);
+    let key = this.keys.get(item.data);
+    if (key === undefined) {
+      key = sha256(item.data);
+      this.keys.set(item.data, key);
+    }
     try {
       let image = this.opened.get(key);
       if (!image) {
@@ -160,18 +167,6 @@ const paintPath = (doc: PDFDocument, shared: Shared, item: PathItem, commands: P
 };
 
 const isDrawn = (item: Item): item is PathItem => item.kind === 'path' && (Boolean(item.fill) || Boolean(item.stroke));
-
-/** Same transform and same, non-empty clip paths: the clip set for one holds for the other. */
-const sameClip = (a: PathItem, b: PathItem): boolean => {
-  const [ca = [], cb = []] = [a.clip, b.clip];
-  return (
-    ca.length > 0 &&
-    ca.length === cb.length &&
-    a.transform.length === b.transform.length &&
-    a.transform.every((v, k) => v === b.transform[k]) &&
-    ca.every((clip, k) => clip.d === cb[k]!.d && clip.rule === cb[k]!.rule)
-  );
-};
 
 const drawPath = (doc: PDFDocument, shared: Shared, item: PathItem): void => {
   if (!isDrawn(item)) return;

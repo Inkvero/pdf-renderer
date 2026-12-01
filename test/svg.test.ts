@@ -206,6 +206,10 @@ describe('readSvg: refused input', () => {
     expect(refusal(svg('<clipPath id="c"><rect clip-path="url(#c)" width="1" height="1"/></clipPath>'))).toBe(
       'clip-path inside a clipPath is not supported',
     );
+    expect(
+      refusal(svg('<clipPath id="d"><rect width="1" height="1"/></clipPath><clipPath id="c" clip-path="url(#d)"><rect width="2" height="2"/></clipPath>')),
+    ).toBe('clip-path on a clipPath is not supported');
+    expect(read(svg('<clipPath id="c" clip-path="none"><rect width="2" height="2"/></clipPath><rect clip-path="url(#c)" width="5" height="5"/>'))).toHaveLength(1);
     expect(refusal(svg('<rect fill-rule="winding" width="1" height="1"/>'))).toBe('fill-rule winding is not supported');
     expect(
       refusal(svg('<clipPath id="c" clip-rule="evenodd"><rect width="1" height="1"/><rect width="2" height="2"/></clipPath><rect clip-path="url(#c)" width="1" height="1"/>')),
@@ -218,6 +222,18 @@ describe('readSvg: refused input', () => {
     expect(refusal(`<svg ${NS} viewBox="0 0 0 10"/>`)).toBe('the SVG size must be positive');
     expect(refusal(`<svg ${NS} viewBox="0 0 10"/>`)).toBe('invalid viewBox');
     expect(refusal(`<svg ${NS} width="-5" height="5"/>`)).toBe('the SVG size must be positive');
+  });
+
+  it('takes a width and a height from 0.01 to 100,000 units, so that placing it keeps numbers in range', () => {
+    const range = 'the SVG width and height must each be from 0.01 to 100000';
+    expect(refusal(`<svg ${NS} viewBox="0 0 1e-20 1e-20"><rect width="1e-20" height="1e-20"/></svg>`)).toBe(range);
+    expect(refusal(`<svg ${NS} viewBox="0 0 0.009 10"/>`)).toBe(range);
+    expect(refusal(`<svg ${NS} viewBox="0 0 10 100001"/>`)).toBe(range);
+    expect(refusal(`<svg ${NS} width="1e-7" height="5"/>`)).toBe(range);
+    expect(readSvg(bytes(`<svg ${NS} viewBox="0 0 0.01 100000"><rect width="0.01" height="100000"/></svg>`), 'logo')).toMatchObject({
+      width: 0.01,
+      height: 100_000,
+    });
   });
 
   it('refuses input over 512 KB', () => {

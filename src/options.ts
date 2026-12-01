@@ -14,6 +14,7 @@ export interface LimitValues {
   maxDocumentImagePixels: number;
   maxPathSegments: number;
   maxShapedCharacters: number;
+  maxItems: number;
 }
 
 export const DEFAULT_LIMITS: LimitValues = {
@@ -25,6 +26,7 @@ export const DEFAULT_LIMITS: LimitValues = {
   maxDocumentImagePixels: 2 * 2048 * 2048,
   maxPathSegments: 250_000,
   maxShapedCharacters: 5_000_000,
+  maxItems: 30_000,
 };
 
 /** The most fonts a render takes. */
@@ -74,6 +76,9 @@ const isPlain = (value: unknown): value is Record<string, unknown> => {
   const prototype: unknown = Object.getPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
 };
+
+/** The fields of the options; any other key is refused, so that a misspelt one cannot drop a bound. */
+const OPTION_KEYS = ['fonts', 'assets', 'signal', 'timeoutMs', 'limits'];
 
 const tooMany = (limit: 'maxFonts' | 'maxAssets', value: number): RenderError =>
   new RenderError('LIMIT_EXCEEDED', `more than ${value} ${limit === 'maxFonts' ? 'fonts' : 'assets'}`, { limit, value });
@@ -129,11 +134,11 @@ export function isAborted(signal: { aborted?: unknown }): boolean {
 /** An `AbortSignal`, recognised by its shape so that one from another realm or library is accepted too. */
 function readSignal(value: unknown): AbortSignal | undefined {
   if (value === undefined) return undefined;
-  const shaped = read('signal', () => {
+  const shaped = read('options.signal', () => {
     const signal = value as { addEventListener?: unknown } | null;
     return typeof signal === 'object' && signal !== null && typeof signal.addEventListener === 'function';
   });
-  if (!shaped) throw invalid('signal', 'must be an AbortSignal');
+  if (!shaped) throw invalid('options.signal', 'must be an AbortSignal');
   let aborted: unknown;
   try {
     aborted = (value as { aborted?: unknown }).aborted;
@@ -141,14 +146,14 @@ function readSignal(value: unknown): AbortSignal | undefined {
     aborted = true;
   }
   if (aborted === true) throw new RenderError('ABORTED', 'the render was aborted');
-  if (aborted !== false) throw invalid('signal', 'must be an AbortSignal');
+  if (aborted !== false) throw invalid('options.signal', 'must be an AbortSignal');
   return value as AbortSignal;
 }
 
 function readTimeout(value: unknown): number | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
-    throw invalid('timeoutMs', 'must be a finite number greater than 0');
+    throw invalid('options.timeoutMs', 'must be a finite number greater than 0');
   }
   return value;
 }
@@ -157,14 +162,14 @@ function readTimeout(value: unknown): number | undefined {
 function readLimits(value: unknown): LimitValues {
   const limits = { ...DEFAULT_LIMITS };
   if (value === undefined) return limits;
-  const keys = read('limits', () => (isPlain(value) ? Object.keys(value) : undefined));
-  if (keys === undefined) throw invalid('limits', 'must be a plain object');
+  const keys = read('options.limits', () => (isPlain(value) ? Object.keys(value) : undefined));
+  if (keys === undefined) throw invalid('options.limits', 'must be a plain object');
   for (const key of keys) {
-    if (!Object.hasOwn(DEFAULT_LIMITS, key)) throw invalid(`limits.${key}`, 'unknown limit');
-    const limit = read(`limits.${key}`, () => (value as Record<string, unknown>)[key]);
+    if (!Object.hasOwn(DEFAULT_LIMITS, key)) throw invalid(`options.limits.${key}`, 'unknown limit');
+    const limit = read(`options.limits.${key}`, () => (value as Record<string, unknown>)[key]);
     if (limit === undefined) continue;
     if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 0) {
-      throw invalid(`limits.${key}`, 'must be a whole number of at least 0');
+      throw invalid(`options.limits.${key}`, 'must be a whole number of at least 0');
     }
     limits[key as keyof LimitValues] = limit;
   }
@@ -173,13 +178,13 @@ function readLimits(value: unknown): LimitValues {
 
 /** Each font entry copied, with a private copy of its bytes. At most `MAX_FONTS`, checked before any is read. */
 function readFonts(value: unknown, budget: ByteBudget): FontInput[] {
-  const length = read('fonts', () => (Array.isArray(value) ? ((value as unknown[]).length as unknown) : undefined));
-  if (typeof length !== 'number' || Number.isNaN(length) || length < 0) throw invalid('fonts', 'must be a list of fonts');
+  const length = read('options.fonts', () => (Array.isArray(value) ? ((value as unknown[]).length as unknown) : undefined));
+  if (typeof length !== 'number' || Number.isNaN(length) || length < 0) throw invalid('options.fonts', 'must be a list of fonts');
   if (length > MAX_FONTS) throw tooMany('maxFonts', MAX_FONTS);
-  if (!Number.isInteger(length)) throw invalid('fonts', 'must be a list of fonts');
+  if (!Number.isInteger(length)) throw invalid('options.fonts', 'must be a list of fonts');
   const fonts: FontInput[] = [];
   for (let i = 0; i < length; i += 1) {
-    const path = `fonts[${i}]`;
+    const path = `options.fonts[${i}]`;
     const entry = read(path, () => {
       const list = value as unknown[];
       const font: unknown = i in list ? list[i] : undefined;
@@ -212,11 +217,11 @@ const malformedAsset = (name: string): RenderError =>
 function readAssets(value: unknown, budget: ByteBudget): Record<string, AssetInput> {
   const assets = Object.create(null) as Record<string, AssetInput>;
   if (value === undefined) return assets;
-  const names = read('assets', () => (isPlain(value) ? Object.keys(value) : undefined));
-  if (names === undefined) throw invalid('assets', 'must be a plain object of named assets');
+  const names = read('options.assets', () => (isPlain(value) ? Object.keys(value) : undefined));
+  if (names === undefined) throw invalid('options.assets', 'must be a plain object of named assets');
   if (names.length > MAX_ASSETS) throw tooMany('maxAssets', MAX_ASSETS);
   for (const name of names) {
-    const path = `assets.${name}`;
+    const path = `options.assets.${name}`;
     const entry = read(path, () => {
       const asset: unknown = (value as Record<string, unknown>)[name];
       return { asset, plain: isPlain(asset) };
@@ -237,7 +242,7 @@ function readAssets(value: unknown, budget: ByteBudget): Record<string, AssetInp
 }
 
 /**
- * Reads the options once, in this order: the signal (an aborted one stops here with `ABORTED`), the time
+ * Refuses keys other than the five options, then reads the options once, in this order: the signal (an aborted one stops here with `ABORTED`), the time
  * limit, the limits, then the fonts and the assets, whose counts are bounded before any entry is read and
  * whose bytes are counted against `maxInputBytes` before they are copied. Nothing after this reads the
  * caller's objects again, except `signal.aborted`. Whatever cannot be read is `DOCUMENT_INVALID` with the
@@ -247,11 +252,15 @@ export function readOptions(options: unknown): OptionsSnapshot {
   const ok = read('options', () => isPlain(options));
   if (!ok) throw invalid('options', 'must be a plain object');
   const o = options as Record<string, unknown>;
-  const signal = readSignal(read('signal', () => o.signal));
-  const timeoutMs = readTimeout(read('timeoutMs', () => o.timeoutMs));
-  const limits = readLimits(read('limits', () => o.limits));
+  // All own keys, symbols and non-enumerable ones included: none of them may stand for a misspelt option.
+  for (const key of read('options', () => Reflect.ownKeys(o))) {
+    if (typeof key === 'symbol' || !OPTION_KEYS.includes(key)) throw invalid(`options.${String(key)}`, 'unknown option');
+  }
+  const signal = readSignal(read('options.signal', () => o.signal));
+  const timeoutMs = readTimeout(read('options.timeoutMs', () => o.timeoutMs));
+  const limits = readLimits(read('options.limits', () => o.limits));
   const budget: ByteBudget = { used: 0, max: limits.maxInputBytes };
-  const fonts = readFonts(read('fonts', () => o.fonts), budget);
-  const assets = readAssets(read('assets', () => o.assets), budget);
+  const fonts = readFonts(read('options.fonts', () => o.fonts), budget);
+  const assets = readAssets(read('options.assets', () => o.assets), budget);
   return { signal, timeoutMs, limits, fonts, assets, inputBytes: budget.used };
 }

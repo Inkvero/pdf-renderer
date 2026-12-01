@@ -9,6 +9,7 @@
 // input size, the element count, the nesting depth and the number of path segments produced.
 
 import { RenderError } from './errors.ts';
+import { sameClip } from './layout/items.ts';
 import type { Item, Paint, PathStroke, SvgDrawing } from './layout/items.ts';
 import { IDENTITY, formatPath, invert, multiply, pathBounds, transformPath } from './path.ts';
 import type { Matrix, PathCommand } from './path.ts';
@@ -20,6 +21,9 @@ const MAX_ELEMENTS = 20_000;
 const MAX_DEPTH = 64;
 /** Larger numbers, in the input or after transforms, are refused. */
 const MAX_NUMBER = 1e7;
+/** The smallest and the largest width and height of a drawing, in its own units. */
+const MIN_SIZE = 0.01;
+const MAX_SIZE = 100_000;
 /** Path segments the drawing may produce, clip paths and gradient stops counted once per shape they are used by. */
 const MAX_SEGMENTS = 500_000;
 /** Stops a gradient may have; each use of a gradient also charges its stops to the segment budget. */
@@ -899,6 +903,10 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
     size = { width: parseLength(w), height: parseLength(h) };
   }
   if (!(size.width > 0 && size.height > 0)) refuse('the SVG size must be positive');
+  // Placed into an image block of at most 14,400 points, a drawing in this range keeps every number of the
+  // placement within what the PDF can hold.
+  const inSize = (n: number): boolean => n >= MIN_SIZE && n <= MAX_SIZE;
+  if (!inSize(size.width) || !inSize(size.height)) refuse(`the SVG width and height must each be from ${MIN_SIZE} to ${MAX_SIZE}`);
 
   // Every element is checked, drawn or not: its properties, references and, for gradients and clip paths,
   // their settings.
@@ -907,6 +915,7 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
     checkpoint();
     el.props = readProps(el, ids);
     if (inClipPath && el.props.clip !== undefined) refuse('clip-path inside a clipPath is not supported');
+    if (el.name === 'clipPath' && el.props.clip !== undefined) refuse('clip-path on a clipPath is not supported');
     if (el.name === 'clipPath') {
       const units = el.attrs.get('clipPathUnits')?.trim() ?? 'userSpaceOnUse';
       if (units !== 'userSpaceOnUse') refuse(`clipPathUnits ${units} is not supported`);
@@ -960,6 +969,8 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
   };
 
   const items: PathItem[] = [];
+  /** The segments one placement writes (see `SvgDrawing.segments`). */
+  let written = 0;
   const draw = (el: Element, m: Matrix, style: Inherited, clips: Clip[]): void => {
     const outline = geometry(el);
     if (!outline || !style.visible) return;
@@ -985,7 +996,7 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
         miterLimit: style.miterLimit,
       };
     }
-    items.push({
+    const item: PathItem = {
       kind: 'path',
       d: formatPath(outline),
       transform: m,
@@ -994,7 +1005,10 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
       ...(stroke ? { stroke } : {}),
       clip,
       artifact: 'layout',
-    });
+    };
+    const previous = items[items.length - 1];
+    written += outline.length + (previous && sameClip(previous, item) ? 0 : clips.reduce((n, c) => n + c.commands.length, 0));
+    items.push(item);
   };
 
   const walk = (el: Element, outerMatrix: Matrix, outerStyle: Inherited, outerClips: Clip[]): void => {
@@ -1018,5 +1032,5 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
     rule: 'nonzero',
   };
   walk(root, origin, INITIAL, [viewport]);
-  return { width: size.width, height: size.height, items };
+  return { width: size.width, height: size.height, items, segments: written };
 }

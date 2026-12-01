@@ -21,7 +21,7 @@ The renderer treats the document, its fonts and its images as untrusted data: no
 
 ## Supported versions
 
-There has been no release yet. Until 1.0, security fixes go into the latest published version only. After 1.0, the latest minor release of the current major version receives security fixes.
+Until 1.0, security fixes go into the latest published version only. After 1.0, the latest minor release of the current major version receives security fixes.
 
 | Version | Supported |
 | --- | --- |

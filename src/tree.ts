@@ -1,24 +1,27 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-/** Points, or relative to the font size. */
+/** Points (at most 14,400), or relative to the font size (`em` at most 100). */
 export type Size = number | { em: number };
 
 export interface TextStyle {
   font?: string;
+  /** In points, from 0.1 to 2,000. */
   size?: number;
   weight?: 400 | 600 | 700;
   italic?: boolean;
   /** `#rrggbb` */
   color?: string;
-  lineHeight?: Size;
   features?: string[];
+  /** A language tag such as `de-AT` or `en`: 2 or 3 letters, then parts of 1 to 8 letters or digits joined by hyphens. */
   lang?: string;
 }
 
 export type Inline = string | ({ text: string } & TextStyle) | { pageNumber: true } | { pageCount: true };
 
 export interface ParagraphStyle extends TextStyle {
+  /** The height of each line; `{ em }` is relative to the largest font size on the line. */
+  lineHeight?: Size;
   align?: 'left' | 'right' | 'center';
   spaceAfter?: Size;
   hyphenate?: boolean;
@@ -59,7 +62,7 @@ export type Block =
       payload: string;
       size: number;
       ecc?: 'L' | 'M' | 'Q' | 'H';
-      /** In modules, default 4. */
+      /** In modules, a whole number from 0 to 100, default 4. */
       quietZone?: number;
       alt: string;
     }
@@ -67,7 +70,12 @@ export type Block =
   | { type: 'group'; content: Block[]; keepTogether?: boolean; keepWithNext?: boolean }
   | { type: 'section'; lang?: string; content: Block[] }
   | { type: 'pageBreak' }
-  | { type: 'spacer'; height: number };
+  | {
+      type: 'spacer';
+      height: number;
+      /** Never dropped, not at the top of a page and not in a run kept together. Default `false`. */
+      keep?: boolean;
+    };
 
 /**
  * A header or footer, laid out on every page in the width of the page body as a pagination artifact.
@@ -77,13 +85,14 @@ export type Block =
 export interface Band {
   content: Block[];
   /**
-   * In points, at least 0. For a header, the distance from the top page edge to the top of the band; for a
+   * In points, from 0 to 14,400. For a header, the distance from the top page edge to the top of the band; for a
    * footer, from the bottom page edge to the bottom of the band. Default: 0.4 times that margin.
    */
   offset?: number;
 }
 
 export interface PageSetup {
+  /** In points, from 3 to 14,400, like `height`. */
   width: number;
   height: number;
   margins: { top: number; right: number; bottom: number; left: number };
@@ -95,14 +104,16 @@ export interface PageSetup {
 
 export interface DocumentNode {
   meta: {
+    /** At most 32,767 bytes as written into the PDF, like `author` and `templateVersion`. */
     title: string;
     author: string;
     lang: string;
-    /** `YYYY-MM-DD` */
+    /** `YYYY-MM-DD`, from the year 1000 to 9999. */
     creationDate: string;
     templateVersion?: string;
   };
   page: PageSetup;
-  style?: ParagraphStyle;
+  /** The default style of all text; `font` is required. */
+  style: ParagraphStyle & { font: string };
   content: Block[];
 }

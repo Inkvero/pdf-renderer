@@ -57,7 +57,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends poppler-utils
-          docker pull verapdf/cli
+          docker pull "$(cat test/support/verapdf-image.txt)"
 
       - name: Verify (typecheck, lint, test, build)
         if: steps.release.outputs.release == 'true'

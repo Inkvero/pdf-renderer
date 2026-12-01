@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { readFileSync } from 'node:fs';
+import PDFDocument from 'pdfkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RenderError } from '../src/errors.ts';
 import { FontBook } from '../src/fonts.ts';
@@ -26,12 +27,13 @@ import {
   table,
   validateDocument,
 } from '../src/index.ts';
-import type { RenderOptions } from '../src/index.ts';
+import type { DocumentNode, RenderOptions } from '../src/index.ts';
 import { readInput } from '../src/input.ts';
 import { DEFAULT_LIMITS, readOptions } from '../src/options.ts';
 import { createLayoutContext } from '../src/layout/blocks.ts';
 import type { ResolvedAssets } from '../src/layout/items.ts';
 import { paginate } from '../src/layout/paginate.ts';
+import { resolveAssets } from '../src/render.ts';
 import { qrRects } from '../src/qr.ts';
 import { readPng } from '../src/png.ts';
 import { readSvg } from '../src/svg.ts';
@@ -50,11 +52,11 @@ const STYLE = { font: 'Inter', size: 10, lineHeight: 14, spaceAfter: 0 };
 /** A small page with a body of 260 by 160 pt. */
 const SMALL: PageSetup = { width: 300, height: 200, margins: { top: 20, right: 20, bottom: 20, left: 20 } };
 
-const documentOf = (content: unknown[], page: Partial<PageSetup> = {}): Record<string, unknown> => ({
+const documentOf = (content: unknown[], page: Partial<PageSetup> = {}): DocumentNode => ({
   meta: { title: 'Grenzen', author: 'Example Author', lang: 'de', creationDate: '2026-12-01' },
   page: { ...SMALL, ...page },
   style: STYLE,
-  content,
+  content: content as Block[],
 });
 
 const p = (text: string): Block => paragraph([text]);
@@ -78,7 +80,7 @@ const gradientSvg = new TextEncoder().encode(
 const stampPng = encodePng({ width: 20, height: 10, colorType: 6, pixel: (x, y) => [200, 20, 20, x < 10 ? 255 : (x * 9 + y * 5) % 256] });
 
 /** A three-page letter with a logo, a stamp, a table, a QR code and page numbers in the footer. */
-const letter = (): { document: Record<string, unknown>; assets: Assets } => {
+const letter = (): { document: DocumentNode; assets: Assets } => {
   const rows = Array.from({ length: 60 }, (_, i) => [p(`Posten ${i + 1}`), p(`${(i * 7.5).toFixed(2)} EUR`)]);
   return {
     document: {
@@ -120,13 +122,33 @@ describe('render options', () => {
   ])('refuses %s as limits', async (_name, limits) => {
     const error = await errorOf(() => render(doc, { fonts, limits: limits as never }));
     expect(error.code).toBe('DOCUMENT_INVALID');
-    expect(error.details).toEqual({ path: 'limits' });
+    expect(error.details).toEqual({ path: 'options.limits' });
+  });
+
+  it.each([
+    ['limit', { limit: { maxPages: 0 } }],
+    ['timeoutMS', { timeoutMs: undefined, timeoutMS: 1 }],
+    ['font', { font: [] }],
+  ])('refuses the unknown option %s instead of ignoring it', async (key, extra) => {
+    const error = await errorOf(() => render(doc, { fonts, ...extra } as never));
+    expect(error.code).toBe('DOCUMENT_INVALID');
+    expect(error.details).toEqual({ path: `options.${key}` });
+  });
+
+  it('refuses a symbol key and a non-enumerable key in the options as well', async () => {
+    const withSymbol = { fonts, [Symbol('limits')]: { maxPages: 0 } };
+    const symbolError = await errorOf(() => render(doc, withSymbol as never));
+    expect(symbolError.code).toBe('DOCUMENT_INVALID');
+    expect(symbolError.details).toEqual({ path: 'options.Symbol(limits)' });
+    const hidden = Object.defineProperty({ fonts }, 'timeoutMS', { value: 1, enumerable: false });
+    const hiddenError = await errorOf(() => render(doc, hidden as never));
+    expect(hiddenError.details).toEqual({ path: 'options.timeoutMS' });
   });
 
   it('refuses an unknown limit instead of falling back to a default', async () => {
     const error = await errorOf(() => render(doc, { fonts, limits: { maxPagez: 3 } as never }));
     expect(error.code).toBe('DOCUMENT_INVALID');
-    expect(error.details).toEqual({ path: 'limits.maxPagez' });
+    expect(error.details).toEqual({ path: 'options.limits.maxPagez' });
   });
 
   it.each([
@@ -143,7 +165,7 @@ describe('render options', () => {
     for (const key of ['maxPages', 'maxInputBytes', 'maxGradientStops', 'maxGradients', 'maxImagePixels', 'maxDocumentImagePixels', 'maxPathSegments', 'maxShapedCharacters']) {
       const error = await errorOf(() => render(doc, { fonts, limits: { [key]: value } as never }));
       expect(error.code).toBe('DOCUMENT_INVALID');
-      expect(error.details).toEqual({ path: `limits.${key}` });
+      expect(error.details).toEqual({ path: `options.limits.${key}` });
     }
   });
 
@@ -171,7 +193,7 @@ describe('render options', () => {
   ])('refuses %s as timeoutMs', async (_name, timeoutMs) => {
     const error = await errorOf(() => render(doc, { fonts, timeoutMs: timeoutMs as never }));
     expect(error.code).toBe('DOCUMENT_INVALID');
-    expect(error.details).toEqual({ path: 'timeoutMs' });
+    expect(error.details).toEqual({ path: 'options.timeoutMs' });
   });
 
   it('accepts a fractional timeoutMs', async () => {
@@ -187,19 +209,78 @@ describe('render options', () => {
   ])('refuses %s as signal', async (_name, signal) => {
     const error = await errorOf(() => render(doc, { fonts, signal: signal as never }));
     expect(error.code).toBe('DOCUMENT_INVALID');
-    expect(error.details).toEqual({ path: 'signal' });
+    expect(error.details).toEqual({ path: 'options.signal' });
   });
 
   it('refuses options that are not an object, fonts that are not a list and malformed font entries', async () => {
     expect((await errorOf(() => render(doc, undefined as never))).details).toEqual({ path: 'options' });
-    expect((await errorOf(() => render(doc, { fonts: 'Inter' as never }))).details).toEqual({ path: 'fonts' });
+    expect((await errorOf(() => render(doc, { fonts: 'Inter' as never }))).details).toEqual({ path: 'options.fonts' });
     // oxlint-disable-next-line no-sparse-arrays
     const holes = [fonts[0], , fonts[1]] as FontInput[];
-    expect((await errorOf(() => render(doc, { fonts: holes }))).details).toEqual({ path: 'fonts[1]' });
+    expect((await errorOf(() => render(doc, { fonts: holes }))).details).toEqual({ path: 'options.fonts[1]' });
     const noData = [{ ...fonts[0]!, data: 'bytes' }] as never;
-    expect((await errorOf(() => render(doc, { fonts: noData }))).details).toEqual({ path: 'fonts[0].data' });
+    expect((await errorOf(() => render(doc, { fonts: noData }))).details).toEqual({ path: 'options.fonts[0].data' });
     const badWeight = [{ ...fonts[0]!, weight: 500 }] as never;
-    expect((await errorOf(() => render(doc, { fonts: badWeight }))).details).toEqual({ path: 'fonts[0].weight' });
+    expect((await errorOf(() => render(doc, { fonts: badWeight }))).details).toEqual({ path: 'options.fonts[0].weight' });
+  });
+});
+
+describe('the safety net for defects', () => {
+  const internal = { code: 'INTERNAL', message: 'internal error in the renderer or a dependency' };
+
+  it('turns an error that is not a RenderError into INTERNAL, with only its message', async () => {
+    vi.spyOn(PdfkitWriter.prototype, 'write').mockRejectedValue(new TypeError('unsupported number: 1e+22'));
+    const error = await errorOf(() => render(documentOf([p('Text')]), { fonts }));
+    expect(error).toMatchObject(internal);
+    expect(error.details).toEqual({ cause: 'unsupported number: 1e+22' });
+    expect(error.cause).toBeUndefined();
+    expect(error.stack ?? '').not.toContain('TypeError');
+  });
+
+  it('catches what is thrown synchronously at the very start of a render', async () => {
+    vi.spyOn(performance, 'now').mockImplementation(() => {
+      throw new Error('no clock');
+    });
+    const error = await errorOf(() => render(documentOf([p('Text')]), { fonts }));
+    expect(error).toMatchObject(internal);
+    expect(error.details).toEqual({ cause: 'no clock' });
+  });
+
+  it('catches an error the PDF stream reports', async () => {
+    vi.spyOn(PDFDocument.prototype, 'end').mockImplementation(function (this: PDFDocument) {
+      (this as unknown as { emit(event: string, error: Error): void }).emit('error', new Error('stream broke'));
+      return this;
+    });
+    const error = await errorOf(() => render(documentOf([p('Text')]), { fonts }));
+    expect(error).toMatchObject(internal);
+    expect(error.details).toEqual({ cause: 'stream broke' });
+  });
+
+  it('describes a thrown value that is not an error, or whose message cannot be read', async () => {
+    const hostile = Object.defineProperty(new Error('x'), 'message', {
+      get() {
+        throw new Error('no message');
+      },
+    });
+    for (const [thrown, cause] of [
+      ['a string', 'a string'],
+      [42, '42'],
+      [null, 'null'],
+      [hostile, 'an error without a readable message'],
+    ] as const) {
+      vi.spyOn(PdfkitWriter.prototype, 'write').mockImplementation(() => {
+        throw thrown;
+      });
+      const error = await errorOf(() => render(documentOf([p('Text')]), { fonts }));
+      expect(error).toMatchObject(internal);
+      expect(error.details).toEqual({ cause });
+    }
+  });
+
+  it('passes a RenderError on as it is', async () => {
+    const own = new RenderError('TIMEOUT', 'the render took longer than 1 ms', { timeoutMs: 1 });
+    vi.spyOn(PdfkitWriter.prototype, 'write').mockRejectedValue(own);
+    expect(await errorOf(() => render(documentOf([p('Text')]), { fonts }))).toBe(own);
   });
 });
 
@@ -220,18 +301,18 @@ describe('objects of the caller', () => {
     const revoked = Proxy.revocable({}, {});
     revoked.revoke();
     const cases: [string, RenderOptions, string][] = [
-      ['a proxy as options', new Proxy({}, { get: throwing }) as RenderOptions, 'signal'],
+      ['a proxy as options', new Proxy({}, { get: throwing }) as RenderOptions, 'options.signal'],
       ['a revoked proxy as options', revoked.proxy as RenderOptions, 'options'],
-      ['options.fonts', options((o) => withGetter(o, 'fonts', throwing)), 'fonts'],
-      ['a font entry', options((o) => withGetter(o.fonts as object, '0', throwing)), 'fonts[0]'],
-      ['font data', options((o) => ((o.fonts as unknown[])[0] = withGetter({ ...fonts[0]! }, 'data', throwing))), 'fonts[0].data'],
-      ['options.assets', options((o) => withGetter(o, 'assets', throwing)), 'assets'],
-      ['an asset', options((o) => (o.assets = withGetter({}, 'logo', throwing))), 'assets.logo'],
-      ['asset data', options((o) => (o.assets = { logo: withGetter({ type: 'png' }, 'data', throwing) })), 'assets.logo.data'],
-      ['options.limits', options((o) => withGetter(o, 'limits', throwing)), 'limits'],
-      ['a limit', options((o) => (o.limits = withGetter({}, 'maxPages', throwing))), 'limits.maxPages'],
-      ['options.timeoutMs', options((o) => withGetter(o, 'timeoutMs', throwing)), 'timeoutMs'],
-      ['options.signal', options((o) => withGetter(o, 'signal', throwing)), 'signal'],
+      ['options.fonts', options((o) => withGetter(o, 'fonts', throwing)), 'options.fonts'],
+      ['a font entry', options((o) => withGetter(o.fonts as object, '0', throwing)), 'options.fonts[0]'],
+      ['font data', options((o) => ((o.fonts as unknown[])[0] = withGetter({ ...fonts[0]! }, 'data', throwing))), 'options.fonts[0].data'],
+      ['options.assets', options((o) => withGetter(o, 'assets', throwing)), 'options.assets'],
+      ['an asset', options((o) => (o.assets = withGetter({}, 'logo', throwing))), 'options.assets.logo'],
+      ['asset data', options((o) => (o.assets = { logo: withGetter({ type: 'png' }, 'data', throwing) })), 'options.assets.logo.data'],
+      ['options.limits', options((o) => withGetter(o, 'limits', throwing)), 'options.limits'],
+      ['a limit', options((o) => (o.limits = withGetter({}, 'maxPages', throwing))), 'options.limits.maxPages'],
+      ['options.timeoutMs', options((o) => withGetter(o, 'timeoutMs', throwing)), 'options.timeoutMs'],
+      ['options.signal', options((o) => withGetter(o, 'signal', throwing)), 'options.signal'],
     ];
     for (const [name, opts, path] of cases) {
       const error = await errorOf(() => render(doc, opts));
@@ -260,7 +341,7 @@ describe('objects of the caller', () => {
     }
     for (const limits of [new Map([['maxPages', 1]]), new Settings(), new Date(0)]) {
       const error = await errorOf(() => render(doc, { fonts, limits: limits as never }));
-      expect(error.details).toEqual({ path: 'limits' });
+      expect(error.details).toEqual({ path: 'options.limits' });
     }
     const bare = Object.assign(Object.create(null) as object, { maxPages: 0 });
     expect((await errorOf(() => render(doc, { fonts, limits: bare }))).details).toEqual({ limit: 'maxPages', value: 0 });
@@ -332,7 +413,7 @@ describe('objects of the caller', () => {
     ];
     for (const [name, data] of fakes) {
       const font = await errorOf(() => render(doc, { fonts: withData(data) }));
-      expect(font.details, name).toEqual({ path: 'fonts[0].data' });
+      expect(font.details, name).toEqual({ path: 'options.fonts[0].data' });
       const asset = await errorOf(() => render(doc, { fonts, assets: stamp(data) }));
       expect(asset.code, name).toBe('ASSET_INVALID');
       expect(asset.details.asset, name).toBe('stamp');
@@ -344,11 +425,11 @@ describe('objects of the caller', () => {
     const arrayEntry = Object.assign([], { type: 'png' });
     withGetter(arrayEntry, 'data', () => (dataReads++ === 0 ? new Uint8Array(0) : stampPng));
     const cases: [string, unknown, string][] = [
-      ['an array as an asset', { stamp: arrayEntry }, 'assets.stamp'],
-      ['a proxy over an array as an asset', { stamp: new Proxy([], { get: throwing }) }, 'assets.stamp'],
-      ['a proxy over an array as assets', new Proxy([], { ownKeys: throwing }), 'assets'],
-      ['an array as assets', [], 'assets'],
-      ['a Map as assets', new Map(), 'assets'],
+      ['an array as an asset', { stamp: arrayEntry }, 'options.assets.stamp'],
+      ['a proxy over an array as an asset', { stamp: new Proxy([], { get: throwing }) }, 'options.assets.stamp'],
+      ['a proxy over an array as assets', new Proxy([], { ownKeys: throwing }), 'options.assets'],
+      ['an array as assets', [], 'options.assets'],
+      ['a Map as assets', new Map(), 'options.assets'],
     ];
     for (const [name, assets, path] of cases) {
       const error = await errorOf(() => render(doc, { fonts, assets: assets as never }));
@@ -382,7 +463,7 @@ describe('objects of the caller', () => {
     }
     expect(entries).toBe(0);
     for (const length of [-1, 2.5, Number.NaN]) {
-      expect((await errorOf(() => render(doc, { fonts: listOf(length) }))).details).toEqual({ path: 'fonts' });
+      expect((await errorOf(() => render(doc, { fonts: listOf(length) }))).details).toEqual({ path: 'options.fonts' });
     }
     const many = Object.fromEntries(Array.from({ length: 257 }, (_, i) => [`a${i}`, { type: 'png', data: stampPng }]));
     expect((await errorOf(() => render(doc, { fonts, assets: many as Assets }))).details).toEqual({ limit: 'maxAssets', value: 256 });
@@ -484,7 +565,7 @@ describe('maxInputBytes', () => {
       ['a hole', documentOf(sparse), 'content[1]'],
     ];
     for (const [name, input, path] of cases) {
-      const error = await errorOf(() => render(input, { fonts }));
+      const error = await errorOf(() => render(input as DocumentNode, { fonts }));
       expect(error.code, name).toBe('DOCUMENT_INVALID');
       expect(error.details, name).toEqual({ path });
     }
@@ -512,7 +593,7 @@ describe('maxInputBytes', () => {
 
   it('is checked before the document is validated and before fonts are read', async () => {
     const huge = { meta: 'not an object', content: Array.from({ length: 1_100_000 }, () => 'x') };
-    expect((await errorOf(() => render(huge, { fonts }))).code).toBe('LIMIT_EXCEEDED');
+    expect((await errorOf(() => render(huge as never, { fonts }))).code).toBe('LIMIT_EXCEEDED');
     const garbage = [{ family: 'Inter', weight: 400, style: 'normal', data: new Uint8Array(8_000_001) }] as FontInput[];
     const error = await errorOf(() => render(documentOf([p('Text')]), { fonts: garbage }));
     expect(error.details).toEqual({ limit: 'maxInputBytes', value: 8_000_000 });
@@ -529,6 +610,91 @@ describe('maxInputBytes', () => {
     const shared = p('Zweimal');
     const result = await render(documentOf([shared, shared]), { fonts });
     expect(result.pageCount).toBe(1);
+  });
+});
+
+describe('maxItems', () => {
+  /** An SVG of `n` squares in a row. */
+  const squares = (n: number): Uint8Array =>
+    new TextEncoder().encode(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${n} 1">${Array.from({ length: n }, (_, i) => `<rect x="${i}" width="0.5" height="1"/>`).join('')}</svg>`,
+    );
+
+  it('defaults to 30,000, which the examples, a 200-row table and 200 pages of prose stay well under', () => {
+    expect(DEFAULT_LIMITS.maxItems).toBe(30_000);
+  });
+
+  it('refuses a document with more items and tags than the limit, before the writer runs', async () => {
+    const write = vi.spyOn(PdfkitWriter.prototype, 'write');
+    const rows = Array.from({ length: 300 }, (_, i) => [p(`Zeile ${i}`)]);
+    const error = await errorOf(() => render(documentOf([table({ columns: [{ fr: 1 }], rows })]), { fonts, limits: { maxItems: 500 } }));
+    expect(error.code).toBe('LIMIT_EXCEEDED');
+    expect(error.details).toEqual({ limit: 'maxItems', value: 500 });
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('counts tags too, so rows with nothing visible are bounded', () => {
+    const rows = Array.from({ length: 1_000 }, () => [paragraph([])]);
+    const doc = validateDocument(documentOf([table({ columns: [{ fr: 1 }], rows, inset: 0 })]));
+    const ctx = createLayoutContext(doc, book, { limits: { maxItems: 1_500 } });
+    expect(() => paginate(doc, ctx, { maxPages: Infinity })).toThrow(expect.objectContaining({ code: 'LIMIT_EXCEEDED', details: { limit: 'maxItems', value: 1_500 } }) as Error);
+    // Each row is a TR and a TD element and nothing else: the layout stopped at the limit.
+    expect(ctx.tags.length).toBeLessThanOrEqual(1_501);
+    expect(ctx.budget.items).toBe(1_501);
+  });
+
+  it('counts every item that reaches a page, the repeated ones on every page, and every tag', async () => {
+    const { document, assets } = letter();
+    const placedOnAll = placed({ x: 10, y: 10, width: 100, height: 20, pages: 'all', content: [image({ asset: 'logo', maxWidth: 40, maxHeight: 15, alt: 'Logo' })] });
+    for (const doc of [document, { ...document, content: [placedOnAll, ...(document.content as Block[])] }]) {
+      const valid = validateDocument(doc);
+      const resolved = await resolveAssets(assets as never);
+      const ctx = createLayoutContext(valid, book, { assets: resolved });
+      const laidOut = paginate(valid, ctx);
+      expect(laidOut.pages.length).toBeGreaterThan(1);
+      const onPages = laidOut.pages.reduce((n, page) => n + page.items.length, 0);
+      expect(ctx.budget.items).toBeGreaterThanOrEqual(onPages + laidOut.tags.length);
+      expect(ctx.budget.items).toBeLessThan(2 * (onPages + laidOut.tags.length));
+    }
+  });
+
+  it('charges the shapes and path segments of an SVG before each placement is copied', () => {
+    const drawing = readSvg(squares(1_000), 'logo');
+    const images = Array.from({ length: 700 }, () => image({ asset: 'logo', maxWidth: 0.001, maxHeight: 0.001, alt: 'Logo' }));
+    const doc = validateDocument(documentOf(images));
+    for (const [limits, limit] of [
+      [{ maxPathSegments: 50_000 }, 'maxPathSegments'],
+      [{ maxItems: 10_000 }, 'maxItems'],
+    ] as const) {
+      let checks = 0;
+      const ctx = createLayoutContext(doc, book, { assets: { logo: { type: 'svg', drawing } }, checkpoint: () => (checks += 1), limits });
+      expect(() => paginate(doc, ctx)).toThrow(expect.objectContaining({ code: 'LIMIT_EXCEEDED', details: { limit, value: Object.values(limits)[0] } }) as Error);
+      // About ten placements were copied, a check for each of their shapes, not 700.
+      expect(checks).toBeLessThan(15 * 1_000);
+    }
+    expect(drawing.segments).toBe(1_000 * 5 + 5);
+  });
+
+  it('refuses a QR code whose modules would be smaller than 0.1 pt, naming its size', async () => {
+    // 'x' is a version 1 code: 21 modules and a quiet zone of 4 on each side, 29 in all.
+    const ok = await render(documentOf([qr({ payload: 'x', size: 2.9, alt: 'Code' })]), { fonts });
+    expect(ok.pageCount).toBe(1);
+    const error = await errorOf(() => render(documentOf([p('Text'), qr({ payload: 'x', size: 2.89, alt: 'Code' })]), { fonts }));
+    expect(error.code).toBe('DOCUMENT_INVALID');
+    expect(error.details).toEqual({ path: 'content[1].size' });
+    expect(error.message).toContain('2.9');
+    const zone = await errorOf(() => render(documentOf([qr({ payload: 'x', size: 2.9, quietZone: 5, alt: 'Code' })]), { fonts }));
+    expect(zone.details).toEqual({ path: 'content[0].size' });
+  });
+
+  it('counts the rectangles of a QR code as items', () => {
+    const doc = validateDocument(documentOf([qr({ payload: 'https://example.org/', size: 100, alt: 'Code' })]));
+    const ctx = createLayoutContext(doc, book);
+    const laidOut = paginate(doc, ctx);
+    const rects = laidOut.pages[0]!.items.filter((item) => item.kind === 'rect').length;
+    expect(rects).toBeGreaterThan(20);
+    // The Document element at the root is there before anything is laid out, and is not charged.
+    expect(ctx.budget.items).toBe(rects + laidOut.tags.length - 1);
   });
 });
 
@@ -822,7 +988,7 @@ describe('deep and cyclic trees', () => {
     ];
     // The test's own time limit catches a hang.
     for (const [, input, path] of cases) {
-      const error = await errorOf(() => render(input, { fonts }));
+      const error = await errorOf(() => render(input as DocumentNode, { fonts }));
       expect(error.code).toBe('DOCUMENT_INVALID');
       if (path !== undefined) expect(error.details.path).toBe(path);
     }
@@ -833,7 +999,7 @@ describe('time limit and abort', () => {
   it('rejects with ABORTED before any work when the signal is already aborted', async () => {
     // Neither the document, nor the fonts, nor the limits are looked at.
     const options = { fonts: 'none', limits: { unknown: 1 }, signal: AbortSignal.abort() } as never;
-    const error = await errorOf(() => render('not a document', options));
+    const error = await errorOf(() => render('not a document' as never, options));
     expect(error.code).toBe('ABORTED');
   });
 
@@ -882,8 +1048,8 @@ describe('time limit and abort', () => {
     };
     // At least one check per break opportunity of one paragraph: 600 words.
     expect(count([p('Wort '.repeat(600))])).toBeGreaterThan(600);
-    // A table whose rows have no cells.
-    const empty = table({ columns: [], rows: Array.from({ length: 1_000 }, () => []) });
+    // A table whose rows hold nothing visible.
+    const empty = table({ columns: [{ fr: 1 }], rows: Array.from({ length: 1_000 }, () => [paragraph([])]), inset: 0 });
     expect(count([empty])).toBeGreaterThan(1_000);
   });
 

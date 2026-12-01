@@ -59,8 +59,9 @@ export function pageBreak(): Of<'pageBreak'> {
   return { type: 'pageBreak' };
 }
 
-export function spacer(height: number): Of<'spacer'> {
-  return { type: 'spacer', height };
+/** Empty space; with `keep: true` it is never dropped, not even at the top of a page. */
+export function spacer(height: number, opts: Omit<Opts<'spacer'>, 'height'> = {}): Of<'spacer'> {
+  return { type: 'spacer', height, ...opts };
 }
 
 /** A styled run of text for use inside `content`. */

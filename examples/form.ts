@@ -37,7 +37,7 @@ const choices = (labels: string[], columns: number): Block =>
 
 export function form(): Example {
   const document: DocumentNode = {
-    meta: { title: 'Meldung eines Schadens', author: 'Nordlicht Hausverwaltung', lang: 'de-AT', creationDate: '2026-12-01' },
+    meta: { title: 'Meldung eines Schadens', author: 'Beispiel Hausverwaltung', lang: 'de-AT', creationDate: '2026-12-01' },
     page: {
       ...A4,
       margins: { top: mm(32), right: mm(20), bottom: mm(20), left: mm(25) },
@@ -49,7 +49,7 @@ export function form(): Example {
             cells: [
               [
                 image({ asset: 'house', maxWidth: mm(10), maxHeight: mm(10), decorative: true }),
-                paragraph([text('Nordlicht Hausverwaltung', { weight: 700, size: 12 }), '\nMusterplatz 3 · 9999 Musterort'], {
+                paragraph([text('Beispiel Hausverwaltung', { weight: 700, size: 12 }), '\nMusterplatz 3 · 9999 Musterort'], {
                   size: 8,
                   color: '#0b2e4a',
                 }),

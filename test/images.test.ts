@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { RenderError } from '../src/errors.ts';
 import { FontBook } from '../src/fonts.ts';
 import { box, grid, group, image, mm, pageBreak as pageBreakBlock, paragraph, placed, qr, render, table } from '../src/index.ts';
-import type { RenderOptions } from '../src/index.ts';
+import type { DocumentNode, RenderOptions } from '../src/index.ts';
 import { createLayoutContext } from '../src/layout/blocks.ts';
 import type { Item, LaidOut, Page } from '../src/layout/items.ts';
 import { paginate } from '../src/layout/paginate.ts';
@@ -20,7 +20,7 @@ import { resolveAssets } from '../src/render.ts';
 import type { Block, PageSetup } from '../src/tree.ts';
 import { validateDocument } from '../src/validate.ts';
 import { PdfkitWriter } from '../src/writer-pdfkit.ts';
-import { checkPdf, rasterize } from './support/checks.ts';
+import { checkPdf, need, rasterize } from './support/checks.ts';
 import { basicFixture } from './support/fixtures.ts';
 import { encodePng } from './support/png.ts';
 import type { PngSpec } from './support/png.ts';
@@ -37,10 +37,10 @@ const STYLE = { font: 'Inter', size: 10, lineHeight: 14, spaceAfter: 0 };
 /** A small page with a body of 260 by 160 pt. */
 const SMALL: PageSetup = { width: 300, height: 200, margins: { top: 20, right: 20, bottom: 20, left: 20 } };
 
-const documentOf = (content: Block[], page: Partial<PageSetup> = {}, style: object = STYLE): Record<string, unknown> => ({
+const documentOf = (content: Block[], page: Partial<PageSetup> = {}, style: object = STYLE): DocumentNode => ({
   meta: { title: 'Bilder', author: 'Example Author', lang: 'de', creationDate: '2026-12-01' },
   page: { ...SMALL, ...page },
-  style,
+  style: style as DocumentNode['style'],
   content,
 });
 
@@ -426,7 +426,7 @@ describe('writer, images', () => {
     for (const key of ['maxGradientStops', 'maxGradients']) {
       const error = await errorOf(() => render(documentOf([p('Text')]), { fonts, limits: { [key]: value } as never }));
       expect(error.code).toBe('DOCUMENT_INVALID');
-      expect(error.details).toEqual({ path: `limits.${key}` });
+      expect(error.details).toEqual({ path: `options.limits.${key}` });
     }
   });
 
@@ -583,15 +583,13 @@ describe('render, QR read-back', () => {
     return new TextDecoder().decode(Uint8Array.from(code!.binaryData));
   };
 
-  it('reads back a short URL', { timeout: 30_000 }, async () => {
+  it('reads back a short URL', { timeout: 30_000 }, async ({ skip }) => {
     const payload = 'https://example.org/l/ABC123';
-    const read = await readBack(payload, 'M');
-    if (read !== null) expect(read).toBe(payload);
+    expect(need(await readBack(payload, 'M'), skip, 'pdftoppm')).toBe(payload);
   });
 
-  it('reads back an EPC069-12 payment payload of 8 lines', { timeout: 30_000 }, async () => {
+  it('reads back an EPC069-12 payment payload of 8 lines', { timeout: 30_000 }, async ({ skip }) => {
     const payload = ['BCD', '002', '1', 'SCT', 'BEISDEXXXXX', 'Beispiel Handwerk GmbH', 'DE00123456780000000000', 'EUR123.45'].join('\n');
-    const read = await readBack(payload, 'M');
-    if (read !== null) expect(read).toBe(payload);
+    expect(need(await readBack(payload, 'M'), skip, 'pdftoppm')).toBe(payload);
   });
 });

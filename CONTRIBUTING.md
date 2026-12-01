@@ -36,10 +36,10 @@ CI runs the same commands on Node 22 and 26, then renders the fixtures and the e
 
 Many tests check the written PDFs with independent tools:
 
-- [veraPDF](https://verapdf.org/) validates PDF/A-2a. The tests run it with Docker (`docker run verapdf/cli`), so Docker must be installed and running; pull the image once with `docker pull verapdf/cli`.
+- [veraPDF](https://verapdf.org/) validates PDF/A-2a. The tests run it with Docker, so Docker must be installed and running. The image is pinned by digest in `test/support/verapdf-image.txt`; pull it once with `docker pull "$(cat test/support/verapdf-image.txt)"`.
 - [Poppler](https://poppler.freedesktop.org/) (`pdfinfo`, `pdftotext`, `pdffonts`, `pdftoppm`) reads the text, fonts and pages back and rasterises pages, for example to read QR codes again. Install it with your package manager (`brew install poppler`, `apt-get install poppler-utils`).
 
-When a tool is missing on your machine, the checks that need it are skipped with a warning and the rest of the test runs. In CI (when the `CI` environment variable is set) a missing tool fails the test instead. Before you rely on a local run for a change to the writer or the layout, install both.
+When a tool is missing on your machine, the checks that need it are skipped: veraPDF and the font check with a warning, after which the test goes on; an assertion on extracted text, word positions, the structure tree or a read-back QR code skips the rest of its test, which the test run reports as skipped. In CI (when the `CI` environment variable is set) a missing tool fails the test instead. Before you rely on a local run for a change to the writer or the layout, install both.
 
 `npm run examples -- <directory>` writes the example PDFs, so you can look at them in a viewer.
 

@@ -36,6 +36,13 @@ export interface Fragment {
   keepWithNext?: true;
   /** Dropped (laid out with height 0) when it would be the first thing on a page, like a spacer. */
   discardable?: true;
+  /** A spacer with `keep`: never dropped, but passed over, like any spacer, by a keep with the next block. */
+  keptSpacer?: true;
+  /**
+   * Set on a kept spacer that avoids a break only because the block before it keeps with the next one: when
+   * no visible block follows, it gives that up, so a heading does not move for spacers alone.
+   */
+  carried?: true;
   /**
    * Shared, as the same array, by the rows of one table: its header rows as artifacts. When a row starts a
    * page and the fragment before it carries the same array, these are placed above it first.
@@ -69,8 +76,15 @@ export interface LayoutContext {
    * or an abort.
    */
   checkpoint(): void;
-  /** Adds a structure element to `tags` and returns its id. */
+  /** Adds a structure element to `tags`, charged as one item, and returns its id. */
   newTag(type: TagType, parent: number, extra?: { lang?: string; alt?: string }): number;
+  /**
+   * Charges `items` positioned items and `segments` segments of path data to the render, before they are
+   * made; throws `LIMIT_EXCEEDED` past `maxItems` or `maxPathSegments`.
+   */
+  charge(items: number, segments?: number): void;
+  /** What has been charged so far, shared by every context made from this one. */
+  budget: Budget;
   /** The structure tree so far, in document order; `tags[0]` is the `Document`. */
   tags: TagNode[];
   parent: TagParent;
@@ -105,19 +119,47 @@ export const onOnePage = (ctx: LayoutContext, path: string): LayoutContext =>
     ? ctx
     : containedIn(ctx, ctx.pageBody + EPSILON, () => new RenderError('LAYOUT_IMPOSSIBLE', 'a part of the content is taller than the page body', { path }));
 
-/** A context for laying out `doc`, with a structure tree that holds only the `Document` element. */
+/** Items (and structure elements) and path segments charged so far. */
+export interface Budget {
+  items: number;
+  segments: number;
+}
+
+/**
+ * A context for laying out `doc`, with a structure tree that holds only the `Document` element. `limits`
+ * bounds the items and path segments the layout makes; without it, there is no bound.
+ */
 export function createLayoutContext(
   doc: DocumentNode,
   book: FontBook,
-  options: { assets?: ResolvedAssets; checkpoint?: () => void } = {},
+  options: { assets?: ResolvedAssets; checkpoint?: () => void; limits?: { maxItems?: number; maxPathSegments?: number } } = {},
 ): LayoutContext {
   const tags: TagNode[] = [{ id: 0, type: 'Document', parent: null, lang: doc.meta.lang }];
+  const maxItems = options.limits?.maxItems ?? Infinity;
+  const maxSegments = options.limits?.maxPathSegments ?? Infinity;
+  const budget: Budget = { items: 0, segments: 0 };
+  const charge = (items: number, segments = 0): void => {
+    budget.items += items;
+    if (budget.items > maxItems) {
+      throw new RenderError('LIMIT_EXCEEDED', `the document needs more than ${maxItems} items`, { limit: 'maxItems', value: maxItems });
+    }
+    budget.segments += segments;
+    if (budget.segments > maxSegments) {
+      throw new RenderError('LIMIT_EXCEEDED', `the document needs more than ${maxSegments} path segments`, {
+        limit: 'maxPathSegments',
+        value: maxSegments,
+      });
+    }
+  };
   return {
     book,
     assets: options.assets ?? {},
     style: documentStyle(doc),
     checkpoint: options.checkpoint ?? (() => {}),
+    charge,
+    budget,
     newTag(type, parent, extra = {}) {
+      charge(1);
       const id = tags.length;
       tags.push({
         id,
@@ -154,7 +196,8 @@ export function layoutBlock(block: Block, width: number, ctx: LayoutContext): Fr
     case 'pageBreak':
       return [{ height: 0, items: [], breakBefore: 'forced', spaceAfter: 0, path: ctx.path }];
     case 'spacer':
-      return [{ height: block.height, items: [], breakBefore: 'allowed', spaceAfter: 0, path: ctx.path, discardable: true }];
+      // A kept spacer is an empty block of its height; an ordinary one is dropped where it would start a page.
+      return [{ height: block.height, items: [], breakBefore: 'allowed', spaceAfter: 0, path: ctx.path, ...(block.keep ? { keptSpacer: true as const } : { discardable: true as const }) }];
     case 'table':
       return layoutTable(block, width, ctx);
     case 'grid':
@@ -331,6 +374,7 @@ function layoutText(block: TextBlock, width: number, ctx: LayoutContext): Fragme
       if (run.text === '') continue;
       // Exactly the text that is drawn; a page token may show any digits.
       book.assertGlyphs(run.face, run.token ? DIGITS + run.text.slice(3) : run.text);
+      ctx.charge(1);
       items.push({
         kind: 'text',
         x: run.x,
@@ -395,6 +439,8 @@ const CHECKBOX_SIZE = mm(4);
 /** The gap between a checkbox and its label, relative to the size of the checkbox. */
 const CHECKBOX_GAP = 0.5;
 const DRAWING = { width: 0.5, color: '#000000' };
+/** QR modules per point at the smallest module size, 0.1 pt. */
+const QR_MODULES_PER_POINT = 10;
 
 /** The artifact kind of an item drawn by a layout, which is a pagination artifact in a header or footer. */
 const artifactOf = (ctx: LayoutContext): { artifact: 'layout' | 'pagination' } => ({ artifact: ctx.artifact ?? 'layout' });
@@ -419,6 +465,7 @@ function layoutBox(block: Extract<Block, { type: 'box' }>, width: number, ctx: L
   const height = content.height + 2 * inset;
   const items: Item[] = [];
   if (block.stroke) {
+    ctx.charge(1);
     items.push({
       kind: 'rect',
       x: 0,
@@ -442,6 +489,7 @@ function layoutLine(block: Extract<Block, { type: 'line' }>, width: number, ctx:
   }
   const thickness = block.thickness ?? 0.5;
   const y = thickness / 2;
+  ctx.charge(1);
   const item: Item = { kind: 'line', x1: 0, y1: y, x2: length, y2: y, thickness, color: block.color ?? '#000000', ...artifactOf(ctx) };
   return [{ height: thickness, items: [item], breakBefore: 'allowed', spaceAfter: spaceAfterOf(ctx.style), path: ctx.path }];
 }
@@ -467,6 +515,7 @@ function layoutCheckbox(block: Extract<Block, { type: 'checkbox' }>, width: numb
   const labelY = Math.max(0, size - baseline);
 
   const mark = { thickness: DRAWING.width, color: DRAWING.color, ...artifactOf(ctx) };
+  ctx.charge(block.checked ? 3 : 1);
   const items: Item[] = [{ kind: 'rect', x: 0, y: squareY, width: size, height: size, stroke: DRAWING, ...artifactOf(ctx) }];
   if (block.checked) {
     const [near, far] = [squareY + 0.2 * size, squareY + 0.8 * size];
@@ -515,9 +564,12 @@ function layoutImage(block: ImageBlock, width: number, ctx: LayoutContext): Frag
   const ref = figureRef(ctx, block.alt, block.decorative === true);
   let items: Item[];
   if (asset.type === 'png') {
+    ctx.charge(1);
     items = [{ kind: 'png', x, y: 0, width: size.width, height: size.height, data: asset.data, asset: block.asset, ...ref }];
   } else {
     const placement = [size.scale, 0, 0, size.scale, x, 0];
+    // Every placement copies the drawing's shapes: charged before they are copied.
+    ctx.charge(asset.drawing.items.length, asset.drawing.segments);
     items = asset.drawing.items.map((item): Item => {
       ctx.checkpoint();
       const path: Record<string, unknown> = { ...item, transform: multiply(placement, item.transform) };
@@ -546,8 +598,18 @@ function layoutQr(block: Extract<Block, { type: 'qr' }>, width: number, ctx: Lay
       path: ctx.path,
     });
   }
+  // A module smaller than 0.1 pt can be neither printed nor scanned.
+  if (block.size * QR_MODULES_PER_POINT < code.modules) {
+    const path = `${ctx.path}.size`;
+    throw new RenderError(
+      'DOCUMENT_INVALID',
+      `${path}: the modules of this QR code would be smaller than 0.1 pt; it needs a size of at least ${code.modules / QR_MODULES_PER_POINT} pt`,
+      { path },
+    );
+  }
   const unit = block.size / code.modules;
   const at = (modules: number): number => modules * unit;
+  ctx.charge(code.rects.length);
   const ref = figureRef(ctx, block.alt, false);
   const items: Item[] = code.rects.map((r) => ({
     kind: 'rect',

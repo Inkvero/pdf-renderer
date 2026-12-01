@@ -83,9 +83,9 @@ const NATURAL_CHUNK = 256;
 const MARK_CHAR = /\p{M}/u;
 /**
  * Longer words are not hyphenated but cut where they reach the edge: the hyphenation package takes time
- * quadratic in a word's length, and no language has words this long.
+ * quadratic in a word's length, and words this long are not words of any language.
  */
-const MAX_HYPHENATED = 1000;
+const MAX_HYPHENATED = 100;
 
 interface Span {
   run: Run;
@@ -342,7 +342,11 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
   for (let k = breaks.length - 1; k >= 0; k -= 1) {
     requiredFrom[k] = breaks[k]!.required || k === breaks.length - 1 ? k : requiredFrom[k + 1]!;
   }
-  const softAt = (k: number): boolean => all[breaks[k]!.position - 1] === SOFT_HYPHEN;
+  /** Whether break `k` follows a soft hyphen, and so shows a hyphen; at the very end of the text there is no break to show. */
+  const softAt = (k: number): boolean => {
+    const position = breaks[k]!.position;
+    return position < all.length && all[position - 1] === SOFT_HYPHEN;
+  };
   /** Whether the line from `start` to break `k` fits, measured exactly as it would be drawn. */
   const fitsTo = (start: number, k: number): boolean => {
     checkpoint();

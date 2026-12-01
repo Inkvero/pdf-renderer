@@ -4,9 +4,9 @@
 
 One package is published, `@inkvero/pdf-renderer`, from the repository root. Its changelog is `CHANGELOG.md`.
 
-## Before the first release
+## The first release
 
-The package is marked `"private": true` so that nothing is published by accident: a push to `main` reports "no release" and creates no tag. The first release removes `"private": true` in the same pull request that sets the version to `0.1.0`.
+Until the first release the package was marked `"private": true`, so that nothing could be published by accident. The pull request for the first release removed it and set the version to `0.1.0` (a changeset, then `npm run version-packages`). Version `0.1.0` is published once by hand, in the order given in [One-time setup](#5-one-time-setup-maintainers).
 
 ## 1. Add a changeset to your pull request
 
@@ -86,23 +86,31 @@ Trusted publishing checks the **workflow file name** (`release.yml`) and the env
 
 ## 5. One-time setup (maintainers)
 
-Trusted publishing is configured on npmjs.com, not in this repository, and only for a package that already exists there. So the very first version, `0.1.0`, is published once by hand, and everything after it goes through the flow above. Until then, the version in `package.json` is `0.0.0`; the first release pull request (a changeset, then `npm run version-packages`) makes it `0.1.0`.
+Trusted publishing is configured on npmjs.com, not in this repository, and only for a package that already exists there. So the very first version, `0.1.0`, is published once by hand, and everything after it goes through the flow above. The first release pull request set the version to `0.1.0` and removed `"private": true`. The first release happens in this order:
 
-1. First version, from a maintainer's terminal on an up-to-date `main`, after the release pull request has removed `"private": true` (npm asks for two-factor authentication):
+1. Make the repository public.
+2. Merge the release pull request. The `Release` job runs, sees a version that is not on npm yet, runs the tests and tries to publish. Its publish step fails, because no trusted publisher exists yet. That is expected: nothing is published, and no tag or GitHub Release is created. Merge it with a merge commit or a squash: with a rebase merge of a branch with several commits, the push-triggered check compares with a commit that already has the new version and reports no change. Nothing breaks then either, and the manual run in step 5 still creates the tag and the release.
+3. Publish `0.1.0` once by hand, from a clean checkout of `main` in a maintainer's terminal (npm asks for two-factor authentication):
 
    ```sh
+   git clone https://github.com/Inkvero/pdf-renderer && cd pdf-renderer
    npm ci && npm run typecheck && npm run lint && npm test && npm run build
    npm publish --access public
    ```
 
-2. On npmjs.com → the package → Settings → **Trusted publishing** → GitHub Actions:
+   `npm publish` (and `npm pack`) runs the build again first, through the `prepack` script, so `dist` cannot be left out.
+
+4. Set the trusted publisher: on npmjs.com → the package → Settings → **Trusted publishing** → GitHub Actions:
    - Organization or user: `Inkvero`
    - Repository: `pdf-renderer`
    - Workflow filename: `release.yml`
    - Environment: `npm`
 
-   npm doesn't validate the fields when you save, and it expires a trusted publisher config that goes unused for 2 days, so the next step should follow on the same day.
-3. Start the workflow by hand (`gh workflow run release.yml --ref main`). The version is on npm already, so it publishes nothing and creates the `v0.1.0` tag and GitHub Release. (This run does not exercise trusted publishing; the first release pull request does. If the config has expired by then, save it again before merging.)
-4. Then, under the package's Settings → Publishing access, choose **Require two-factor authentication and disallow tokens**. Trusted publishing keeps working; tokens stop working.
+   npm does not validate the fields when you save them.
+5. Run the Release workflow by hand (`gh workflow run release.yml --ref main`). It finds `0.1.0` on npm, publishes nothing, and creates the `v0.1.0` tag and the GitHub Release.
+
+Then, under the package's Settings → Publishing access, choose **Require two-factor authentication and disallow tokens**. Trusted publishing keeps working; tokens stop working.
+
+The manual run in step 5 does not publish, so it does not exercise trusted publishing: the next release pull request is the first to do that. npm may drop a trusted publisher configuration that goes unused; if a later release fails to authenticate, set it again.
 
 The `npm` GitHub environment is limited to `main`. Error `ENEEDAUTH` or `E403` on publish usually means one of the four fields doesn't match exactly (it's case-sensitive).

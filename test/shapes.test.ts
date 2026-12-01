@@ -24,9 +24,9 @@ import {
 import { createLayoutContext } from '../src/layout/blocks.ts';
 import type { Item, LaidOut, Page } from '../src/layout/items.ts';
 import { paginate } from '../src/layout/paginate.ts';
-import type { Block, PageSetup } from '../src/tree.ts';
+import type { Block, DocumentNode, PageSetup } from '../src/tree.ts';
 import { validateDocument } from '../src/validate.ts';
-import { checkPdf, wordBoxes } from './support/checks.ts';
+import { checkPdf, need, wordBoxes } from './support/checks.ts';
 import { basicFixture } from './support/fixtures.ts';
 
 type TextItem = Extract<Item, { kind: 'text' }>;
@@ -41,10 +41,10 @@ const STYLE = { font: 'Inter', size: 10, lineHeight: 14, spaceAfter: 0 };
 /** A small page with a body of 260 by 160 pt: 11 lines of 14 pt. */
 const SMALL: PageSetup = { width: 300, height: 200, margins: { top: 20, right: 20, bottom: 20, left: 20 } };
 
-const documentOf = (content: Block[], page: Partial<PageSetup> = {}, style: object = STYLE): Record<string, unknown> => ({
+const documentOf = (content: Block[], page: Partial<PageSetup> = {}, style: object = STYLE): DocumentNode => ({
   meta: { title: 'Formen', author: 'Example Author', lang: 'de', creationDate: '2026-11-30' },
   page: { ...SMALL, ...page },
-  style,
+  style: style as DocumentNode['style'],
   content,
 });
 
@@ -412,7 +412,7 @@ const streamsOf = (pdf: Uint8Array): string => {
 };
 
 describe('render, shapes', () => {
-  it('writes rounded and plain frames, lines and a checkbox into a valid multi-page PDF', { timeout: 90_000 }, async () => {
+  it('writes rounded and plain frames, lines and a checkbox into a valid multi-page PDF', { timeout: 90_000 }, async ({ skip }) => {
     const result = await render(
       documentOf([
         placed({ x: 100, y: 120, width: 150, height: 30, pages: 'all', content: [paragraph(['Entwurf ', pageNumber()])] }),
@@ -431,15 +431,13 @@ describe('render, shapes', () => {
     expect(content).toMatch(/\d+(\.\d+)? \d+(\.\d+)? \d+(\.\d+)? \d+(\.\d+)? \d+(\.\d+)? \d+(\.\d+)? c\n/);
     expect(content).toMatch(/ re\n/);
     expect(content).toContain('\n2 w');
-    const { text } = await checkPdf(result.pdf);
-    if (text !== '') {
-      expect(text).toContain('Gelesen');
-      expect(text).toContain('Entwurf 1');
-      expect(text).toContain('Entwurf 2');
-    }
+    const text = need((await checkPdf(result.pdf)).text, skip, 'pdftotext');
+    expect(text).toContain('Gelesen');
+    expect(text).toContain('Entwurf 1');
+    expect(text).toContain('Entwurf 2');
   });
 
-  it('draws a placed block inside its rectangle on page 1 only, and on every page with pages all', { timeout: 60_000 }, async () => {
+  it('draws a placed block inside its rectangle on page 1 only, and on every page with pages all', { timeout: 60_000 }, async ({ skip }) => {
     const page: Partial<PageSetup> = { width: mm(210), height: mm(297), margins: { top: 60, right: 60, bottom: 60, left: 60 } };
     const rect = { x: mm(20), y: mm(45), width: mm(85), height: mm(45) };
     const filler = Array.from({ length: 80 }, (_, i) => p(`Fluss ${i + 1}`));
@@ -449,8 +447,7 @@ describe('render, shapes', () => {
         { fonts },
       );
       expect(result.pageCount).toBeGreaterThan(1);
-      const boxes = await wordBoxes(result.pdf);
-      if (boxes === null) return;
+      const boxes = need(await wordBoxes(result.pdf), skip, 'pdftotext');
       const inside = (b: { xMin: number; xMax: number; yMin: number; yMax: number }): boolean =>
         b.xMin >= rect.x - 0.5 && b.xMax <= rect.x + rect.width + 0.5 && b.yMin >= rect.y - 0.5 && b.yMax <= rect.y + rect.height + 0.5;
       const mine = boxes.filter((b) => ['Absender', 'Beispielweg', 'Muster', 'GmbH'].includes(b.text));

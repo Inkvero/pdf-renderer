@@ -1,7 +1,6 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { RenderError } from '../errors.ts';
 import type { DocumentNode, ParagraphStyle, Size, TextStyle } from '../tree.ts';
 
 /**
@@ -14,8 +13,8 @@ export type ResolvedStyle = Required<Omit<ParagraphStyle, 'lang' | 'features'>> 
 /** A block that carries paragraph style. */
 export type StyledBlock = ParagraphStyle & ({ type: 'paragraph' } | { type: 'heading'; level: 1 | 2 });
 
-const TEXT_KEYS = ['font', 'size', 'weight', 'italic', 'color', 'lineHeight', 'features', 'lang'] as const;
-const PARAGRAPH_KEYS = [...TEXT_KEYS, 'align', 'spaceAfter', 'hyphenate'] as const;
+const TEXT_KEYS = ['font', 'size', 'weight', 'italic', 'color', 'features', 'lang'] as const;
+const PARAGRAPH_KEYS = [...TEXT_KEYS, 'lineHeight', 'align', 'spaceAfter', 'hyphenate'] as const;
 
 const HEADING = {
   1: { scale: 1.4, weight: 700 },
@@ -31,14 +30,10 @@ const apply = (to: ResolvedStyle, from: ParagraphStyle | undefined, keys: readon
   }
 };
 
-/** The document's style: defaults, then `doc.style`. Throws when no font is set. */
+/** The document's style: defaults, then `doc.style`, whose font validation has made sure of. */
 export function documentStyle(doc: DocumentNode): ResolvedStyle {
-  const font = doc.style?.font;
-  if (font === undefined) {
-    throw new RenderError('DOCUMENT_INVALID', 'style.font: is required', { path: 'style.font' });
-  }
   const style: ResolvedStyle = {
-    font,
+    font: doc.style.font,
     size: 10,
     weight: 400,
     italic: false,

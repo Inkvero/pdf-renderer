@@ -6,15 +6,17 @@ import { FontBook } from './fonts.ts';
 import type { FontInput } from './fonts.ts';
 import { createGuard, drive } from './guard.ts';
 import type { Guard } from './guard.ts';
+import type { DocumentNode } from './tree.ts';
 import { sha256 } from './hash.ts';
 import { readInput } from './input.ts';
 import { DEFAULT_LIMITS, readOptions } from './options.ts';
+import type { AssetInput } from './options.ts';
 import { createLayoutContext } from './layout/blocks.ts';
 import type { ResolvedAssets } from './layout/items.ts';
 import { paginateSteps } from './layout/paginate.ts';
 import { readPng } from './png.ts';
 import { readSvg } from './svg.ts';
-import { validateDocument } from './validate.ts';
+import { checkTree } from './validate.ts';
 import { renderer } from './version.ts';
 import { PdfkitWriter } from './writer-pdfkit.ts';
 
@@ -79,6 +81,13 @@ export interface Limits {
    * should also set `timeoutMs`.
    */
   maxShapedCharacters: number;
+  /**
+   * Positioned items and structure elements the layout may make, in all: every text run, rectangle, line,
+   * image and SVG shape on every page (header and footer content, repeated table header rows and blocks
+   * placed on every page counted once per page they are drawn on) plus every element of the tag tree.
+   * Charged while the document is laid out, before the items are made. Default 30,000.
+   */
+  maxItems: number;
 }
 
 export interface RenderOptions {
@@ -102,25 +111,20 @@ export interface RenderResult {
   templateVersion?: string;
 }
 
-const ASSET_SHAPE = 'must be { type: "png" | "svg", data: Uint8Array }';
-
 /**
- * Checks and decodes every provided asset, used or not. Throws `RenderError('ASSET_INVALID', ...,
- * { asset, reason })` naming the first asset that fails, and `LIMIT_EXCEEDED` past
- * `maxDocumentImagePixels`; a PNG with more than `maxImagePixels` pixels is `ASSET_INVALID`. A PNG whose
- * bytes were already read is not read again. `guard` is checked while each asset is read and may pause
- * between assets.
+ * Checks and decodes every provided asset, used or not; their shape was checked when the options were read.
+ * Throws `RenderError('ASSET_INVALID', ..., { asset, reason })` naming the first asset that fails, and
+ * `LIMIT_EXCEEDED` past `maxDocumentImagePixels`; a PNG with more than `maxImagePixels` pixels is
+ * `ASSET_INVALID`. A PNG whose bytes were already read is not read again. `guard` is checked while each
+ * asset is read and may pause between assets.
  */
 export async function resolveAssets(
-  assets: RenderOptions['assets'],
+  assets: Record<string, AssetInput> | undefined,
   guard?: Guard,
   limits: Pick<Limits, 'maxImagePixels' | 'maxDocumentImagePixels'> = DEFAULT_LIMITS,
 ): Promise<ResolvedAssets> {
   const resolved: ResolvedAssets = Object.create(null) as ResolvedAssets;
   if (assets === undefined) return resolved;
-  if (typeof assets !== 'object' || assets === null || Array.isArray(assets)) {
-    throw new RenderError('ASSET_INVALID', 'options.assets must be an object of named assets', { reason: 'not an object' });
-  }
   const checkpoint = (): void => guard?.checkpoint();
   /** The size of each PNG read so far, by the SHA-256 of its bytes. */
   const pngs = new Map<string, { width: number; height: number }>();
@@ -135,9 +139,6 @@ export async function resolveAssets(
     }
   };
   for (const [name, asset] of Object.entries(assets)) {
-    const valid =
-      typeof asset === 'object' && asset !== null && (asset.type === 'png' || asset.type === 'svg') && asset.data instanceof Uint8Array;
-    if (!valid) throw new RenderError('ASSET_INVALID', `asset "${name}": ${ASSET_SHAPE}`, { asset: name, reason: ASSET_SHAPE });
     if (asset.type === 'png') {
       const key = sha256(asset.data);
       let size = pngs.get(key);
@@ -155,6 +156,33 @@ export async function resolveAssets(
   return resolved;
 }
 
+/** The message of every `INTERNAL` error. */
+const INTERNAL_MESSAGE = 'internal error in the renderer or a dependency';
+
+/** The message of what was thrown, as a string; reading it can throw too, so nothing is assumed about it. */
+function messageOf(thrown: unknown): string {
+  try {
+    if (thrown instanceof Error) return String(thrown.message);
+  } catch {
+    return 'an error without a readable message';
+  }
+  try {
+    return String(thrown);
+  } catch {
+    return 'a value that cannot be described';
+  }
+}
+
+/** A `RenderError` as it is; anything else as `INTERNAL`, keeping only its message. */
+function typed(thrown: unknown): RenderError {
+  try {
+    if (thrown instanceof RenderError) return thrown;
+  } catch {
+    // A thrown proxy whose prototype cannot be read is not one of ours.
+  }
+  return new RenderError('INTERNAL', INTERNAL_MESSAGE, { cause: messageOf(thrown) });
+}
+
 /**
  * Lays out a document description and writes it as tagged PDF/A-2a. The same input gives the same bytes,
  * whether the render runs alone or next to others.
@@ -164,8 +192,23 @@ export async function resolveAssets(
  * every 50 checkpoints, between top-level blocks, pages and assets, so several renders interleave and an
  * abort from a timer is seen; one very large block is laid out without giving way, but still stops on
  * the time limit. A failed render leaves nothing running and no listener on the signal.
+ *
+ * `document` is checked at run time exactly as `validateDocument` checks it, whatever its type says: a tree
+ * parsed from JSON can be passed through `validateDocument` first, which returns it as a `DocumentNode`.
+ *
+ * It rejects only with a `RenderError`. Anything else thrown inside it, by the renderer or a dependency, is
+ * a defect and becomes `RenderError('INTERNAL', ..., { cause })`, `cause` being the original message.
  */
-export async function render(document: unknown, options: RenderOptions): Promise<RenderResult> {
+export async function render(document: DocumentNode, options: RenderOptions): Promise<RenderResult> {
+  try {
+    return await renderDocument(document, options);
+  } catch (error) {
+    // Every rejection is a RenderError: anything else is a defect, reported as INTERNAL.
+    throw typed(error);
+  }
+}
+
+async function renderDocument(document: unknown, options: RenderOptions): Promise<RenderResult> {
   const started = performance.now();
   // The caller's objects are read here, once; everything after works on this copy (except `signal.aborted`).
   const { signal, timeoutMs, limits, fonts, assets: assetInput, inputBytes } = readOptions(options);
@@ -173,11 +216,15 @@ export async function render(document: unknown, options: RenderOptions): Promise
 
   // The size check bounds everything after it, so it runs before the tree is validated or anything is read.
   const input = readInput(document, inputBytes, limits.maxInputBytes, guard.checkpoint);
-  const doc = validateDocument(input.document, { checkpoint: guard.checkpoint });
+  const doc = checkTree(input.document, { checkpoint: guard.checkpoint });
   const book = new FontBook(fonts, { checkpoint: guard.checkpoint, maxShapedCharacters: limits.maxShapedCharacters });
   const assets = await resolveAssets(assetInput, guard, limits);
   // Glyphs are checked as text is laid out, on exactly the text that is drawn.
-  const ctx = createLayoutContext(doc, book, { assets, checkpoint: guard.checkpoint });
+  const ctx = createLayoutContext(doc, book, {
+    assets,
+    checkpoint: guard.checkpoint,
+    limits: { maxItems: limits.maxItems, maxPathSegments: limits.maxPathSegments },
+  });
   const laidOut = await drive(paginateSteps(doc, ctx, { maxPages: limits.maxPages }), guard);
   const writer = new PdfkitWriter({
     maxGradientStops: limits.maxGradientStops,

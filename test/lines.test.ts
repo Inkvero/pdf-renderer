@@ -181,15 +181,19 @@ describe('breakLines', () => {
     }
   });
 
-  it('cuts a word longer than 1,000 code units without hyphenating it, and hyphenates what is left once shorter', () => {
-    const word = 'Betriebskostenabrechnung'.repeat(42);
-    expect(word.length).toBeGreaterThan(1000);
+  it('cuts a word longer than 100 code units without hyphenating it, and hyphenates what is left once shorter', () => {
+    const word = 'Betriebskostenabrechnung'.repeat(5);
+    expect(word.length).toBe(120);
     const lines = lay([run(word)], 120, { hyphenate: true });
     expect(textOf(lines[0]!)).not.toMatch(/-$/);
     expect(lines.slice(1).some((line) => textOf(line).endsWith('-'))).toBe(true);
     expect(lines.map((l) => textOf(l).replace(/-$/, '')).join('')).toBe(word);
-    const shorter = lay([run(word.slice(0, 960))], 120, { hyphenate: true });
+    const shorter = lay([run(word.slice(0, 96))], 120, { hyphenate: true });
     expect(textOf(shorter[0]!)).toMatch(/-$/);
+    const longest = lay([run(word.slice(0, 100))], 120, { hyphenate: true });
+    expect(textOf(longest[0]!)).toMatch(/-$/);
+    const tooLong = lay([run(word.slice(0, 101))], 120, { hyphenate: true });
+    expect(textOf(tooLong[0]!)).not.toMatch(/-$/);
   });
 
   it('places one code point per line at maxWidth 1, and terminates at maxWidth 0', () => {
@@ -232,6 +236,16 @@ describe('breakLines', () => {
     expect(narrow.slice(1).map(textOf).join('')).toBe('kosten');
     const wide = lay([run(text)], 200, { hyphenate: false });
     expect(wide.map(textOf)).toEqual(['Nebenkosten']);
+  });
+
+  it('draws no hyphen for a soft hyphen at the very end of the text', () => {
+    for (const hyphenate of [false, true]) {
+      expect(lay([run('abc\u00ad')], 200, { hyphenate }).map(textOf)).toEqual(['abc']);
+      expect(lay([run('Wort abc\u00ad')], width('Wort') + 1, { hyphenate }).map(textOf)).toEqual(['Wort', 'abc']);
+      expect(lay([run('abc'), run('\u00ad', { face: bold })], 200, { hyphenate }).map(textOf)).toEqual(['abc']);
+    }
+    // Before a forced line break or more text, the soft hyphen still breaks as before.
+    expect(lay([run('Neben\u00adkosten')], width('Neben-') + 1).map(textOf)).toEqual(['Neben-', 'kosten']);
   });
 
   it('takes the next piece when a soft-hyphen break fails only because of its hyphen', () => {
