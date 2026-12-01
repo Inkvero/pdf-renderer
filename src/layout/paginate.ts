@@ -167,6 +167,16 @@ function flow(fragments: Fragment[], bodyHeight: number, ctx: LayoutContext): Pl
     // fit and breaks right there. A hard `avoid` from a keep is never given up.
     const at = breakIndex(page, fragment) ?? (fragment.soft ? page.length : undefined);
     if (at === undefined) {
+      // The kept run is too tall only because of its spacers: they give up their height and the page is
+      // laid out again from its first fragment. Each pass empties at least one spacer, so this ends.
+      const run = [...page.map((placed) => placed.fragment), fragment];
+      const spacers = run.filter((f) => f.discardable && f.height > 0);
+      if (spacers.length > 0 && heightWithout(run) <= bodyHeight + EPSILON) {
+        for (const spacer of spacers) spacer.height = 0;
+        i = page[0]!.index;
+        page.splice(0);
+        continue;
+      }
       const first = content[0]!.fragment;
       throw impossible('content kept together is taller than the page body', first.keepPath ?? first.path);
     }
@@ -180,6 +190,12 @@ function flow(fragments: Fragment[], bodyHeight: number, ctx: LayoutContext): Pl
   // A page that ended up holding only page breaks or dropped spacers, after the last content.
   while (pages.length > 1 && !pages[pages.length - 1]!.some(isContent)) pages.pop();
   return pages;
+}
+
+/** The height of kept fragments stacked, with the gaps between them and without the spacers. */
+function heightWithout(run: Fragment[]): number {
+  const kept = run.filter((f) => !f.discardable);
+  return kept.reduce((sum, f, k) => sum + f.height + (k < kept.length - 1 ? f.spaceAfter : 0), 0);
 }
 
 /**
