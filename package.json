@@ -1,7 +1,6 @@
 {
   "name": "@inkvero/pdf-renderer",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
   "description": "A Node library that lays out a plain document description and writes deterministic, tagged PDF/A-2a.",
   "license": "Apache-2.0",
   "author": "Afzal Ahmad",

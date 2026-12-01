@@ -4,9 +4,9 @@
 
 One package is published, `@inkvero/pdf-renderer`, from the repository root. Its changelog is `CHANGELOG.md`.
 
-## Before the first release
+## The first release
 
-The package is marked `"private": true` so that nothing is published by accident: a push to `main` reports "no release" and creates no tag. The first release removes `"private": true` in the same pull request that sets the version to `0.1.0`.
+Until the first release the package was marked `"private": true`, so that nothing could be published by accident. The pull request for the first release removed it and set the version to `0.1.0` (a changeset, then `npm run version-packages`). Version `0.1.0` is published once by hand; see [One-time setup](#5-one-time-setup-maintainers).
 
 ## 1. Add a changeset to your pull request
 
@@ -86,9 +86,9 @@ Trusted publishing checks the **workflow file name** (`release.yml`) and the env
 
 ## 5. One-time setup (maintainers)
 
-Trusted publishing is configured on npmjs.com, not in this repository, and only for a package that already exists there. So the very first version, `0.1.0`, is published once by hand, and everything after it goes through the flow above. Until then, the version in `package.json` is `0.0.0`; the first release pull request (a changeset, then `npm run version-packages`) makes it `0.1.0`.
+Trusted publishing is configured on npmjs.com, not in this repository, and only for a package that already exists there. So the very first version, `0.1.0`, is published once by hand, and everything after it goes through the flow above. The first release pull request set the version to `0.1.0` and removed `"private": true`. When it merges, the `Release` job sees a new version that is not on npm yet and tries to publish it; without a trusted publisher that publish fails, and nothing else happens. Publish by hand instead:
 
-1. First version, from a maintainer's terminal on an up-to-date `main`, after the release pull request has removed `"private": true` (npm asks for two-factor authentication):
+1. First version, from a maintainer's terminal on an up-to-date `main` (npm asks for two-factor authentication):
 
    ```sh
    npm ci && npm run typecheck && npm run lint && npm test && npm run build
