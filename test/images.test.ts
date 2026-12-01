@@ -341,6 +341,17 @@ describe('writer, images', () => {
     expect(content.match(/^q$/gm)!.length).toBe(content.match(/^Q$/gm)!.length);
   });
 
+  it('makes a gradient once per page when shapes use the same definition with the same transform', async () => {
+    const drawing = (shapes: string): Assets[string] =>
+      svgText(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"><linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient>${shapes}</svg>`);
+    const pdfOf = async (shapes: string): Promise<Uint8Array> =>
+      (await render(documentOf([image({ asset: 'logo', maxWidth: 40, maxHeight: 20, alt: 'Logo' })]), { fonts, assets: { logo: drawing(shapes) } })).pdf;
+    const same = '<rect width="10" height="10" fill="url(#g)" stroke="url(#g)"/>'.repeat(3);
+    expect(count(await pdfOf(same), '/ShadingType 2')).toBe(1);
+    // Another box gives another gradient space.
+    expect(count(await pdfOf(`${same}<rect x="20" width="10" height="10" fill="url(#g)"/>`), '/ShadingType 2')).toBe(2);
+  });
+
   it('gives the same bytes for the same input', async () => {
     const make = async (): Promise<Uint8Array> =>
       (await render(documentOf([image({ asset: 'logo', maxWidth: 100, maxHeight: 50, alt: 'Logo' }), image({ asset: 'bild', maxWidth: 40, maxHeight: 20, alt: 'Bild' }), qr({ payload: 'ABC', size: 40, alt: 'Code' })]), {

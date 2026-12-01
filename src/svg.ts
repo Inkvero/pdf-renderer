@@ -20,8 +20,10 @@ const MAX_ELEMENTS = 20_000;
 const MAX_DEPTH = 64;
 /** Larger numbers, in the input or after transforms, are refused. */
 const MAX_NUMBER = 1e7;
-/** Path segments the drawing may produce, clip paths counted once per shape they clip. */
+/** Path segments the drawing may produce, clip paths and gradient stops counted once per shape they are used by. */
 const MAX_SEGMENTS = 500_000;
+/** Stops a gradient may have; each use of a gradient also charges its stops to the segment budget. */
+const MAX_STOPS = 256;
 /** 4/3 (sqrt 2 - 1): control point distance for a quarter circle drawn as one cubic curve. */
 const KAPPA = 0.5522847498307936;
 
@@ -768,6 +770,7 @@ function readGradient(el: Element, size: { width: number; height: number }): Gra
     // Offsets never go back.
     offset = Math.max(offset, stops[stops.length - 1]?.offset ?? 0);
     stops.push({ offset, color: child.props.stopColor ?? '#000000' });
+    if (stops.length > MAX_STOPS) refuse(`a gradient has more than ${MAX_STOPS} stops`);
   }
   return { kind, boundingBox, values, transform: parseTransform(el.attrs.get('gradientTransform')), stops };
 }
@@ -921,7 +924,10 @@ function read(data: Uint8Array): SvgDrawing {
   const paint = (spec: PaintSpec, outline: PathCommand[]): Paint | undefined => {
     if ('none' in spec) return undefined;
     if ('color' in spec) return spec.color;
-    return gradientPaint(gradients.get(ids.get(spec.ref)!)!, outline);
+    const result = gradientPaint(gradients.get(ids.get(spec.ref)!)!, outline);
+    // Every use carries its own copy of the stops into the item and the PDF, so each use is charged.
+    if (typeof result === 'object') spend(result.stops.length);
+    return result;
   };
 
   const items: PathItem[] = [];

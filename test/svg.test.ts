@@ -223,6 +223,25 @@ describe('readSvg: refused input', () => {
     expect(refusal(Uint8Array.from([0xfe, 0xff, 0x00, 0x3c]))).toBe('UTF-16 is not supported');
   });
 
+  it('refuses a gradient with more than 256 stops', () => {
+    const stops = (n: number): string => Array.from({ length: n }, (_, i) => `<stop offset="${i / n}" stop-color="#${(i % 256).toString(16).padStart(2, '0')}0000"/>`).join('');
+    expect(refusal(svg(`<linearGradient id="g">${stops(257)}</linearGradient>`))).toBe('a gradient has more than 256 stops');
+    // The probe from the review: 1,000 stops used by 1,000 shapes.
+    const rects = '<rect width="10" height="10" fill="url(#g)"/>'.repeat(1_000);
+    expect(refusal(svg(`<linearGradient id="g">${stops(1_000)}</linearGradient>${rects}`))).toBe('a gradient has more than 256 stops');
+    expect(read(svg(`<linearGradient id="g">${stops(256)}</linearGradient><rect width="1" height="1" fill="url(#g)"/>`))).toHaveLength(1);
+  });
+
+  it('charges every use of a gradient to the complexity budget', () => {
+    const stops = Array.from({ length: 256 }, (_, i) => `<stop offset="${i / 255}" stop-color="#0000${i.toString(16).padStart(2, '0')}"/>`).join('');
+    const uses = (n: number): string => svg(`<linearGradient id="g">${stops}</linearGradient>${'<rect width="10" height="10" fill="url(#g)"/>'.repeat(n)}`);
+    // Each shape costs its 5 segments, the 5 of the view box clip and its 256 stops: 266, so 1,879 fit in 500,000.
+    const items = read(uses(1_879));
+    expect(items).toHaveLength(1_879);
+    expect(items.reduce((n, item) => n + (typeof item.fill === 'object' ? item.fill.stops.length : 0), 0)).toBe(1_879 * 256);
+    expect(refusal(uses(1_880))).toBe('the drawing is too complex');
+  });
+
   it('keeps refusing a drawing that is too complex after clip paths are copied into every shape', () => {
     const clip = `<clipPath id="c"><path d="M0 0${' L1 1'.repeat(20_000)} Z"/></clipPath>`;
     const shapes = '<rect width="1" height="1"/>'.repeat(200);
