@@ -169,13 +169,51 @@ describe('table, columns', () => {
     expect(shaped.some((text) => text.includes('Zellenwort'))).toBe(false);
   });
 
-  it('measures a cell line of 20,000 characters for an auto column exactly as without the cap', () => {
+  /** A single line of `length` code units: words of random letters, so that no part repeats. */
+  const wordsLine = (length: number, seed = 1): string => {
+    let state = seed;
+    const next = (): number => {
+      state = (state * 1103515245 + 12345) % 2147483648;
+      return state / 2147483648;
+    };
+    let out = '';
+    while (out.length < length) {
+      const word = Array.from({ length: 3 + Math.floor(next() * 8) }, () => String.fromCharCode(97 + Math.floor(next() * 26))).join('');
+      out += out === '' ? word : ` ${word}`;
+    }
+    return out.slice(0, length - 1) + 'x';
+  };
+  /** The width of the whole text shaped at once, with fontkit directly (the font book refuses long texts). */
+  const wholeWidth = (text: string, size: number): number => {
+    const font = book.face('Inter', 400, false)._font as { layout: (t: string) => { positions: { xAdvance: number }[] }; unitsPerEm: number };
+    const units = font.layout(text).positions.reduce((sum, position) => sum + position.xAdvance, 0);
+    return (units / font.unitsPerEm) * size;
+  };
+
+  it('gives the exact width of a line of up to 2,048 code units, and within 0.5 % of it above', () => {
     const doc = validateDocument(documentOf([]));
-    const ctx = createLayoutContext(doc, book);
-    const cell = paragraph([longLine(20_000), '\nKurz']);
-    const measured = naturalWidth(cell, { ...ctx, path: 'content[0].rows[0][1]' }, true);
-    expect(measured).toBe(naturalWidth(cell, ctx));
-    expect(measured).toBeGreaterThan(1000);
+    const ctx = { ...createLayoutContext(doc, book), path: 'content[0].rows[0][1]' };
+    for (const length of [1_500, 2_047, 2_048, 2_049, 3_000, 20_000]) {
+      const line = wordsLine(length);
+      const natural = naturalWidth(paragraph([line, '\nKurz']), ctx, true);
+      const whole = wholeWidth(line, 10);
+      if (length <= 2_048) expect(natural, `${length} code units`).toBe(book.measure(book.face('Inter', 400, false), line, 10));
+      else expect(Math.abs(natural - whole) / whole, `${length} code units`).toBeLessThan(0.005);
+    }
+  });
+
+  it('shares an A4 body between two auto columns of a 3,000- and a 1,500-unit line by their widths', () => {
+    const [long, short] = [wordsLine(3_000, 2), wordsLine(1_500, 3)];
+    const style = { font: 'Inter', size: 6, lineHeight: 7, spaceAfter: 0 };
+    const laidOut = lay([table({ columns: [{ auto: true }, { auto: true }], rows: [[p(long), p(short)]] })], A4, style);
+    const inset = 2;
+    const room = A4.width - A4.margins.left - A4.margins.right;
+    const [n1, n2] = [wholeWidth(long, 6), wholeWidth(short, 6)];
+    const shrink = room / (n1 + 2 * inset + n2 + 2 * inset);
+    const first = (n1 + 2 * inset) * shrink;
+    // The second column starts where the first ends, its text one inset further.
+    const second = Math.min(...textsOf(laidOut.pages[0]!).filter((t) => t.x > A4.margins.left + 10).map((t) => t.x));
+    expect(Math.abs(second - (A4.margins.left + first + inset)) / first).toBeLessThan(0.005);
   });
 
   it('measures a huge single-line cell in an auto column in calls of bounded size, each character about once', () => {

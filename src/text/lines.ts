@@ -44,6 +44,13 @@ export interface BreakOptions {
    * `fail` makes, so a paragraph that cannot be placed is not broken whole first.
    */
   bound?: TextBound;
+  /**
+   * For natural widths, with `maxWidth` Infinity: a line between forced breaks is never cut for its length.
+   * One of up to `MAX_LINE` code units is measured whole; a longer one gets no runs and the width of
+   * `chunkedWidth`.
+   * @internal
+   */
+  natural?: true;
 }
 
 /** A height that the lines of one paragraph cannot pass without the paragraph failing anyway. */
@@ -66,9 +73,14 @@ const LONG_SEGMENT = 256;
 /**
  * The most code units a line holds. Longer content is broken as if it did not fit, so no line, piece or
  * candidate measured is longer: half of what the font book shapes in one call (`MAX_SHAPED`), leaving room
- * for a hyphen and page numbers. No line of text in any real width comes near it.
+ * for a hyphen and page numbers. A single line is cut at 2,048 UTF-16 code units even if more would fit,
+ * which only matters for font sizes below about half a point.
  */
 const MAX_LINE = 2048;
+/** The most code units of each piece whose widths add up to the natural width of a longer line. */
+const NATURAL_CHUNK = 256;
+/** A combining mark: a piece never ends right before one where that can be avoided. */
+const MARK_CHAR = /\p{M}/u;
 /**
  * Longer words are not hyphenated but cut where they reach the edge: the hyphenation package takes time
  * quadratic in a word's length, and no language has words this long.
@@ -356,6 +368,7 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
    * grows wider with every piece added.
    */
   const firstOverflow = (pos: number, next: number, limit: number): number => {
+    if (unlimited && opts.natural) return limit + 1;
     if (unlimited) {
       // Every line fits but for its length.
       let k = next;
@@ -407,6 +420,39 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
   /** The soft-hyphen breaks of the current line that do not fit for their hyphen alone. */
   const skipped = new Set<number>();
 
+  /**
+   * The natural width of a line [start, stop) longer than `MAX_LINE`: the sum of the exact widths of
+   * consecutive pieces of at most `NATURAL_CHUNK` code units, each ending at the last break opportunity
+   * within it, or else at a code point boundary that is not before a combining mark. It differs from the
+   * width of the whole line only by kerning across the joins.
+   */
+  const chunkedWidth = (start: number, stop: number): number => {
+    let width = 0;
+    for (let from = start; from < stop; ) {
+      checkpoint();
+      let to = Math.min(from + NATURAL_CHUNK, stop);
+      if (to < stop) {
+        // The last break opportunity at or before `to`.
+        let low = 0;
+        let high = breaks.length;
+        while (low < high) {
+          const mid = (low + high) >>> 1;
+          if (breaks[mid]!.position <= to) low = mid + 1;
+          else high = mid;
+        }
+        const opportunity = low > 0 ? breaks[low - 1]!.position : -1;
+        if (opportunity > from) to = opportunity;
+        else {
+          if (charLength(to - 1) === 2) to -= 1;
+          while (to - 1 > from && MARK_CHAR.test(all[to]!)) to -= 1;
+        }
+      }
+      width += rangeWidth(from, to);
+      from = to;
+    }
+    return width;
+  };
+
   const lines: Line[] = [];
   const ends: LineTrace['ends'] = [];
   /** Height of the lines so far, counted only against `opts.bound`. */
@@ -453,7 +499,11 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
         hyphen = false;
       }
     }
-    const line = makeLine(place(pos, end, hyphen), maxWidth, opts);
+    const stop = contentEnd(pos, end);
+    const line =
+      opts.natural && stop - pos > MAX_LINE
+        ? makeLine({ pieces: [], width: chunkedWidth(pos, stop) }, maxWidth, opts)
+        : makeLine(place(pos, end, hyphen), maxWidth, opts);
     lines.push(line);
     ends.push({ start: pos, end, hyphen });
     if (opts.bound) {

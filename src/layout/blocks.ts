@@ -204,6 +204,7 @@ export function naturalWidth(block: Block, ctx: LayoutContext, forColumn = false
         book: ctx.book,
         fallback: { face: faceOf(ctx.book, style), size: style.size },
         checkpoint: ctx.checkpoint,
+        natural: true,
       });
       return Math.max(0, ...lines.map((line) => line.width));
     }
@@ -235,7 +236,7 @@ function refuseLongLine(runs: Run[], path: string): void {
   const tooLong = (): RenderError =>
     new RenderError(
       'LAYOUT_IMPOSSIBLE',
-      `a line of this cell has more than ${MAX_MEASURED_LINE} characters, too long for a content-measured (auto) column; give the column a fixed or fractional width`,
+      `a line of this cell has more than 20,000 UTF-16 code units, too long for a content-measured (auto) column; give the column a fixed or fractional width`,
       { path },
     );
   let length = 0;
