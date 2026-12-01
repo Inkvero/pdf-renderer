@@ -66,6 +66,12 @@ describe('the public entry', () => {
     expect(exportedNames(dts).sort()).toEqual([...PUBLIC].sort());
   });
 
+  it('publishes eight error codes, INTERNAL among them', () => {
+    expect(dts).toContain(
+      'type RenderErrorCode = "DOCUMENT_INVALID" | "MISSING_GLYPH" | "ASSET_INVALID" | "LIMIT_EXCEEDED" | "TIMEOUT" | "ABORTED" | "LAYOUT_IMPOSSIBLE" | "INTERNAL";',
+    );
+  });
+
   it('publishes validateDocument with one argument', () => {
     expect(dts).toContain('export declare function validateDocument(input: unknown): DocumentNode;');
   });

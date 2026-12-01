@@ -155,6 +155,33 @@ export async function resolveAssets(
   return resolved;
 }
 
+/** The message of every `INTERNAL` error. */
+const INTERNAL_MESSAGE = 'internal error in the renderer or a dependency';
+
+/** The message of what was thrown, as a string; reading it can throw too, so nothing is assumed about it. */
+function messageOf(thrown: unknown): string {
+  try {
+    if (thrown instanceof Error) return String(thrown.message);
+  } catch {
+    return 'an error without a readable message';
+  }
+  try {
+    return String(thrown);
+  } catch {
+    return 'a value that cannot be described';
+  }
+}
+
+/** A `RenderError` as it is; anything else as `INTERNAL`, keeping only its message. */
+function typed(thrown: unknown): RenderError {
+  try {
+    if (thrown instanceof RenderError) return thrown;
+  } catch {
+    // A thrown proxy whose prototype cannot be read is not one of ours.
+  }
+  return new RenderError('INTERNAL', INTERNAL_MESSAGE, { cause: messageOf(thrown) });
+}
+
 /**
  * Lays out a document description and writes it as tagged PDF/A-2a. The same input gives the same bytes,
  * whether the render runs alone or next to others.
@@ -164,8 +191,20 @@ export async function resolveAssets(
  * every 50 checkpoints, between top-level blocks, pages and assets, so several renders interleave and an
  * abort from a timer is seen; one very large block is laid out without giving way, but still stops on
  * the time limit. A failed render leaves nothing running and no listener on the signal.
+ *
+ * It rejects only with a `RenderError`. Anything else thrown inside it, by the renderer or a dependency, is
+ * a defect and becomes `RenderError('INTERNAL', ..., { cause })`, `cause` being the original message.
  */
 export async function render(document: unknown, options: RenderOptions): Promise<RenderResult> {
+  try {
+    return await renderDocument(document, options);
+  } catch (error) {
+    // Every rejection is a RenderError: anything else is a defect, reported as INTERNAL.
+    throw typed(error);
+  }
+}
+
+async function renderDocument(document: unknown, options: RenderOptions): Promise<RenderResult> {
   const started = performance.now();
   // The caller's objects are read here, once; everything after works on this copy (except `signal.aborted`).
   const { signal, timeoutMs, limits, fonts, assets: assetInput, inputBytes } = readOptions(options);

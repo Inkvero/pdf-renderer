@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { readFileSync } from 'node:fs';
+import PDFDocument from 'pdfkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RenderError } from '../src/errors.ts';
 import { FontBook } from '../src/fonts.ts';
@@ -220,6 +221,65 @@ describe('render options', () => {
     expect((await errorOf(() => render(doc, { fonts: noData }))).details).toEqual({ path: 'fonts[0].data' });
     const badWeight = [{ ...fonts[0]!, weight: 500 }] as never;
     expect((await errorOf(() => render(doc, { fonts: badWeight }))).details).toEqual({ path: 'fonts[0].weight' });
+  });
+});
+
+describe('the safety net for defects', () => {
+  const internal = { code: 'INTERNAL', message: 'internal error in the renderer or a dependency' };
+
+  it('turns an error that is not a RenderError into INTERNAL, with only its message', async () => {
+    vi.spyOn(PdfkitWriter.prototype, 'write').mockRejectedValue(new TypeError('unsupported number: 1e+22'));
+    const error = await errorOf(() => render(documentOf([p('Text')]), { fonts }));
+    expect(error).toMatchObject(internal);
+    expect(error.details).toEqual({ cause: 'unsupported number: 1e+22' });
+    expect(error.cause).toBeUndefined();
+    expect(error.stack ?? '').not.toContain('TypeError');
+  });
+
+  it('catches what is thrown synchronously at the very start of a render', async () => {
+    vi.spyOn(performance, 'now').mockImplementation(() => {
+      throw new Error('no clock');
+    });
+    const error = await errorOf(() => render(documentOf([p('Text')]), { fonts }));
+    expect(error).toMatchObject(internal);
+    expect(error.details).toEqual({ cause: 'no clock' });
+  });
+
+  it('catches an error the PDF stream reports', async () => {
+    vi.spyOn(PDFDocument.prototype, 'end').mockImplementation(function (this: PDFDocument) {
+      (this as unknown as { emit(event: string, error: Error): void }).emit('error', new Error('stream broke'));
+      return this;
+    });
+    const error = await errorOf(() => render(documentOf([p('Text')]), { fonts }));
+    expect(error).toMatchObject(internal);
+    expect(error.details).toEqual({ cause: 'stream broke' });
+  });
+
+  it('describes a thrown value that is not an error, or whose message cannot be read', async () => {
+    const hostile = Object.defineProperty(new Error('x'), 'message', {
+      get() {
+        throw new Error('no message');
+      },
+    });
+    for (const [thrown, cause] of [
+      ['a string', 'a string'],
+      [42, '42'],
+      [null, 'null'],
+      [hostile, 'an error without a readable message'],
+    ] as const) {
+      vi.spyOn(PdfkitWriter.prototype, 'write').mockImplementation(() => {
+        throw thrown;
+      });
+      const error = await errorOf(() => render(documentOf([p('Text')]), { fonts }));
+      expect(error).toMatchObject(internal);
+      expect(error.details).toEqual({ cause });
+    }
+  });
+
+  it('passes a RenderError on as it is', async () => {
+    const own = new RenderError('TIMEOUT', 'the render took longer than 1 ms', { timeoutMs: 1 });
+    vi.spyOn(PdfkitWriter.prototype, 'write').mockRejectedValue(own);
+    expect(await errorOf(() => render(documentOf([p('Text')]), { fonts }))).toBe(own);
   });
 });
 
