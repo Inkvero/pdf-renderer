@@ -170,6 +170,7 @@ export function layoutTable(block: TableBlock, width: number, ctx: LayoutContext
     };
     const { items, height } = layoutRow(cells, geometry, onOnePage(ctx, path), path, parentOf);
     if (rule) {
+      ctx.charge(1);
       const y = height - RULE.thickness / 2;
       items.push({ kind: 'line', x1: 0, y1: y, x2: geometry.total, y2: y, ...RULE, artifact: 'layout' });
     }
@@ -185,6 +186,7 @@ export function layoutTable(block: TableBlock, width: number, ctx: LayoutContext
   for (const head of heads) head.keepPath = ctx.path;
   if (heads.length > 0 && rows.length > 0) {
     avoidBreak(rows[0]!);
+    ctx.charge(heads.reduce((n, head) => n + head.items.length, 0));
     const repeat = heads.map((head): Fragment => ({ ...head, items: head.items.map(asLayoutArtifact), path: ctx.path }));
     for (const row of rows) row.repeat = repeat;
   }

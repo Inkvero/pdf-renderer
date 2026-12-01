@@ -115,6 +115,11 @@ export interface SvgDrawing {
   width: number;
   height: number;
   items: Extract<Item, { kind: 'path' }>[];
+  /**
+   * The segments of path data one placement of the drawing writes, counted as the writer counts them: the
+   * path of every item, and its clip paths unless the item before it has the same transform and clips.
+   */
+  segments: number;
 }
 
 /** The document's assets, decoded and checked, by name. */
@@ -122,6 +127,21 @@ export type ResolvedAssets = Record<
   string,
   { type: 'png'; width: number; height: number; data: Uint8Array } | { type: 'svg'; drawing: SvgDrawing }
 >;
+
+/**
+ * Same transform and same, non-empty clip paths: the clip set for one path item holds for the other. The
+ * writer sets such a clip once for consecutive items.
+ */
+export const sameClip = (a: Extract<Item, { kind: 'path' }>, b: Extract<Item, { kind: 'path' }>): boolean => {
+  const [ca = [], cb = []] = [a.clip, b.clip];
+  return (
+    ca.length > 0 &&
+    ca.length === cb.length &&
+    a.transform.length === b.transform.length &&
+    a.transform.every((v, k) => v === b.transform[k]) &&
+    ca.every((clip, k) => clip.d === cb[k]!.d && clip.rule === cb[k]!.rule)
+  );
+};
 
 /** The item moved by `dx` to the right and `dy` down. */
 export function translate(item: Item, dx: number, dy: number): Item {

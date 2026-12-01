@@ -14,6 +14,7 @@ export interface LimitValues {
   maxDocumentImagePixels: number;
   maxPathSegments: number;
   maxShapedCharacters: number;
+  maxItems: number;
 }
 
 export const DEFAULT_LIMITS: LimitValues = {
@@ -25,6 +26,7 @@ export const DEFAULT_LIMITS: LimitValues = {
   maxDocumentImagePixels: 2 * 2048 * 2048,
   maxPathSegments: 250_000,
   maxShapedCharacters: 5_000_000,
+  maxItems: 30_000,
 };
 
 /** The most fonts a render takes. */

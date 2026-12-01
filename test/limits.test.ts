@@ -33,6 +33,7 @@ import { DEFAULT_LIMITS, readOptions } from '../src/options.ts';
 import { createLayoutContext } from '../src/layout/blocks.ts';
 import type { ResolvedAssets } from '../src/layout/items.ts';
 import { paginate } from '../src/layout/paginate.ts';
+import { resolveAssets } from '../src/render.ts';
 import { qrRects } from '../src/qr.ts';
 import { readPng } from '../src/png.ts';
 import { readSvg } from '../src/svg.ts';
@@ -609,6 +610,91 @@ describe('maxInputBytes', () => {
     const shared = p('Zweimal');
     const result = await render(documentOf([shared, shared]), { fonts });
     expect(result.pageCount).toBe(1);
+  });
+});
+
+describe('maxItems', () => {
+  /** An SVG of `n` squares in a row. */
+  const squares = (n: number): Uint8Array =>
+    new TextEncoder().encode(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${n} 1">${Array.from({ length: n }, (_, i) => `<rect x="${i}" width="0.5" height="1"/>`).join('')}</svg>`,
+    );
+
+  it('defaults to 30,000, which the examples, a 200-row table and 200 pages of prose stay well under', () => {
+    expect(DEFAULT_LIMITS.maxItems).toBe(30_000);
+  });
+
+  it('refuses a document with more items and tags than the limit, before the writer runs', async () => {
+    const write = vi.spyOn(PdfkitWriter.prototype, 'write');
+    const rows = Array.from({ length: 300 }, (_, i) => [p(`Zeile ${i}`)]);
+    const error = await errorOf(() => render(documentOf([table({ columns: [{ fr: 1 }], rows })]), { fonts, limits: { maxItems: 500 } }));
+    expect(error.code).toBe('LIMIT_EXCEEDED');
+    expect(error.details).toEqual({ limit: 'maxItems', value: 500 });
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('counts tags too, so rows with nothing visible are bounded', () => {
+    const rows = Array.from({ length: 1_000 }, () => [paragraph([])]);
+    const doc = validateDocument(documentOf([table({ columns: [{ fr: 1 }], rows, inset: 0 })]));
+    const ctx = createLayoutContext(doc, book, { limits: { maxItems: 1_500 } });
+    expect(() => paginate(doc, ctx, { maxPages: Infinity })).toThrow(expect.objectContaining({ code: 'LIMIT_EXCEEDED', details: { limit: 'maxItems', value: 1_500 } }) as Error);
+    // Each row is a TR and a TD element and nothing else: the layout stopped at the limit.
+    expect(ctx.tags.length).toBeLessThanOrEqual(1_501);
+    expect(ctx.budget.items).toBe(1_501);
+  });
+
+  it('counts every item that reaches a page, the repeated ones on every page, and every tag', async () => {
+    const { document, assets } = letter();
+    const placedOnAll = placed({ x: 10, y: 10, width: 100, height: 20, pages: 'all', content: [image({ asset: 'logo', maxWidth: 40, maxHeight: 15, alt: 'Logo' })] });
+    for (const doc of [document, { ...document, content: [placedOnAll, ...(document.content as Block[])] }]) {
+      const valid = validateDocument(doc);
+      const resolved = await resolveAssets(assets as never);
+      const ctx = createLayoutContext(valid, book, { assets: resolved });
+      const laidOut = paginate(valid, ctx);
+      expect(laidOut.pages.length).toBeGreaterThan(1);
+      const onPages = laidOut.pages.reduce((n, page) => n + page.items.length, 0);
+      expect(ctx.budget.items).toBeGreaterThanOrEqual(onPages + laidOut.tags.length);
+      expect(ctx.budget.items).toBeLessThan(2 * (onPages + laidOut.tags.length));
+    }
+  });
+
+  it('charges the shapes and path segments of an SVG before each placement is copied', () => {
+    const drawing = readSvg(squares(1_000), 'logo');
+    const images = Array.from({ length: 700 }, () => image({ asset: 'logo', maxWidth: 0.001, maxHeight: 0.001, alt: 'Logo' }));
+    const doc = validateDocument(documentOf(images));
+    for (const [limits, limit] of [
+      [{ maxPathSegments: 50_000 }, 'maxPathSegments'],
+      [{ maxItems: 10_000 }, 'maxItems'],
+    ] as const) {
+      let checks = 0;
+      const ctx = createLayoutContext(doc, book, { assets: { logo: { type: 'svg', drawing } }, checkpoint: () => (checks += 1), limits });
+      expect(() => paginate(doc, ctx)).toThrow(expect.objectContaining({ code: 'LIMIT_EXCEEDED', details: { limit, value: Object.values(limits)[0] } }) as Error);
+      // About ten placements were copied, a check for each of their shapes, not 700.
+      expect(checks).toBeLessThan(15 * 1_000);
+    }
+    expect(drawing.segments).toBe(1_000 * 5 + 5);
+  });
+
+  it('refuses a QR code whose modules would be smaller than 0.1 pt, naming its size', async () => {
+    // 'x' is a version 1 code: 21 modules and a quiet zone of 4 on each side, 29 in all.
+    const ok = await render(documentOf([qr({ payload: 'x', size: 2.9, alt: 'Code' })]), { fonts });
+    expect(ok.pageCount).toBe(1);
+    const error = await errorOf(() => render(documentOf([p('Text'), qr({ payload: 'x', size: 2.89, alt: 'Code' })]), { fonts }));
+    expect(error.code).toBe('DOCUMENT_INVALID');
+    expect(error.details).toEqual({ path: 'content[1].size' });
+    expect(error.message).toContain('2.9');
+    const zone = await errorOf(() => render(documentOf([qr({ payload: 'x', size: 2.9, quietZone: 5, alt: 'Code' })]), { fonts }));
+    expect(zone.details).toEqual({ path: 'content[0].size' });
+  });
+
+  it('counts the rectangles of a QR code as items', () => {
+    const doc = validateDocument(documentOf([qr({ payload: 'https://example.org/', size: 100, alt: 'Code' })]));
+    const ctx = createLayoutContext(doc, book);
+    const laidOut = paginate(doc, ctx);
+    const rects = laidOut.pages[0]!.items.filter((item) => item.kind === 'rect').length;
+    expect(rects).toBeGreaterThan(20);
+    // The Document element at the root is there before anything is laid out, and is not charged.
+    expect(ctx.budget.items).toBe(rects + laidOut.tags.length - 1);
   });
 });
 

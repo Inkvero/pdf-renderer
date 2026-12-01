@@ -79,6 +79,13 @@ export interface Limits {
    * should also set `timeoutMs`.
    */
   maxShapedCharacters: number;
+  /**
+   * Positioned items and structure elements the layout may make, in all: every text run, rectangle, line,
+   * image and SVG shape on every page (header and footer content, repeated table header rows and blocks
+   * placed on every page counted once per page they are drawn on) plus every element of the tag tree.
+   * Charged while the document is laid out, before the items are made. Default 30,000.
+   */
+  maxItems: number;
 }
 
 export interface RenderOptions {
@@ -216,7 +223,11 @@ async function renderDocument(document: unknown, options: RenderOptions): Promis
   const book = new FontBook(fonts, { checkpoint: guard.checkpoint, maxShapedCharacters: limits.maxShapedCharacters });
   const assets = await resolveAssets(assetInput, guard, limits);
   // Glyphs are checked as text is laid out, on exactly the text that is drawn.
-  const ctx = createLayoutContext(doc, book, { assets, checkpoint: guard.checkpoint });
+  const ctx = createLayoutContext(doc, book, {
+    assets,
+    checkpoint: guard.checkpoint,
+    limits: { maxItems: limits.maxItems, maxPathSegments: limits.maxPathSegments },
+  });
   const laidOut = await drive(paginateSteps(doc, ctx, { maxPages: limits.maxPages }), guard);
   const writer = new PdfkitWriter({
     maxGradientStops: limits.maxGradientStops,

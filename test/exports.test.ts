@@ -66,6 +66,15 @@ describe('the public entry', () => {
     expect(exportedNames(dts).sort()).toEqual([...PUBLIC].sort());
   });
 
+  it('publishes the nine limits, maxItems among them', () => {
+    const limits = /interface Limits \{([\s\S]*?)\n\}/.exec(dts)?.[1] ?? '';
+    const fields = [...limits.matchAll(/^ {2}(\w+): number;$/gm)].map((m) => m[1]);
+    expect(fields).toEqual([
+      'maxPages', 'maxInputBytes', 'maxGradientStops', 'maxGradients', 'maxImagePixels', 'maxDocumentImagePixels', 'maxPathSegments',
+      'maxShapedCharacters', 'maxItems',
+    ]);
+  });
+
   it('publishes eight error codes, INTERNAL among them', () => {
     expect(dts).toContain(
       'type RenderErrorCode = "DOCUMENT_INVALID" | "MISSING_GLYPH" | "ASSET_INVALID" | "LIMIT_EXCEEDED" | "TIMEOUT" | "ABORTED" | "LAYOUT_IMPOSSIBLE" | "INTERNAL";',

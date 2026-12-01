@@ -121,6 +121,12 @@ export function* paginateSteps(doc: DocumentNode, ctx: LayoutContext, options: P
     const first = index === 0;
     const header = first && doc.page.firstHeader ? bands.firstHeader : bands.header;
     const footer = first && doc.page.firstFooter ? bands.firstFooter : bands.footer;
+    // What is drawn on this page again: the bands, the header rows a table repeats and, after the first
+    // page, the blocks placed on every page. Charged before the page's items are made.
+    let repeated = (header?.length ?? 0) + (footer?.length ?? 0);
+    for (const { fragment, index: at } of placed) if (fragment !== fragments[at]) repeated += fragment.items.length;
+    if (!first) for (const drawing of ctx.placed) if (drawing.pages === 'all') repeated += drawing.items.length;
+    ctx.charge(repeated);
     const body = placed.flatMap(({ fragment, y }) =>
       fragment.items.map((item) => translate(item, margins.left, margins.top + y)),
     );

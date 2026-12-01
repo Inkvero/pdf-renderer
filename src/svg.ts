@@ -9,6 +9,7 @@
 // input size, the element count, the nesting depth and the number of path segments produced.
 
 import { RenderError } from './errors.ts';
+import { sameClip } from './layout/items.ts';
 import type { Item, Paint, PathStroke, SvgDrawing } from './layout/items.ts';
 import { IDENTITY, formatPath, invert, multiply, pathBounds, transformPath } from './path.ts';
 import type { Matrix, PathCommand } from './path.ts';
@@ -967,6 +968,8 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
   };
 
   const items: PathItem[] = [];
+  /** The segments one placement writes (see `SvgDrawing.segments`). */
+  let written = 0;
   const draw = (el: Element, m: Matrix, style: Inherited, clips: Clip[]): void => {
     const outline = geometry(el);
     if (!outline || !style.visible) return;
@@ -992,7 +995,7 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
         miterLimit: style.miterLimit,
       };
     }
-    items.push({
+    const item: PathItem = {
       kind: 'path',
       d: formatPath(outline),
       transform: m,
@@ -1001,7 +1004,10 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
       ...(stroke ? { stroke } : {}),
       clip,
       artifact: 'layout',
-    });
+    };
+    const previous = items[items.length - 1];
+    written += outline.length + (previous && sameClip(previous, item) ? 0 : clips.reduce((n, c) => n + c.commands.length, 0));
+    items.push(item);
   };
 
   const walk = (el: Element, outerMatrix: Matrix, outerStyle: Inherited, outerClips: Clip[]): void => {
@@ -1025,5 +1031,5 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
     rule: 'nonzero',
   };
   walk(root, origin, INITIAL, [viewport]);
-  return { width: size.width, height: size.height, items };
+  return { width: size.width, height: size.height, items, segments: written };
 }
