@@ -28,7 +28,7 @@ import {
 } from '../src/index.ts';
 import type { RenderOptions } from '../src/index.ts';
 import { readInput } from '../src/input.ts';
-import { readOptions } from '../src/options.ts';
+import { DEFAULT_LIMITS, readOptions } from '../src/options.ts';
 import { createLayoutContext } from '../src/layout/blocks.ts';
 import type { ResolvedAssets } from '../src/layout/items.ts';
 import { paginate } from '../src/layout/paginate.ts';
@@ -533,6 +533,10 @@ describe('maxInputBytes', () => {
 });
 
 describe('maxShapedCharacters', () => {
+  it('defaults to 5,000,000', () => {
+    expect(DEFAULT_LIMITS.maxShapedCharacters).toBe(5_000_000);
+  });
+
   it('refuses a render that hands more characters to the shaper than the limit', async () => {
     const doc = documentOf([p('Sehr geehrte Frau Beispiel, die Abrechnung liegt bei.')]);
     await expect(render(doc, { fonts, limits: { maxShapedCharacters: 1_000 } })).resolves.toBeDefined();

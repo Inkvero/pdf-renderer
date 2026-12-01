@@ -72,9 +72,11 @@ export interface Limits {
   /**
    * The backstop for runaway text work: characters of text handed to the shaper (fontkit) while laying out,
    * in all; text measured again in the same style is usually remembered and not counted again. Default
-   * 2,500,000. A 192-page text document shapes about 1.1 million, so the default leaves more than twice
-   * that; shaping costs about 8 microseconds per character, so it bounds that work to about 20 seconds.
-   * Callers that render untrusted input should also set `timeoutMs`.
+   * 5,000,000. Text made of entirely distinct words shapes about 2.9 characters per character of text, so a
+   * 200-page document of such text shapes about 2.6 million and the default leaves roughly a factor of two;
+   * ordinary prose repeats its words and shapes far fewer. Shaping costs about 8 to 10 microseconds per
+   * character, so the default bounds that work to under a minute. Callers that render untrusted input
+   * should also set `timeoutMs`.
    */
   maxShapedCharacters: number;
 }
