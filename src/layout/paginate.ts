@@ -139,6 +139,13 @@ function flow(fragments: Fragment[], bodyHeight: number, ctx: LayoutContext): Pl
       i += 1;
       continue;
     }
+    // A spacer taller than the page body that a keep ties to its neighbours cannot take a break: it is dropped
+    // where it stands, so a keep never makes its height an error.
+    if (fragment.discardable && fragment.breakBefore === 'avoid' && fragment.height > bodyHeight + EPSILON) {
+      page.push({ fragment, index: i, y: 0, height: 0 });
+      i += 1;
+      continue;
+    }
     // Nothing is added at the top of a page: the gap counts only after content.
     const y = last ? last.y + last.height + last.fragment.spaceAfter : 0;
     if (y + fragment.height <= bodyHeight + EPSILON) {

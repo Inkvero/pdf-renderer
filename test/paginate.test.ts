@@ -208,6 +208,15 @@ describe('paginate, flow', () => {
     expect(lay([paragraph(['Vorher']), spacer(500)]).pages.map(linesOf)).toEqual([['Vorher']]);
   });
 
+  it('never fails on the height of a spacer that follows a heading', () => {
+    const tall = heading(2, ['Titel'], { lineHeight: 14 });
+    expect(lay([tall, spacer(500), paragraph(['Absatz'])]).pages.map(linesOf)).toEqual([['Titel', 'Absatz']]);
+    expect(lay([tall, spacer(500)]).pages.map(linesOf)).toEqual([['Titel']]);
+    // The heading still goes with the block after the spacer when that one is pushed to the next page.
+    const laidOut = lay([...fillers(10), tall, spacer(500), paragraph(['Absatz']), paragraph(['Ende'])]);
+    expect(laidOut.pages.map(linesOf)).toEqual([fillers(10).map((_, i) => `Zeile ${i + 1}`), ['Titel', 'Absatz', 'Ende']]);
+  });
+
   it('starts a new page at a pageBreak, and never adds an empty page for one', () => {
     const laidOut = lay([pageBreak(), paragraph(['Eins']), pageBreak(), pageBreak(), paragraph(['Zwei']), pageBreak()]);
     expect(laidOut.pages.map(linesOf)).toEqual([['Eins'], ['Zwei']]);
