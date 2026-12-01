@@ -67,7 +67,7 @@ Long documents are slow (see the timings in the [README](../README.md#timings)).
 | --- | --- | --- |
 | `DOCUMENT_INVALID` | The document tree or the options are malformed or outside their bounds, or the options have an unknown key; a font cannot be read, is a variable font or a collection, or is registered twice; no face is registered for a family, weight and style that the text uses; a QR payload cannot be encoded, or its modules would be smaller than 0.1 point. | `path`: in the tree relative to the document (`meta.title`, `content[0].rows[1][0]`, `page.header.content[0]`), in the options starting with `options.` (`options.limits.maxPages`, `options.fonts[0].data`, `options.assets.logo.data`, `options.timeoutMs`, `options.signal`). `family` and `reason` for a font file; `family`, `weight` and `italic` for a missing face. |
 | `MISSING_GLYPH` | A character that is drawn is not in the font used for it. | `char` (for example `U+20AC`) and `font` (for example `Inter-400-normal`). |
-| `ASSET_INVALID` | An asset is malformed, outside the accepted PNG or SVG subset, over `maxImagePixels`, or named by an image but not passed. | `asset` and `reason`. |
+| `ASSET_INVALID` | An asset is malformed, outside the accepted PNG or SVG subset, over `maxImagePixels`, or named by an image but not passed; or an SVG drawing is too large or too small for the image block that places it. | `asset` and `reason`; for an SVG refused where it is placed, also the `path` of the image block. |
 | `LIMIT_EXCEEDED` | A limit or a fixed bound is passed. | `limit` (a field of `Limits`, or `maxFonts` or `maxAssets`) and `value`. |
 | `TIMEOUT` | The render took longer than `timeoutMs`. | `timeoutMs`. |
 | `ABORTED` | The signal was aborted. | none. |
@@ -112,6 +112,8 @@ Accepted:
 
 Other attributes, such as `stroke-dasharray` or `font-family`, are ignored. The drawing is scaled to the size of the image block; its own size only gives the aspect ratio.
 
+One refusal below depends on the image block as well as on the file: a drawing whose transforms reach millions of times its own size, scaled up to its block, would put numbers into the PDF that PDF/A does not allow (no integer beyond 2,147,483,647), so it is refused with `the drawing is too large or too small for the place it is drawn`. The same file can be accepted in a smaller block.
+
 SVG files saved by design tools often carry `<style>` elements, `<metadata>` and elements of the editor that this subset refuses by design (`element <style> is not supported`, for example). Run such a file through an SVG optimiser that inlines styles and removes metadata before you pass it as an asset, and check the result.
 
 Refused with `ASSET_INVALID`, among others. Where the reason names an element, attribute or value, the table shows the exact string for one example; angle brackets are part of the string only where shown (`element <script> is not supported`).
@@ -138,6 +140,7 @@ Refused with `ASSET_INVALID`, among others. Where the reason names an element, a
 | a unit other than `px` (or `%` where allowed) | `the unit in "2mm" is not supported` |
 | a colour outside the list above | `colour "hsl(0, 0%, 0%)" is not supported` |
 | a number larger than 10,000,000, also after transforms | `a number is out of range` |
+| placed by an image block, a number of the drawing's transforms or gradients, scaled to the block, larger than 1,000,000,000 | `the drawing is too large or too small for the place it is drawn` (`details` also has the `path` of the image block) |
 | more than 512 KB | `larger than 512 KB` |
 | more than 20,000 elements | `more than 20000 elements` |
 | nested deeper than 64 levels | `nested deeper than 64 levels` |
