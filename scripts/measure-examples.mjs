@@ -24,7 +24,7 @@ const cold = process.argv[2] === '--cold' ? process.argv[3] : undefined;
 if (cold !== undefined) {
   const { document, assets } = await load(cold);
   await render(document, { fonts, assets });
-  // Kilobytes on every platform Node supports.
+  // Kibibytes (units of 1,024 bytes) on every platform Node supports.
   console.log(String(process.resourceUsage().maxRSS));
 } else {
   const cpu = cpus();
@@ -43,6 +43,6 @@ if (cold !== undefined) {
     const median = (times[RUNS / 2 - 1] + times[RUNS / 2]) / 2;
     const script = fileURLToPath(import.meta.url);
     const peakKb = Number(execFileSync(process.execPath, [script, '--cold', name], { encoding: 'utf8' }).trim());
-    console.log(`${name}: ${pageCount} ${pageCount === 1 ? 'page' : 'pages'}, median ${median.toFixed(1)} ms of ${RUNS} warm renders, peak ${(peakKb / 1024).toFixed(0)} MB in a new process`);
+    console.log(`${name}: ${pageCount} ${pageCount === 1 ? 'page' : 'pages'}, median ${median.toFixed(1)} ms of ${RUNS} warm renders, peak ${((peakKb * 1024) / 1e6).toFixed(0)} MB in a new process`);
   }
 }

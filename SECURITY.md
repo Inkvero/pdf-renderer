@@ -15,6 +15,10 @@ Please include:
 
 We will acknowledge the report within a few working days, keep you informed while we investigate, and credit you in the advisory once a fix is released, unless you prefer not to be named.
 
+## What the renderer protects against
+
+The renderer treats the document, its fonts and its images as untrusted data: nothing in them is evaluated, assets cannot reach files or the network, and limits and an optional time limit bound the work of a render. It does not protect against a caller's own code, such as getters or proxies in the input. The details are in [docs/limits.md](docs/limits.md#security).
+
 ## Supported versions
 
 There has been no release yet. Until 1.0, security fixes go into the latest published version only. After 1.0, the latest minor release of the current major version receives security fixes.
