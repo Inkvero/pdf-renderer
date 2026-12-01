@@ -286,7 +286,8 @@ describe('no call to the shaper with more than MAX_SHAPED characters', () => {
     expect(lines.length).toBeGreaterThan(500);
     expect(seen.largest).toBeLessThanOrEqual(MAX_SHAPED);
     expect(seen.chars).toBeLessThanOrEqual(15 * 60_000);
-  });
+    // The bound on the work is the character count above; the time limit only has to leave room for slow machines.
+  }, 30_000);
 
   it('breaks a paragraph on one line of 60,000 characters, with no limit on the width, in bounded calls', () => {
     const seen = largestShaped();
