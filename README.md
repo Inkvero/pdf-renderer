@@ -44,11 +44,11 @@ console.log(pageCount, sha256);
 | --- | --- |
 | `fonts` | Required. The font faces, each `{ family, weight, style, data }` with `weight` 400, 600 or 700, `style` `'normal'` or `'italic'` and `data` the bytes of a static TrueType or OpenType file. At most 64. |
 | `assets` | The images that `image` blocks name, as `{ name: { type: 'png' \| 'svg', data } }` with `data` the file's bytes. At most 256. |
-| `limits` | Changes to the default limits, for example `{ maxPages: 20 }`. |
+| `limits` | Changes to the default limits (type `Limits`), for example `{ maxPages: 20 }`. |
 | `timeoutMs` | A time limit in milliseconds; past it the render rejects with `TIMEOUT`. |
 | `signal` | An `AbortSignal`; aborting it stops the render with `ABORTED`. |
 
-Any other key is refused, so a misspelt option cannot be ignored silently. [docs/render.md](docs/render.md) describes the options and the result in full, with an example of passing images, and the other exports (`validateDocument`, `version`, `A4`, `mm`).
+Any other key is refused, symbol and non-enumerable keys included, so a misspelt option cannot be ignored silently. [docs/render.md](docs/render.md) describes the options and the result in full, with an example of passing images, and the other exports (`validateDocument`, `version`, `A4`, `mm`).
 
 ## What it does
 
@@ -77,7 +77,7 @@ Every node of the document tree is described in [docs/document-tree.md](docs/doc
 
 ## Errors
 
-`render` rejects with a `RenderError` for every problem with the input. It has a `code`, a `message` and `details`. The codes are `DOCUMENT_INVALID` (a malformed tree or options, an unknown option, an unusable font, a missing font face), `MISSING_GLYPH` (a character not in its font), `ASSET_INVALID` (a PNG or SVG outside the accepted subset), `LIMIT_EXCEEDED`, `TIMEOUT`, `ABORTED` and `LAYOUT_IMPOSSIBLE` (content that cannot be placed, such as a table row taller than a page). `details` names the place: `path` in the document, `asset`, `limit`, `char` and `font`. See [docs/limits.md](docs/limits.md#errors).
+`render` rejects with a `RenderError` for every problem with the input. It has a `code` (type `RenderErrorCode`), a `message` and `details`. The codes are `DOCUMENT_INVALID` (a malformed tree or options, an unknown option, an unusable font, a missing font face), `MISSING_GLYPH` (a character not in its font), `ASSET_INVALID` (a PNG or SVG outside the accepted subset), `LIMIT_EXCEEDED`, `TIMEOUT`, `ABORTED` and `LAYOUT_IMPOSSIBLE` (content that cannot be placed, such as a table row taller than a page). `details` names the place: `path` in the document, `asset`, `limit`, `char` and `font`. See [docs/limits.md](docs/limits.md#errors).
 
 ## Limits
 
@@ -112,13 +112,13 @@ This builds the package and runs `examples/run.ts`, which writes `letter.pdf`, `
 
 ## Timings
 
-Measured with `scripts/measure-examples.mjs` on 1 December 2026, on an Apple M2 (8 cores), macOS 27.2, Node 26.13.1. The machine was busy with other work at the time (a load average of about 8 to 12). These are measurements on one development machine, not guarantees.
+Measured with `scripts/measure-examples.mjs` on 1 December 2026, on an Apple M2 (8 cores), macOS 27.2, Node 26.13.1. The machine was busy with other work at the time (a load average of about 8 to 16). These are measurements on one development machine, not guarantees.
 
 | Example | Pages | Median of 20 renders | Peak memory of one render in a new process |
 | --- | --- | --- | --- |
-| letter | 2 | 142 ms | 213 MB |
-| invoice | 3 | 186 ms | 230 MB |
-| form | 1 | 104 ms | 188 MB |
+| letter | 2 | 157 ms | 214 MB |
+| invoice | 3 | 200 ms | 231 MB |
+| form | 1 | 109 ms | 191 MB |
 
 The times are for `render` alone, in a process that has rendered the document three times before; the memory is the maximum resident set size of the whole Node process.
 

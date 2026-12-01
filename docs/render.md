@@ -4,7 +4,7 @@
 render(document: unknown, options: RenderOptions): Promise<RenderResult>
 ```
 
-`document` is the document tree described in [document-tree.md](document-tree.md). `options` is a plain object with the fields below; any other key is refused with `DOCUMENT_INVALID` and the path `options.<key>`, so a misspelt option cannot be ignored silently.
+`document` is the document tree described in [document-tree.md](document-tree.md). `options` is a plain object with the fields below (type `RenderOptions`); any other key, symbol and non-enumerable keys included, is refused with `DOCUMENT_INVALID` and the path `options.<key>` (a symbol is named as `Symbol(description)`), so a misspelt option cannot be ignored silently.
 
 ## Options
 
@@ -12,7 +12,7 @@ render(document: unknown, options: RenderOptions): Promise<RenderResult>
 | --- | --- | --- |
 | `fonts` | `FontInput[]`, required | The font faces the text uses, each `{ family, weight, style, data }`: `family` a name of your choice, used as `font` in styles; `weight` `400`, `600` or `700`; `style` `'normal'` or `'italic'`; `data` the bytes of a static TrueType or OpenType file as a `Uint8Array` (a Node `Buffer` works). At most 64. Variable fonts and font collections are refused, and so is the same family, weight and style twice. |
 | `assets` | object, optional | The images that `image` blocks name, each `name: { type, data }`: `type` `'png'` or `'svg'`, `data` the file's bytes as a `Uint8Array`. At most 256. Every asset passed is checked, used or not. Which files are accepted: [limits.md](limits.md#png). |
-| `limits` | object, optional | Changes to the default limits, for example `{ maxPages: 20 }`. See [limits.md](limits.md#limits). |
+| `limits` | `Partial<Limits>`, optional | Changes to the default limits, for example `{ maxPages: 20 }`. See [limits.md](limits.md#limits). |
 | `timeoutMs` | number, optional | A time limit in milliseconds, a finite number greater than 0. Past it, the render rejects with `TIMEOUT`. |
 | `signal` | `AbortSignal`, optional | Aborting it stops the render with `ABORTED`; an already aborted signal stops it before any work. |
 
@@ -27,6 +27,8 @@ const result = await render({ ...document, content }, { fonts, assets });
 ```
 
 ## Result
+
+The type of the result is `RenderResult`.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -44,3 +46,5 @@ When something is wrong, `render` rejects with a `RenderError` instead; the code
 - `version` is the version of the package, for example `'0.1.0'`.
 - `A4` and `mm(n)` are the A4 page size in points and a conversion from millimetres to points.
 - The builders (`heading`, `paragraph`, `table`, ...) and the types of the document tree are described in [document-tree.md](document-tree.md).
+
+The exported types are `RenderOptions`, `RenderResult`, `Limits`, `FontInput`, `RenderErrorCode` and, for the document tree, `DocumentNode`, `Block`, `Inline`, `PageSetup`, `Band`, `ParagraphStyle`, `TextStyle`, `Column` and `Size`.

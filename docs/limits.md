@@ -4,7 +4,7 @@ This page lists what a render accepts and refuses, the bounds on its work, the e
 
 ## Limits
 
-Every render runs within limits on its work and memory. Each has a default; pass `limits` to `render` to change any of them:
+Every render runs within limits on its work and memory. Each has a default; pass `limits` (type `Partial<Limits>`; the `Limits` type lists them all) to `render` to change any of them:
 
 ```ts
 const strict = await render(document, { fonts, limits: { maxPages: 20, maxInputBytes: 2_000_000 }, timeoutMs: 5_000 });
@@ -54,7 +54,7 @@ Long documents are slow (see the timings in the [README](../README.md#timings)).
 
 ## Errors
 
-`render` rejects with a `RenderError` for every problem with the document, the options, the fonts or the assets. It has a `code`, a `message` for people and `details` for programs:
+`render` rejects with a `RenderError` for every problem with the document, the options, the fonts or the assets. It has a `code` (type `RenderErrorCode`), a `message` for people and `details` for programs:
 
 | Code | When | `details` |
 | --- | --- | --- |

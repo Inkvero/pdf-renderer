@@ -127,7 +127,7 @@ const signedOff = paragraph(['Approved by ', text('Jane Doe', { weight: 700 }), 
 
 ### heading
 
-`heading(level, content, style?)`. `level` is `1` or `2`; `content` is a list of inlines; the paragraph style fields are allowed. A heading is drawn larger and bolder (see Style), is tagged `H1` or `H2`, and is kept on the same page as what follows it.
+`heading(level, content, style?)`. `level` is `1` or `2`; `content` is a list of inlines; the paragraph style fields are allowed. A heading is drawn larger and bolder (see Style), is tagged `H1` or `H2`, and is kept on the same page as the first block after it that is not a spacer.
 
 ```ts
 const title = heading(1, ['Statement of account']);
@@ -298,6 +298,10 @@ An ordinary spacer gives way: in the flow of the page, a spacer that would be th
 
 With `keep: true` (default `false`) the spacer is never dropped. It behaves like an empty block of that height: at the top of a page it stays, so it can hold the text of the first page below a placed block; and one taller than the page body is `LAYOUT_IMPOSSIBLE`, like any other block.
 
+Two consequences of `keep`: a kept spacer as the last block of the document can add a page that holds nothing else, when it does not fit on the page before; and a kept spacer inside content that must stay together (a group with `keepTogether`, or between a heading and the block it is kept with) counts towards the height of that content, so content that fits only without it is `LAYOUT_IMPOSSIBLE`.
+
+A heading passes over spacers, kept or not: it stays on the page of the first block after it that is not a spacer. A kept spacer between them moves with them. When only kept spacers follow a heading at the end of the document, the heading does not move for them. An ordinary spacer that follows a heading at the end of the document and does not fit takes the heading with it to the next page, where the spacer is then dropped.
+
 Inside a cell, a box, a placed block or a band every spacer keeps its height, and counts towards the height of what holds it.
 
 ```ts
@@ -309,7 +313,7 @@ const reserved = spacer(mm(60), { keep: true });
 
 Blocks are placed from top to bottom. When the next piece does not fit, the page breaks before it, or before an earlier piece on the same page when a keep asks for that. The pieces are the lines of paragraphs and headings, the rows of tables, and every other block whole (grids, boxes, images, QR codes, lines, checkboxes).
 
-- **Keeps.** A heading is kept with what follows it, so it is never the last thing on a page. `group.keepTogether` and `group.keepWithNext` keep content together; `table.keepLastRows` keeps the last rows of a table together; the header rows of a table stay with its first row.
+- **Keeps.** A heading is kept with the first block after it that is not a spacer, so it is never the last visible thing on a page when more follows. `group.keepTogether` and `group.keepWithNext` keep content together; `table.keepLastRows` keeps the last rows of a table together; the header rows of a table stay with its first row.
 - **Widows and orphans.** Always on, for every paragraph (see paragraph).
 - **Space.** `spaceAfter` is dropped when the next piece starts a page. A spacer at the top of a page is dropped, unless it has `keep: true`.
 - **Errors.** A piece taller than the page body, or content kept together that is taller than the page body, is `LAYOUT_IMPOSSIBLE` with the path of the block. With more than one problem in a document, the one layout reaches first is reported.

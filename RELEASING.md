@@ -89,7 +89,7 @@ Trusted publishing checks the **workflow file name** (`release.yml`) and the env
 Trusted publishing is configured on npmjs.com, not in this repository, and only for a package that already exists there. So the very first version, `0.1.0`, is published once by hand, and everything after it goes through the flow above. The first release pull request set the version to `0.1.0` and removed `"private": true`. The first release happens in this order:
 
 1. Make the repository public.
-2. Merge the release pull request. The `Release` job runs, sees a version that is not on npm yet, runs the tests and tries to publish. Its publish step fails, because no trusted publisher exists yet. That is expected: nothing is published, and no tag or GitHub Release is created.
+2. Merge the release pull request. The `Release` job runs, sees a version that is not on npm yet, runs the tests and tries to publish. Its publish step fails, because no trusted publisher exists yet. That is expected: nothing is published, and no tag or GitHub Release is created. Merge it with a merge commit or a squash: with a rebase merge of a branch with several commits, the push-triggered check compares with a commit that already has the new version and reports no change. Nothing breaks then either, and the manual run in step 5 still creates the tag and the release.
 3. Publish `0.1.0` once by hand, from a clean checkout of `main` in a maintainer's terminal (npm asks for two-factor authentication):
 
    ```sh
