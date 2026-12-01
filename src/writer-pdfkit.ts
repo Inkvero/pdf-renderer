@@ -214,25 +214,51 @@ interface LayoutFont {
 }
 
 /**
- * Makes the current font of `doc` reuse its last layout for the same text and features. pdfkit lays out
- * every drawn text three times, once to encode its glyphs and twice to measure it, each with fontkit; the
- * layout is the same each time and only read afterwards, so the bytes written do not change. One entry per
- * font: nothing grows.
+ * Written against pdfkit 0.21.0. pdfkit lays out every drawn text three times with fontkit (once to encode
+ * its glyphs, twice to measure it), and with OpenType features it caches nothing. Each embedded font of the
+ * document gets a memory of its last layout, keyed on the text and the features, so the second and third
+ * layouts of the same text are the first one again; pdfkit only reads a layout, so the bytes do not change.
+ * The memory relies on pdfkit's private `_font` and `layoutRun`: where they are missing or behave
+ * otherwise, nothing is installed and text is drawn as without it, only slower. Exported for tests.
+ * @internal
  */
-const layoutOnce = (doc: PDFDocument, done: WeakSet<object>): void => {
-  const font = (doc as unknown as { _font?: LayoutFont | null })._font;
-  if (!font || done.has(font)) return;
-  done.add(font);
-  const layoutRun = font.layoutRun.bind(font);
-  let last: { text: string; features: string | undefined; run: unknown } | undefined;
-  font.layoutRun = (text, features) => {
-    const key = features === undefined ? undefined : JSON.stringify(features);
-    if (last?.text === text && last.features === key) return last.run;
-    const run = layoutRun(text, features);
-    last = { text, features: key, run };
-    return run;
-  };
-};
+export class LayoutMemory {
+  /** The fonts given a memory, with what puts each back as it was. */
+  private readonly installed = new Map<object, () => void>();
+
+  /** Gives the current font of `doc` its memory, once per font. */
+  install(doc: PDFDocument): void {
+    const font = (doc as unknown as { _font?: unknown })._font as Partial<LayoutFont> | null | undefined;
+    if (typeof font !== 'object' || font === null || this.installed.has(font)) return;
+    const original = font.layoutRun;
+    if (typeof original !== 'function' || Object.hasOwn(font, 'layoutRun')) {
+      this.installed.set(font, () => {});
+      return;
+    }
+    let last: { text: string; features: string | undefined; run: unknown } | undefined;
+    let working = true;
+    font.layoutRun = (text: string, features?: string[]): unknown => {
+      const key = features === undefined ? undefined : JSON.stringify(features);
+      if (working && last !== undefined && last.text === text && last.features === key) return last.run;
+      const run: unknown = original.call(font, text, features);
+      const shaped = run as { glyphs?: unknown; positions?: unknown } | null;
+      // Anything but the expected layout is passed on as it is and never remembered.
+      working = working && typeof shaped === 'object' && shaped !== null && Array.isArray(shaped.glyphs) && Array.isArray(shaped.positions);
+      last = working ? { text, features: key, run } : undefined;
+      return run;
+    };
+    this.installed.set(font, () => {
+      delete (font as { layoutRun?: unknown }).layoutRun;
+      last = undefined;
+    });
+  }
+
+  /** Puts every font back and forgets every layout. */
+  clear(): void {
+    for (const restore of this.installed.values()) restore();
+    this.installed.clear();
+  }
+}
 
 /** A rect drawn as a plain fill: these are batched, so that touching rectangles leave no seam between them. */
 const isPlainFill = (item: Item): item is Extract<Item, { kind: 'rect' }> & { fill: string } =>
@@ -259,8 +285,8 @@ interface Shared {
   budget: DrawingBudget;
   /** Called for every item drawn; throws to stop on a time limit or an abort. */
   checkpoint: () => void;
-  /** The fonts of the document whose layouts are reused (see `layoutOnce`). */
-  fonts: WeakSet<object>;
+  /** Reuses pdfkit's layout of a drawn text (see `LayoutMemory`); absent when switched off. */
+  layouts: LayoutMemory | undefined;
 }
 
 const draw = (doc: PDFDocument, shared: Shared, item: Item): void => {
@@ -269,7 +295,7 @@ const draw = (doc: PDFDocument, shared: Shared, item: Item): void => {
       if (item.text === '') return;
       // With the alphabetic baseline pdfkit puts the baseline exactly at y; no ascent conversion needed.
       doc.font(item.face.key).fontSize(item.size).fillColor(item.color);
-      layoutOnce(doc, shared.fonts);
+      shared.layouts?.install(doc);
       doc.text(item.text, item.x, item.baseline, { lineBreak: false, features: item.features, baseline: 'alphabetic' });
       return;
     case 'rect': {
@@ -344,18 +370,22 @@ export class PdfkitWriter implements Writer {
   private readonly maxGradients: number;
   private readonly maxPathSegments: number;
   private readonly guard: Guard | undefined;
+  private readonly reuseLayouts: boolean;
 
   /**
    * `maxGradientStops`, `maxGradients` and `maxPathSegments`: the gradient stops, the gradients and the
    * segments of path data (of SVG paths and their clip paths) the PDF may hold in all; past any,
    * `LIMIT_EXCEEDED`. `guard`: checked for every item and structure element, and given a chance to pause
-   * after every page.
+   * after every page. `reuseLayouts: false` switches the layout memory off (see `LayoutMemory`), for tests.
    */
-  constructor(options: { maxGradientStops?: number; maxGradients?: number; maxPathSegments?: number; guard?: Guard } = {}) {
+  constructor(
+    options: { maxGradientStops?: number; maxGradients?: number; maxPathSegments?: number; guard?: Guard; reuseLayouts?: boolean } = {},
+  ) {
     this.maxGradientStops = options.maxGradientStops ?? Infinity;
     this.maxGradients = options.maxGradients ?? Infinity;
     this.maxPathSegments = options.maxPathSegments ?? Infinity;
     this.guard = options.guard;
+    this.reuseLayouts = options.reuseLayouts ?? true;
   }
 
   async write(laidOut: LaidOut, meta: WriterMeta): Promise<Uint8Array> {
@@ -437,7 +467,7 @@ export class PdfkitWriter implements Writer {
     }
 
     const images = new Images(doc);
-    const fonts = new WeakSet<object>();
+    const layouts = this.reuseLayouts ? new LayoutMemory() : undefined;
     const budget: DrawingBudget = {
       gradients: 0,
       stops: 0,
@@ -446,25 +476,30 @@ export class PdfkitWriter implements Writer {
       segments: 0,
       maxSegments: this.maxPathSegments,
     };
-    for (const page of laidOut.pages) {
-      doc.addPage({ size: [page.width, page.height], margin: 0 });
-      const shared: Shared = { images, gradients: new Map(), budget, checkpoint, fonts };
-      for (const group of groupByRef(page.items)) {
-        const ref = group[0]!;
-        if ('tag' in ref) {
-          const { type, element } = elements.get(ref.tag)!;
-          const content = doc.markStructureContent(type);
-          drawAll(doc, shared, group);
-          doc.endMarkedContent();
-          element.add(content);
-        } else {
-          doc.markContent('Artifact', { type: ARTIFACT_TYPES[ref.artifact] });
-          drawAll(doc, shared, group);
-          doc.endMarkedContent();
+    try {
+      for (const page of laidOut.pages) {
+        doc.addPage({ size: [page.width, page.height], margin: 0 });
+        const shared: Shared = { images, gradients: new Map(), budget, checkpoint, layouts };
+        for (const group of groupByRef(page.items)) {
+          const ref = group[0]!;
+          if ('tag' in ref) {
+            const { type, element } = elements.get(ref.tag)!;
+            const content = doc.markStructureContent(type);
+            drawAll(doc, shared, group);
+            doc.endMarkedContent();
+            element.add(content);
+          } else {
+            doc.markContent('Artifact', { type: ARTIFACT_TYPES[ref.artifact] });
+            drawAll(doc, shared, group);
+            doc.endMarkedContent();
+          }
         }
+        const pause = this.guard?.pause();
+        if (pause) await pause;
       }
-      const pause = this.guard?.pause();
-      if (pause) await pause;
+    } finally {
+      // Every font as pdfkit made it, and no layout kept, whether the drawing ended or stopped.
+      layouts?.clear();
     }
 
     for (const tag of laidOut.tags) if (tag.parent === null) elements.get(tag.id)!.element.end();

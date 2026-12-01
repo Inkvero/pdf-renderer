@@ -8,8 +8,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FontBook } from '../src/fonts.ts';
 import type { Fragment, LayoutContext } from '../src/layout/blocks.ts';
 import type { Item } from '../src/layout/items.ts';
-import { flow } from '../src/layout/paginate.ts';
+import { flow, paginate } from '../src/layout/paginate.ts';
 import { runSteps } from '../src/guard.ts';
+import { pageCount, pageNumber, paragraph, table } from '../src/index.ts';
+import { createLayoutContext } from '../src/layout/blocks.ts';
+import { validateDocument } from '../src/validate.ts';
+import { LayoutMemory, PdfkitWriter } from '../src/writer-pdfkit.ts';
 import { breakLines, breakLinesTraced } from '../src/text/lines.ts';
 import type { BreakOptions, Line, LineTrace, Run } from '../src/text/lines.ts';
 import { loadFont } from './support/fixtures.ts';
@@ -355,5 +359,109 @@ describe('pagination work', () => {
     // The kept fragment takes the zero-height fragment before it along: a break is allowed only there.
     expect(pages.map((page) => page.length)).toEqual([20_000, 2, 1]);
     expect(reads.count).toBeLessThanOrEqual(5 * fragments.length);
+  });
+});
+
+describe('layout memory of the writer', () => {
+  /** A font as the memory sees it: `layoutRun` on its prototype, as pdfkit has it, counting its calls. */
+  const fakeFont = (result: (text: string) => unknown): { font: { layoutRun: (t: string, f?: string[]) => unknown }; calls: string[] } => {
+    const calls: string[] = [];
+    const proto = {
+      layoutRun(text: string, features?: string[]): unknown {
+        calls.push(`${text}|${JSON.stringify(features)}`);
+        return result(text);
+      },
+    };
+    return { font: Object.create(proto) as { layoutRun: (t: string, f?: string[]) => unknown }, calls };
+  };
+  const docWith = (font: unknown): PDFDocumentLike => ({ _font: font }) as unknown as PDFDocumentLike;
+  type PDFDocumentLike = Parameters<LayoutMemory['install']>[0];
+  const layout = (text: string): unknown => ({ glyphs: [text], positions: [] });
+
+  it('gives the same layout again only for the same text and features of the same font', () => {
+    const memory = new LayoutMemory();
+    const a = fakeFont(layout);
+    const b = fakeFont(layout);
+    memory.install(docWith(a.font));
+    memory.install(docWith(b.font));
+    const first = a.font.layoutRun('Summe', ['tnum']);
+    expect(a.font.layoutRun('Summe', ['tnum'])).toBe(first);
+    expect(a.font.layoutRun('Summe', [])).not.toBe(first);
+    expect(a.font.layoutRun('Summe')).not.toBe(first);
+    expect(a.font.layoutRun('Summe!', ['tnum'])).not.toBe(first);
+    expect(b.font.layoutRun('Summe', ['tnum'])).not.toBe(first);
+    expect(a.calls).toEqual(['Summe|["tnum"]', 'Summe|[]', 'Summe|undefined', 'Summe!|["tnum"]']);
+    memory.clear();
+    // Back as pdfkit made it.
+    expect(Object.hasOwn(a.font, 'layoutRun')).toBe(false);
+    a.font.layoutRun('Summe!', ['tnum']);
+    expect(a.calls).toHaveLength(5);
+  });
+
+  it('installs nothing, and throws nothing, when the font or its layoutRun is missing or unexpected', () => {
+    const memory = new LayoutMemory();
+    expect(() => memory.install(docWith(undefined))).not.toThrow();
+    expect(() => memory.install(docWith(null))).not.toThrow();
+    expect(() => memory.install(docWith({}))).not.toThrow();
+    expect(() => memory.install(docWith({ layoutRun: 5 }))).not.toThrow();
+    // A layout that does not look like fontkit's is never reused.
+    const odd = fakeFont(() => 'not a layout');
+    memory.install(docWith(odd.font));
+    odd.font.layoutRun('a');
+    odd.font.layoutRun('a');
+    expect(odd.calls).toHaveLength(2);
+    memory.clear();
+  });
+});
+
+describe('writer with and without the layout memory', () => {
+  const fonts = fontsOf().slice(0, 3);
+  const document = {
+    meta: { title: 'Abrechnung', author: 'Muster Verwaltung', lang: 'de', creationDate: '2026-12-01' },
+    page: {
+      width: 300,
+      height: 260,
+      margins: { top: 40, right: 20, bottom: 40, left: 20 },
+      header: { content: [paragraph(['Abrechnung 2026, Seite ', pageNumber()], { align: 'right' })] },
+      footer: { content: [paragraph(['Seite ', pageNumber(), ' von ', pageCount()], { italic: true })] },
+    },
+    style: { font: 'Inter', size: 9, lineHeight: 12, spaceAfter: 4 },
+    content: [
+      paragraph(['Sehr geehrte Frau Muster, ', { text: 'die Beträge', weight: 700 }, ' stehen in der Tabelle. ', randomWords(120, random(4))]),
+      table({
+        columns: [{ auto: true }, { fr: 1 }, { width: 60, align: 'right' }],
+        header: [[paragraph(['Posten']), paragraph(['Beschreibung']), paragraph(['Betrag'])]],
+        rows: Array.from({ length: 30 }, (_, i) => [
+          paragraph([`${i + 1}`]),
+          paragraph([randomWords(6, random(10 + i))]),
+          paragraph([{ text: `${(i * 13.37).toFixed(2)} EUR`, features: ['tnum'] }]),
+        ]),
+      }),
+      paragraph([{ text: 'Summe 401,10 EUR', weight: 700, features: ['tnum'] }]),
+    ],
+  };
+
+  it('writes the same bytes with the memory off, and lays out each drawn text once with it on', async () => {
+    const write = async (reuseLayouts: boolean): Promise<{ pdf: Uint8Array; layouts: number }> => {
+      const fresh = new FontBook(fonts);
+      const doc = validateDocument(structuredClone(document));
+      const laidOut = paginate(doc, createLayoutContext(doc, fresh));
+      const proto = Object.getPrototypeOf(fresh.face('Inter', 400, false)._font) as { layout: (...args: unknown[]) => unknown };
+      const original = proto.layout;
+      let layouts = 0;
+      const spy = vi.spyOn(proto, 'layout').mockImplementation(function (this: unknown, ...args: unknown[]) {
+        layouts += 1;
+        return original.apply(this, args);
+      });
+      const pdf = await new PdfkitWriter({ reuseLayouts }).write(laidOut, { title: 't', author: 'a', lang: 'de', creationDate: '2026-12-01', producer: 'p' });
+      spy.mockRestore();
+      return { pdf, layouts };
+    };
+    const on = await write(true);
+    const off = await write(false);
+    expect(Buffer.from(on.pdf).equals(Buffer.from(off.pdf))).toBe(true);
+    // Active on the pinned pdfkit: one layout per drawn text instead of three.
+    expect(on.layouts).toBeGreaterThan(0);
+    expect(on.layouts * 2).toBeLessThan(off.layouts);
   });
 });
