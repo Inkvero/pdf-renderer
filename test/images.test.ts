@@ -9,7 +9,7 @@ import { create as createQr } from 'qrcode/lib/core/qrcode.js';
 import { describe, expect, it } from 'vitest';
 import { RenderError } from '../src/errors.ts';
 import { FontBook } from '../src/fonts.ts';
-import { box, grid, group, image, mm, paragraph, placed, qr, render, table } from '../src/index.ts';
+import { box, grid, group, image, mm, pageBreak as pageBreakBlock, paragraph, placed, qr, render, table } from '../src/index.ts';
 import type { RenderOptions } from '../src/index.ts';
 import { createLayoutContext } from '../src/layout/blocks.ts';
 import type { Item, LaidOut, Page } from '../src/layout/items.ts';
@@ -350,6 +350,43 @@ describe('writer, images', () => {
     expect(count(await pdfOf(same), '/ShadingType 2')).toBe(1);
     // Another box gives another gradient space.
     expect(count(await pdfOf(`${same}<rect x="20" width="10" height="10" fill="url(#g)"/>`), '/ShadingType 2')).toBe(2);
+  });
+
+  it('counts the stops of every gradient it makes against maxGradientStops and refuses past it', async () => {
+    const logo = svgText(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"><linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="40" height="20" fill="url(#g)"/></svg>',
+    );
+    const logos = (n: number): Block[] => Array.from({ length: n }, () => image({ asset: 'logo', maxWidth: 40, maxHeight: 20, alt: 'Logo' }));
+    // Each placement has its own transform, so each makes its own 2-stop gradient.
+    await expect(render(documentOf(logos(2)), { fonts, assets: { logo }, limits: { maxGradientStops: 4 } })).resolves.toBeDefined();
+    const error = await errorOf(() => render(documentOf(logos(3)), { fonts, assets: { logo }, limits: { maxGradientStops: 4 } }));
+    expect(error.code).toBe('LIMIT_EXCEEDED');
+    expect(error.details).toEqual({ limit: 'maxGradientStops', value: 4 });
+  });
+
+  it('counts a footer logo once per page', async () => {
+    const logo = svgText(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"><linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="40" height="20" fill="url(#g)"/></svg>',
+    );
+    const footer = { offset: 5, content: [image({ asset: 'logo', maxWidth: 20, maxHeight: 10, alt: 'Logo' })] };
+    const page = { footer, margins: { top: 20, right: 20, bottom: 30, left: 20 } };
+    const pages = (n: number): Block[] => Array.from({ length: n }, (_, i) => (i === 0 ? [p('Seite')] : [pageBreakBlock(), p('Seite')])).flat();
+    const options = { fonts, assets: { logo }, limits: { maxGradientStops: 6 } };
+    expect((await render(documentOf(pages(3), page), options)).pageCount).toBe(3);
+    const error = await errorOf(() => render(documentOf(pages(4), page), options));
+    expect(error.details).toEqual({ limit: 'maxGradientStops', value: 6 });
+  });
+
+  it('allows 20000 gradient stops by default', { timeout: 30_000 }, async () => {
+    // The largest drawing the reader accepts: 7 uses of 258 stops, 1,806 per placement.
+    const stops = Array.from({ length: 256 }, (_, i) => `<stop offset="${(i + 1) / 257}" stop-color="#0000${i.toString(16).padStart(2, '0')}"/>`).join('');
+    const rects = Array.from({ length: 7 }, (_, i) => `<rect x="${i * 5}" width="5" height="10" fill="url(#g)"/>`).join('');
+    const logo = svgText(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 35 10"><linearGradient id="g">${stops}</linearGradient>${rects}</svg>`);
+    const logos = (n: number): Block[] => Array.from({ length: n }, () => image({ asset: 'logo', maxWidth: 35, maxHeight: 10, alt: 'Logo' }));
+    // 11 placements: 19,866 stops; 12 would be 21,672.
+    await expect(render(documentOf(logos(11)), { fonts, assets: { logo } })).resolves.toBeDefined();
+    const error = await errorOf(() => render(documentOf(logos(12)), { fonts, assets: { logo } }));
+    expect(error.details).toEqual({ limit: 'maxGradientStops', value: 20_000 });
   });
 
   it('gives the same bytes for the same input', async () => {

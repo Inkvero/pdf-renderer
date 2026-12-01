@@ -72,27 +72,37 @@ const trace = (doc: PDFDocument, d: string): void => {
 
 /**
  * Gradients already made on the current page, by definition and item transform. pdfkit embeds a gradient
- * per page and per drawing matrix, so only a gradient used again on the same page with the same transform
- * can be shared; the SVG reader's segment budget bounds all the others.
+ * per page and per drawing matrix: a gradient object used again on a later page is not added to that
+ * page's resources. So only a gradient used again on the same page with the same transform is shared;
+ * `maxGradientStops` bounds all the others.
  */
 type Gradients = Map<string, PDFGradient>;
 
 /** A colour as is, or a gradient, made after the item's transform so the pattern follows it. */
-const paintOf = (doc: PDFDocument, gradients: Gradients, paint: Paint, transform: number[]): string | PDFGradient => {
+const paintOf = (doc: PDFDocument, shared: Shared, paint: Paint, transform: number[]): string | PDFGradient => {
   if (typeof paint === 'string') return paint;
   const key = JSON.stringify([paint, transform]);
-  const known = gradients.get(key);
+  const known = shared.gradients.get(key);
   if (known) return known;
+  // Every gradient made writes its stops into the PDF: the document's total is limited.
+  const { stops } = shared;
+  if (stops.used + paint.stops.length > stops.limit) {
+    throw new RenderError('LIMIT_EXCEEDED', `the document needs more than ${stops.limit} gradient stops`, {
+      limit: 'maxGradientStops',
+      value: stops.limit,
+    });
+  }
+  stops.used += paint.stops.length;
   const [a = 0, b = 0, c = 0, d = 0, e = 0, f = 0] = paint.coords;
   const gradient = paint.gradient === 'linear' ? doc.linearGradient(a, b, c, d) : doc.radialGradient(a, b, c, d, e, f);
   const [m11 = 1, m12 = 0, m21 = 0, m22 = 1, dx = 0, dy = 0] = paint.transform;
   gradient.setTransform(m11, m12, m21, m22, dx, dy);
   for (const stop of paint.stops) gradient.stop(stop.offset, stop.color);
-  gradients.set(key, gradient);
+  shared.gradients.set(key, gradient);
   return gradient;
 };
 
-const drawPath = (doc: PDFDocument, gradients: Gradients, item: Extract<Item, { kind: 'path' }>): void => {
+const drawPath = (doc: PDFDocument, shared: Shared, item: Extract<Item, { kind: 'path' }>): void => {
   const { fill, stroke } = item;
   if (!fill && !stroke) return;
   doc.save();
@@ -110,7 +120,7 @@ const drawPath = (doc: PDFDocument, gradients: Gradients, item: Extract<Item, { 
     if (stroke.join) doc.lineJoin(stroke.join);
     if (stroke.miterLimit !== undefined) doc.miterLimit(stroke.miterLimit);
   }
-  const paint = (p: Paint): string | PDFGradient => paintOf(doc, gradients, p, item.transform);
+  const paint = (p: Paint): string | PDFGradient => paintOf(doc, shared, p, item.transform);
   if (fill && stroke) doc.fillAndStroke(paint(fill), paint(stroke.color), rule);
   else if (fill) doc.fill(paint(fill), rule);
   else doc.stroke(paint(stroke!.color));
@@ -121,10 +131,14 @@ const drawPath = (doc: PDFDocument, gradients: Gradients, item: Extract<Item, { 
 const isPlainFill = (item: Item): item is Extract<Item, { kind: 'rect' }> & { fill: string } =>
   item.kind === 'rect' && item.fill !== undefined && !item.stroke && !item.radius;
 
-/** What the items of one page share: images for the whole document, gradients for the page. */
+/**
+ * What the items of one page share: images and the gradient stop count for the whole document, gradients
+ * for the page.
+ */
 interface Shared {
   images: Images;
   gradients: Gradients;
+  stops: { used: number; limit: number };
 }
 
 const draw = (doc: PDFDocument, shared: Shared, item: Item): void => {
@@ -153,7 +167,7 @@ const draw = (doc: PDFDocument, shared: Shared, item: Item): void => {
       doc.restore();
       return;
     case 'path':
-      drawPath(doc, shared.gradients, item);
+      drawPath(doc, shared, item);
       return;
     case 'png':
       shared.images.draw(item);
@@ -190,6 +204,13 @@ const drawAll = (doc: PDFDocument, shared: Shared, items: Item[]): void => {
 
 /** Writes tagged PDF/A-2a through pdfkit. */
 export class PdfkitWriter implements Writer {
+  private readonly maxGradientStops: number;
+
+  /** `maxGradientStops`: the gradient stops the PDF may hold in all; past it, `LIMIT_EXCEEDED`. */
+  constructor(options: { maxGradientStops?: number } = {}) {
+    this.maxGradientStops = options.maxGradientStops ?? Infinity;
+  }
+
   async write(laidOut: LaidOut, meta: WriterMeta): Promise<Uint8Array> {
     const date = midnightUtc(meta.creationDate);
     const doc = new PDFDocument({
@@ -244,9 +265,10 @@ export class PdfkitWriter implements Writer {
     }
 
     const images = new Images(doc);
+    const stops = { used: 0, limit: this.maxGradientStops };
     for (const page of laidOut.pages) {
       doc.addPage({ size: [page.width, page.height], margin: 0 });
-      const shared: Shared = { images, gradients: new Map() };
+      const shared: Shared = { images, gradients: new Map(), stops };
       for (const group of groupByRef(page.items)) {
         const ref = group[0]!;
         if ('tag' in ref) {

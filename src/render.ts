@@ -17,6 +17,11 @@ import { PdfkitWriter } from './writer-pdfkit.ts';
 export interface Limits {
   maxPages: number;
   maxInputBytes: number;
+  /**
+   * Gradient stops the PDF may hold, counted for every gradient the writer makes (a gradient drawn again
+   * on the same page with the same transform counts once). Default 20,000.
+   */
+  maxGradientStops: number;
 }
 
 export interface RenderOptions {
@@ -37,6 +42,8 @@ export interface RenderResult {
   /** `meta.templateVersion` of the document, when it has one. */
   templateVersion?: string;
 }
+
+const DEFAULT_MAX_GRADIENT_STOPS = 20_000;
 
 const ASSET_SHAPE = 'must be { type: "png" | "svg", data: Uint8Array }';
 
@@ -68,7 +75,7 @@ export async function render(document: unknown, options: RenderOptions): Promise
   // Glyphs are checked as text is laid out, on exactly the text that is drawn.
   const ctx = createLayoutContext(doc, book, { assets, checkpoint: () => {} });
   const laidOut = paginate(doc, ctx);
-  const pdf = await new PdfkitWriter().write(laidOut, {
+  const pdf = await new PdfkitWriter({ maxGradientStops: options.limits?.maxGradientStops ?? DEFAULT_MAX_GRADIENT_STOPS }).write(laidOut, {
     title: doc.meta.title,
     author: doc.meta.author,
     lang: doc.meta.lang,
