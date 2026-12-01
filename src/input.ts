@@ -28,8 +28,6 @@ function utf8Length(text: string): number {
   return n;
 }
 
-const byteLength = (data: unknown): number => (data instanceof Uint8Array ? data.byteLength : 0);
-
 type Container = Record<string, unknown> | unknown[];
 
 /** An object or array being copied: its keys (`undefined` for an array) and the next one to copy. */
@@ -63,11 +61,11 @@ const set = (copy: Container, key: string | number, value: unknown): void => {
 };
 
 /**
- * Measures the input of a render against `maxBytes` and copies the document tree, so that everything
- * after this works on plain data that was read exactly once: no getter or proxy runs again.
+ * Measures the document tree against what is left of `maxBytes` after the `counted` bytes of fonts and
+ * assets, and copies it, so that everything after this works on plain data that was read exactly once: no
+ * getter or proxy runs again.
  *
- * The size is the byte length of every font and asset plus the size of the tree, counted as 8 bytes for
- * every value (object, array, string, number, boolean, null) plus the UTF-8 length of every string and
+ * The tree is counted as 8 bytes for every value (object, array, string, number, boolean, null) plus the UTF-8 length of every string and
  * object key. Counting stops as soon as the limit is passed, so a tree that
  * shares its parts many times over is never walked in full. Throws `LIMIT_EXCEEDED` past the limit and
  * `DOCUMENT_INVALID` for a tree that contains itself, nests deeper than 1,000 objects, cannot be read, has
@@ -76,12 +74,11 @@ const set = (copy: Container, key: string | number, value: unknown): void => {
  */
 export function readInput(
   document: unknown,
-  fonts: readonly { data?: unknown }[],
-  assets: unknown,
+  counted: number,
   maxBytes: number,
   checkpoint: () => void = () => {},
 ): { document: unknown; bytes: number } {
-  let bytes = 0;
+  let bytes = counted;
   const charge = (n: number): void => {
     bytes += n;
     if (bytes > maxBytes) {
@@ -91,10 +88,6 @@ export function readInput(
       });
     }
   };
-  for (const font of fonts) charge(byteLength(font?.data));
-  if (typeof assets === 'object' && assets !== null) {
-    for (const asset of Object.values(assets)) charge(byteLength((asset as { data?: unknown } | null)?.data));
-  }
 
   const stack: Frame[] = [];
   const open = new Set<object>();

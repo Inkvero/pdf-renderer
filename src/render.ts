@@ -50,7 +50,9 @@ export interface Limits {
 }
 
 export interface RenderOptions {
+  /** At most 64; more is `LIMIT_EXCEEDED` with `{ limit: 'maxFonts', value: 64 }`. The bytes are copied. */
   fonts: FontInput[];
+  /** At most 256; more is `LIMIT_EXCEEDED` with `{ limit: 'maxAssets', value: 256 }`. The bytes are copied. */
   assets?: Record<string, { type: 'png' | 'svg'; data: Uint8Array }>;
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -107,14 +109,14 @@ export async function resolveAssets(assets: RenderOptions['assets'], guard?: Gua
 export async function render(document: unknown, options: RenderOptions): Promise<RenderResult> {
   const started = performance.now();
   // The caller's objects are read here, once; everything after works on this copy (except `signal.aborted`).
-  const { signal, timeoutMs, limits, fonts, assets: assetInput } = readOptions(options);
+  const { signal, timeoutMs, limits, fonts, assets: assetInput, inputBytes } = readOptions(options);
   const guard = createGuard({ signal, timeoutMs, started });
 
   // The size check bounds everything after it, so it runs before the tree is validated or anything is read.
-  const input = readInput(document, fonts, assetInput, limits.maxInputBytes, guard.checkpoint);
+  const input = readInput(document, inputBytes, limits.maxInputBytes, guard.checkpoint);
   const doc = validateDocument(input.document, { checkpoint: guard.checkpoint });
   const book = new FontBook(fonts, { checkpoint: guard.checkpoint });
-  const assets = await resolveAssets(assetInput as RenderOptions['assets'], guard);
+  const assets = await resolveAssets(assetInput, guard);
   // Glyphs are checked as text is laid out, on exactly the text that is drawn.
   const ctx = createLayoutContext(doc, book, { assets, checkpoint: guard.checkpoint });
   const laidOut = await drive(paginateSteps(doc, ctx, { maxPages: limits.maxPages }), guard);

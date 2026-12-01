@@ -19,16 +19,29 @@ export const DEFAULT_LIMITS: LimitValues = {
   maxGradients: 3_000,
 };
 
-/** The assets as read: entries that look like `{ type, data }` copied, anything else kept for `resolveAssets` to refuse. */
-export type AssetsSnapshot = Record<string, unknown> | unknown;
+/** The most fonts a render takes. */
+const MAX_FONTS = 64;
+/** The most assets a render takes. */
+const MAX_ASSETS = 256;
 
-/** Everything a render takes from the caller's options, each field read exactly once. */
+/** An asset as the render uses it: plain, with a private copy of its bytes. */
+export interface AssetInput {
+  type: 'png' | 'svg';
+  data: Uint8Array;
+}
+
+/**
+ * Everything a render takes from the caller's options, each field read exactly once, with private copies
+ * of all font and asset bytes. Nothing in it is an object of the caller's, except the signal.
+ */
 export interface OptionsSnapshot {
   signal: AbortSignal | undefined;
   timeoutMs: number | undefined;
   limits: LimitValues;
   fonts: FontInput[];
-  assets: AssetsSnapshot;
+  assets: Record<string, AssetInput>;
+  /** The bytes of all fonts and assets, counted against `limits.maxInputBytes`. */
+  inputBytes: number;
 }
 
 const invalid = (path: string, message: string): RenderError =>
@@ -46,6 +59,52 @@ function read<T>(path: string, get: () => T): T {
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** A plain object: not an array, with `Object.prototype` or no prototype. A proxy is judged by its target. */
+const isPlain = (value: unknown): value is Record<string, unknown> => {
+  if (!isRecord(value)) return false;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+};
+
+const tooMany = (limit: 'maxFonts' | 'maxAssets', value: number): RenderError =>
+  new RenderError('LIMIT_EXCEEDED', `more than ${value} ${limit === 'maxFonts' ? 'fonts' : 'assets'}`, { limit, value });
+
+// The built-in accessors and methods of typed arrays, taken once, so that an object cannot override them
+// with its own properties: they read the internal slots, and refuse anything that is not a typed array.
+const TypedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype) as object;
+const builtIn = (name: string | symbol): PropertyDescriptor => Object.getOwnPropertyDescriptor(TypedArrayPrototype, name)!;
+const kindOf = builtIn(Symbol.toStringTag).get! as (this: unknown) => string | undefined;
+const lengthOf = builtIn('byteLength').get! as (this: unknown) => number;
+const copyInto = builtIn('set').value as (this: Uint8Array, source: unknown) => void;
+
+/** Running total of font and asset bytes against `maxInputBytes`. */
+interface ByteBudget {
+  used: number;
+  max: number;
+}
+
+/**
+ * A private copy of a `Uint8Array` (a subclass, a `Buffer` or a view of shared or resizable memory too),
+ * counted against the budget before it is copied; `undefined` for anything else. The length is read with
+ * the built-in accessor, so an own `byteLength` cannot hide bytes, and the copy has exactly that length.
+ */
+function copyBytes(value: unknown, budget: ByteBudget, path: string): Uint8Array | undefined {
+  if (kindOf.call(value) !== 'Uint8Array') return undefined;
+  const length = lengthOf.call(value);
+  budget.used += length;
+  if (budget.used > budget.max) {
+    throw new RenderError('LIMIT_EXCEEDED', `the input is larger than ${budget.max} bytes`, { limit: 'maxInputBytes', value: budget.max });
+  }
+  const copy = new Uint8Array(length);
+  try {
+    copyInto.call(copy, value);
+  } catch {
+    throw invalid(path, 'changed while it was read');
+  }
+  if (lengthOf.call(value) !== length) throw invalid(path, 'changed while it was read');
+  return copy;
+}
 
 /**
  * Whether a signal is aborted. A signal whose `aborted` cannot be read stops the render as well: it must
@@ -90,10 +149,7 @@ function readTimeout(value: unknown): number | undefined {
 function readLimits(value: unknown): LimitValues {
   const limits = { ...DEFAULT_LIMITS };
   if (value === undefined) return limits;
-  const keys = read('limits', () => {
-    const prototype: unknown = isRecord(value) ? Object.getPrototypeOf(value) : undefined;
-    return prototype === Object.prototype || prototype === null ? Object.keys(value as object) : undefined;
-  });
+  const keys = read('limits', () => (isPlain(value) ? Object.keys(value) : undefined));
   if (keys === undefined) throw invalid('limits', 'must be a plain object');
   for (const key of keys) {
     if (!Object.hasOwn(DEFAULT_LIMITS, key)) throw invalid(`limits.${key}`, 'unknown limit');
@@ -107,16 +163,19 @@ function readLimits(value: unknown): LimitValues {
   return limits;
 }
 
-/** Each font entry copied, its bytes kept by reference. */
-function readFonts(value: unknown): FontInput[] {
-  const length = read('fonts', () => (Array.isArray(value) ? (value as unknown[]).length : undefined));
-  if (length === undefined) throw invalid('fonts', 'must be a list of fonts');
+/** Each font entry copied, with a private copy of its bytes. At most `MAX_FONTS`, checked before any is read. */
+function readFonts(value: unknown, budget: ByteBudget): FontInput[] {
+  const length = read('fonts', () => (Array.isArray(value) ? ((value as unknown[]).length as unknown) : undefined));
+  if (typeof length !== 'number' || Number.isNaN(length) || length < 0) throw invalid('fonts', 'must be a list of fonts');
+  if (length > MAX_FONTS) throw tooMany('maxFonts', MAX_FONTS);
+  if (!Number.isInteger(length)) throw invalid('fonts', 'must be a list of fonts');
   const fonts: FontInput[] = [];
   for (let i = 0; i < length; i += 1) {
     const path = `fonts[${i}]`;
     const entry = read(path, () => {
-      const font: unknown = (value as unknown[])[i];
-      return isRecord(font) ? font : undefined;
+      const list = value as unknown[];
+      const font: unknown = i in list ? list[i] : undefined;
+      return isPlain(font) ? font : undefined;
     });
     if (entry === undefined) throw invalid(path, 'must be { family, weight, style, data }');
     const family = read(`${path}.family`, () => entry.family);
@@ -125,31 +184,45 @@ function readFonts(value: unknown): FontInput[] {
     if (weight !== 400 && weight !== 600 && weight !== 700) throw invalid(`${path}.weight`, 'must be 400, 600 or 700');
     const style = read(`${path}.style`, () => entry.style);
     if (style !== 'normal' && style !== 'italic') throw invalid(`${path}.style`, 'must be "normal" or "italic"');
-    const data = read(`${path}.data`, () => entry.data);
-    if (!(data instanceof Uint8Array)) throw invalid(`${path}.data`, 'must be a Uint8Array');
+    const data = read(`${path}.data`, () => copyBytes(entry.data, budget, `${path}.data`));
+    if (data === undefined) throw invalid(`${path}.data`, 'must be a Uint8Array');
     fonts.push({ family, weight, style, data });
   }
   return fonts;
 }
 
-/** Each asset entry that is an object copied as `{ type, data }`; its bytes kept by reference. */
-function readAssets(value: unknown): AssetsSnapshot {
-  const names = read('assets', () => (isRecord(value) ? Object.keys(value) : undefined));
-  if (names === undefined) return value;
-  const assets = Object.create(null) as Record<string, unknown>;
+const ASSET_SHAPE = 'must be { type: "png" | "svg", data: Uint8Array }';
+
+const malformedAsset = (name: string): RenderError =>
+  new RenderError('ASSET_INVALID', `asset "${name}": ${ASSET_SHAPE}`, { asset: name, reason: ASSET_SHAPE });
+
+/**
+ * Each asset copied as `{ type, data }` with a private copy of its bytes. `assets` and each entry must be
+ * plain objects (`DOCUMENT_INVALID`); an entry of the wrong shape is `ASSET_INVALID` naming it. At most
+ * `MAX_ASSETS`, checked before any is read.
+ */
+function readAssets(value: unknown, budget: ByteBudget): Record<string, AssetInput> {
+  const assets = Object.create(null) as Record<string, AssetInput>;
+  if (value === undefined) return assets;
+  const names = read('assets', () => (isPlain(value) ? Object.keys(value) : undefined));
+  if (names === undefined) throw invalid('assets', 'must be a plain object of named assets');
+  if (names.length > MAX_ASSETS) throw tooMany('maxAssets', MAX_ASSETS);
   for (const name of names) {
     const path = `assets.${name}`;
     const entry = read(path, () => {
       const asset: unknown = (value as Record<string, unknown>)[name];
-      return { asset, record: isRecord(asset) };
+      return { asset, plain: isPlain(asset) };
     });
-    if (!entry.record) {
-      assets[name] = entry.asset;
-      continue;
+    if (!entry.plain) {
+      // Arrays, class instances and the like are refused unread; anything else simply has the wrong shape.
+      if (typeof entry.asset === 'object' && entry.asset !== null) throw invalid(path, 'must be a plain object');
+      throw malformedAsset(name);
     }
     const asset = entry.asset as Record<string, unknown>;
     const type = read(`${path}.type`, () => asset.type);
-    const data = read(`${path}.data`, () => asset.data);
+    if (type !== 'png' && type !== 'svg') throw malformedAsset(name);
+    const data = read(`${path}.data`, () => copyBytes(asset.data, budget, `${path}.data`));
+    if (data === undefined) throw malformedAsset(name);
     assets[name] = { type, data };
   }
   return assets;
@@ -157,17 +230,20 @@ function readAssets(value: unknown): AssetsSnapshot {
 
 /**
  * Reads the options once, in this order: the signal (an aborted one stops here with `ABORTED`), the time
- * limit, the limits, the fonts and the assets. Nothing after this reads the caller's objects again, except
- * `signal.aborted`. Whatever cannot be read is `DOCUMENT_INVALID` with the path of the field.
+ * limit, the limits, then the fonts and the assets, whose counts are bounded before any entry is read and
+ * whose bytes are counted against `maxInputBytes` before they are copied. Nothing after this reads the
+ * caller's objects again, except `signal.aborted`. Whatever cannot be read is `DOCUMENT_INVALID` with the
+ * path of the field.
  */
 export function readOptions(options: unknown): OptionsSnapshot {
-  const ok = read('options', () => isRecord(options));
-  if (!ok) throw invalid('options', 'must be an object');
+  const ok = read('options', () => isPlain(options));
+  if (!ok) throw invalid('options', 'must be a plain object');
   const o = options as Record<string, unknown>;
   const signal = readSignal(read('signal', () => o.signal));
   const timeoutMs = readTimeout(read('timeoutMs', () => o.timeoutMs));
   const limits = readLimits(read('limits', () => o.limits));
-  const fonts = readFonts(read('fonts', () => o.fonts));
-  const assets = readAssets(read('assets', () => o.assets));
-  return { signal, timeoutMs, limits, fonts, assets };
+  const budget: ByteBudget = { used: 0, max: limits.maxInputBytes };
+  const fonts = readFonts(read('fonts', () => o.fonts), budget);
+  const assets = readAssets(read('assets', () => o.assets), budget);
+  return { signal, timeoutMs, limits, fonts, assets, inputBytes: budget.used };
 }

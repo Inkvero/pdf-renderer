@@ -26,6 +26,7 @@ import {
 } from '../src/index.ts';
 import type { RenderOptions } from '../src/index.ts';
 import { readInput } from '../src/input.ts';
+import { readOptions } from '../src/options.ts';
 import { createLayoutContext } from '../src/layout/blocks.ts';
 import { paginate } from '../src/layout/paginate.ts';
 import { qrRects } from '../src/qr.ts';
@@ -263,9 +264,17 @@ describe('objects of the caller', () => {
         },
       });
     const { document, assets } = letter();
+    let listed = 0;
+    const assetEntries = { logo: counted('logo', { ...assets.logo! }), stamp: counted('stamp', { ...assets.stamp! }) };
+    const listedAssets = new Proxy(assetEntries, {
+      ownKeys(target) {
+        listed += 1;
+        return Reflect.ownKeys(target);
+      },
+    });
     const options = counted('options', {
-      fonts: fonts.map((font, i) => counted(`font${i}`, { ...font })),
-      assets: counted('assets', { logo: counted('logo', { ...assets.logo! }), stamp: counted('stamp', { ...assets.stamp! }) }),
+      fonts: counted('fonts', fonts.map((font, i) => counted(`font${i}`, { ...font }))),
+      assets: counted('assets', listedAssets),
       limits: counted('limits', { maxPages: 50 }),
       timeoutMs: 60_000,
       signal: new AbortController().signal,
@@ -274,6 +283,128 @@ describe('objects of the caller', () => {
     for (const [key, count] of reads) expect(count, key).toBe(1);
     expect(reads.get('font0.data')).toBe(1);
     expect(reads.get('logo.data')).toBe(1);
+    expect(reads.get('fonts.length')).toBe(1);
+    expect(listed).toBe(1);
+  });
+
+  it('uses only private copies of the bytes, counted with the built-in length', async () => {
+    const reference = await render(doc, { fonts });
+    class Lying extends Uint8Array {
+      override get byteLength(): number {
+        return 0;
+      }
+    }
+    class Throwing extends Uint8Array {
+      override get byteLength(): number {
+        throw new Error('read failed');
+      }
+    }
+    const withData = (data: unknown): FontInput[] => [{ ...fonts[0]!, data } as FontInput, ...fonts.slice(1)];
+    // A subclass is a Uint8Array: its own byteLength is ignored.
+    expect((await render(doc, { fonts: withData(new Throwing(fonts[0]!.data)) })).sha256).toBe(reference.sha256);
+    expect((await render(doc, { fonts: withData(Buffer.from(fonts[0]!.data)) })).sha256).toBe(reference.sha256);
+    const stamp = (data: unknown): Assets => ({ stamp: { type: 'png', data } as never });
+    await expect(render(doc, { fonts, assets: stamp(new Throwing(stampPng)) })).resolves.toBeDefined();
+    await expect(render(doc, { fonts, assets: stamp(new Lying(stampPng)) })).resolves.toBeDefined();
+    // A lying length does not hide bytes from the size check.
+    const exact = readInput(doc, fontBytes, Infinity).bytes;
+    const hidden = await errorOf(() => render(doc, { fonts, assets: stamp(new Lying(stampPng)), limits: { maxInputBytes: exact + 10 } }));
+    expect(hidden.details).toEqual({ limit: 'maxInputBytes', value: exact + 10 });
+
+    // Look-alikes are refused with the path.
+    const fakes: [string, unknown][] = [
+      ['an object made from the prototype', Object.create(Uint8Array.prototype)],
+      ['a proxy over bytes', new Proxy(fonts[0]!.data, {})],
+      ['another typed array', new Uint16Array(4)],
+      ['a DataView', new DataView(new ArrayBuffer(4))],
+    ];
+    for (const [name, data] of fakes) {
+      const font = await errorOf(() => render(doc, { fonts: withData(data) }));
+      expect(font.details, name).toEqual({ path: 'fonts[0].data' });
+      const asset = await errorOf(() => render(doc, { fonts, assets: stamp(data) }));
+      expect(asset.code, name).toBe('ASSET_INVALID');
+      expect(asset.details.asset, name).toBe('stamp');
+    }
+  });
+
+  it('refuses containers that are not plain objects instead of reading them', async () => {
+    let dataReads = 0;
+    const arrayEntry = Object.assign([], { type: 'png' });
+    withGetter(arrayEntry, 'data', () => (dataReads++ === 0 ? new Uint8Array(0) : stampPng));
+    const cases: [string, unknown, string][] = [
+      ['an array as an asset', { stamp: arrayEntry }, 'assets.stamp'],
+      ['a proxy over an array as an asset', { stamp: new Proxy([], { get: throwing }) }, 'assets.stamp'],
+      ['a proxy over an array as assets', new Proxy([], { ownKeys: throwing }), 'assets'],
+      ['an array as assets', [], 'assets'],
+      ['a Map as assets', new Map(), 'assets'],
+    ];
+    for (const [name, assets, path] of cases) {
+      const error = await errorOf(() => render(doc, { fonts, assets: assets as never }));
+      expect(error.code, name).toBe('DOCUMENT_INVALID');
+      expect(error.details, name).toEqual({ path });
+    }
+    expect(dataReads).toBe(0);
+    class Settings {
+      fonts = fonts;
+    }
+    expect((await errorOf(() => render(doc, new Settings() as never))).details).toEqual({ path: 'options' });
+  });
+
+  it('bounds the number of fonts and assets before reading any of them', async () => {
+    let entries = 0;
+    const listOf = (length: number): FontInput[] =>
+      new Proxy([] as FontInput[], {
+        get(target, key) {
+          if (key === 'length') return length;
+          if (typeof key === 'string' && /^\d+$/.test(key)) {
+            entries += 1;
+            return fonts[0];
+          }
+          return Reflect.get(target, key) as unknown;
+        },
+        has: () => true,
+      });
+    for (const length of [10_000_000, Number.POSITIVE_INFINITY, 65]) {
+      const error = await errorOf(() => render(doc, { fonts: listOf(length) }));
+      expect(error.details).toEqual({ limit: 'maxFonts', value: 64 });
+    }
+    expect(entries).toBe(0);
+    for (const length of [-1, 2.5, Number.NaN]) {
+      expect((await errorOf(() => render(doc, { fonts: listOf(length) }))).details).toEqual({ path: 'fonts' });
+    }
+    const many = Object.fromEntries(Array.from({ length: 257 }, (_, i) => [`a${i}`, { type: 'png', data: stampPng }]));
+    expect((await errorOf(() => render(doc, { fonts, assets: many as Assets }))).details).toEqual({ limit: 'maxAssets', value: 256 });
+  });
+
+  it('is not affected by bytes that change after it started', async () => {
+    const reference = await render(doc, { fonts, assets: { stamp: { type: 'png', data: stampPng } } });
+    // Shared memory, rewritten once the render has taken its copy.
+    const shared = new Uint8Array(new SharedArrayBuffer(fonts[0]!.data.byteLength));
+    shared.set(fonts[0]!.data);
+    const png = new Uint8Array(stampPng);
+    const pending = render(doc, { fonts: [{ ...fonts[0]!, data: shared }, ...fonts.slice(1)], assets: { stamp: { type: 'png', data: png } } });
+    shared.fill(0);
+    png.fill(0);
+    expect((await pending).sha256).toBe(reference.sha256);
+
+    // A resizable buffer that grows to the real font only after the size check: the render never uses more
+    // than it counted, so it fails reading the empty font it copied.
+    const buffer = Reflect.construct(ArrayBuffer, [0, { maxByteLength: fonts[0]!.data.byteLength }]) as ArrayBuffer & {
+      resize(length: number): void;
+    };
+    const growing = new Uint8Array(buffer);
+    let reads = 0;
+    const signal = withGetter({ addEventListener: () => {} }, 'aborted', () => {
+      reads += 1;
+      if (reads === 2) {
+        buffer.resize(fonts[0]!.data.byteLength);
+        growing.set(fonts[0]!.data);
+      }
+      return false;
+    });
+    const error = await errorOf(() => render(doc, { fonts: [{ ...fonts[0]!, data: growing }, ...fonts.slice(1)], signal: signal as never }));
+    expect(error.code).toBe('DOCUMENT_INVALID');
+    expect(error.details.family).toBe('Inter');
   });
 
   it('measures the bytes it uses, however often a getter would answer differently', async () => {
@@ -297,20 +428,21 @@ describe('objects of the caller', () => {
 describe('maxInputBytes', () => {
   it('counts 8 bytes per value and the UTF-8 length of every string and key', () => {
     // Root 8; a: 1 + 8 + 2; b: 1 + 8 + 3 * 8; c: 1 + 8 + (2 + 3 + 4).
-    expect(readInput({ a: 'xy', b: [1, true, null], c: 'ä€😀' }, [], undefined, Infinity).bytes).toBe(70);
+    expect(readInput({ a: 'xy', b: [1, true, null], c: 'ä€😀' }, 0, Infinity).bytes).toBe(70);
   });
 
   it('adds the bytes of every font and asset', () => {
-    const tree = readInput({ a: 1 }, [], undefined, Infinity).bytes;
+    const tree = readInput({ a: 1 }, 0, Infinity).bytes;
+    expect(readInput({ a: 1 }, 157, Infinity).bytes).toBe(tree + 157);
     const font = { family: 'X', weight: 400, style: 'normal', data: new Uint8Array(100) } as FontInput;
     const assets: Assets = { a: { type: 'png', data: new Uint8Array(50) }, b: { type: 'svg', data: new Uint8Array(7) } };
-    expect(readInput({ a: 1 }, [font], assets, Infinity).bytes).toBe(tree + 157);
+    expect(readOptions({ fonts: [font], assets }).inputBytes).toBe(157);
   });
 
   it('returns a copy that keeps keys and values', () => {
     const bare = Object.assign(Object.create(null) as object, { d: 1 });
     const input = { a: [1, 'x'], ['__proto__']: { b: true }, c: undefined, bare };
-    const { document } = readInput(input, [], undefined, Infinity) as { document: Record<string, unknown> };
+    const { document } = readInput(input, 0, Infinity) as { document: Record<string, unknown> };
     expect(document).not.toBe(input);
     expect(Object.keys(document)).toEqual(['a', '__proto__', 'c', 'bare']);
     expect(Object.getPrototypeOf(document)).toBe(Object.prototype);
@@ -356,8 +488,7 @@ describe('maxInputBytes', () => {
 
   it('counts the tree, the fonts and the assets together', async () => {
     const document = documentOf([p('Text')]);
-    const exact = readInput(document, fonts, undefined, Infinity).bytes;
-    expect(exact).toBe(readInput(document, [], undefined, Infinity).bytes + fontBytes);
+    const exact = readInput(document, fontBytes, Infinity).bytes;
     await expect(render(document, { fonts, limits: { maxInputBytes: exact } })).resolves.toBeDefined();
     const over = await errorOf(() => render(document, { fonts, limits: { maxInputBytes: exact - 1 } }));
     expect(over.details).toEqual({ limit: 'maxInputBytes', value: exact - 1 });
