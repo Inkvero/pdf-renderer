@@ -54,6 +54,16 @@ export interface RenderResult {
 const DEFAULT_MAX_GRADIENT_STOPS = 20_000;
 const DEFAULT_MAX_GRADIENTS = 4_000;
 
+/** A gradient limit from `options.limits`: a whole number of at least 0, or the default when undefined. */
+function gradientLimit(limits: RenderOptions['limits'], key: 'maxGradientStops' | 'maxGradients', fallback: number): number {
+  const value: unknown = limits?.[key];
+  if (value === undefined) return fallback;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
+    throw new RenderError('DOCUMENT_INVALID', `limits.${key}: must be a whole number of at least 0`, { path: `limits.${key}` });
+  }
+  return value;
+}
+
 const ASSET_SHAPE = 'must be { type: "png" | "svg", data: Uint8Array }';
 
 /**
@@ -80,8 +90,8 @@ export async function resolveAssets(assets: RenderOptions['assets']): Promise<Re
 export async function render(document: unknown, options: RenderOptions): Promise<RenderResult> {
   const doc = validateDocument(document);
   const gradientLimits = {
-    maxGradientStops: options.limits?.maxGradientStops ?? DEFAULT_MAX_GRADIENT_STOPS,
-    maxGradients: options.limits?.maxGradients ?? DEFAULT_MAX_GRADIENTS,
+    maxGradientStops: gradientLimit(options.limits, 'maxGradientStops', DEFAULT_MAX_GRADIENT_STOPS),
+    maxGradients: gradientLimit(options.limits, 'maxGradients', DEFAULT_MAX_GRADIENTS),
   };
   const book = new FontBook(options.fonts);
   const assets = await resolveAssets(options.assets);

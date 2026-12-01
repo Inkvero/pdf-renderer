@@ -413,6 +413,28 @@ describe('writer, images', () => {
     expect(error.details).toEqual({ limit: 'maxGradients', value: 2 });
   });
 
+  it.each([
+    ['NaN', Number.NaN],
+    ['a string', 'abc'],
+    ['a numeric string', '5'],
+    ['an object', {}],
+    ['a negative number', -5],
+    ['a non-integer', 2.5],
+    ['true', true],
+    ['Infinity', Number.POSITIVE_INFINITY],
+  ])('refuses %s as a gradient limit', async (_name, value) => {
+    for (const key of ['maxGradientStops', 'maxGradients']) {
+      const error = await errorOf(() => render(documentOf([p('Text')]), { fonts, limits: { [key]: value } as never }));
+      expect(error.code).toBe('DOCUMENT_INVALID');
+      expect(error.details).toEqual({ path: `limits.${key}` });
+    }
+  });
+
+  it('accepts 0 and leaves an undefined gradient limit at its default', async () => {
+    await expect(render(documentOf([p('Text')]), { fonts, limits: { maxGradientStops: 0, maxGradients: 0 } })).resolves.toBeDefined();
+    await expect(render(documentOf([p('Text')]), { fonts, limits: { maxGradientStops: undefined, maxGradients: undefined } })).resolves.toBeDefined();
+  });
+
   it('gives the same bytes for the same input', async () => {
     const make = async (): Promise<Uint8Array> =>
       (await render(documentOf([image({ asset: 'logo', maxWidth: 100, maxHeight: 50, alt: 'Logo' }), image({ asset: 'bild', maxWidth: 40, maxHeight: 20, alt: 'Bild' }), qr({ payload: 'ABC', size: 40, alt: 'Code' })]), {
