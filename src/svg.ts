@@ -89,11 +89,26 @@ const PREDEFINED = new Map([
   ['apos', "'"],
 ]);
 
-/** Replaces the five predefined entity references; refuses every other reference. */
+/**
+ * The character of a numeric reference (`&#N;` or `&#xH;`, given without `&#` and `;`). Only characters
+ * XML allows are accepted: no 0, no other control besides tab, line feed and carriage return, no
+ * surrogates, no U+FFFE or U+FFFF, nothing above U+10FFFF.
+ */
+function characterReference(digits: string, terminated: boolean): string {
+  const m = /^(?:x([0-9A-Fa-f]{1,8})|([0-9]{1,8}))$/.exec(digits);
+  const code = m ? (m[1] !== undefined ? parseInt(m[1], 16) : parseInt(m[2]!, 10)) : -1;
+  const allowed =
+    code === 0x9 || code === 0xa || code === 0xd || (code >= 0x20 && code <= 0xd7ff) || (code >= 0xe000 && code <= 0xfffd) ||
+    (code >= 0x10000 && code <= 0x10ffff);
+  if (!terminated || !allowed) return refuse('invalid character reference');
+  return String.fromCodePoint(code);
+}
+
+/** Replaces the five predefined entity references and numeric character references; refuses every other reference. */
 function decodeEntities(raw: string): string {
   if (!raw.includes('&')) return raw;
   return raw.replace(/&([^;&\s<]*);?/g, (match, name: string) => {
-    if (name.startsWith('#')) return refuse('character references are not supported');
+    if (name.startsWith('#')) return characterReference(name.slice(1), match.endsWith(';'));
     const value = PREDEFINED.get(name);
     if (value !== undefined && match.endsWith(';')) return value;
     if (/^[A-Za-z_][\w.-]*$/.test(name) && match.endsWith(';')) return refuse(`entity reference &${name}; is not supported`);

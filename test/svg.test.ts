@@ -48,8 +48,13 @@ describe('readSvg: refused input', () => {
     ['an undeclared entity reference', svg('<title>&lol;</title>'), 'entity reference &lol; is not supported'],
     ['an entity reference in an attribute', svg('<rect id="&ext;" width="1" height="1"/>'), 'entity reference &ext; is not supported'],
     ['an entity named like an object property', svg('<title>&constructor;&toString;</title>'), 'entity reference &constructor; is not supported'],
-    ['a numeric character reference', svg('<rect id="&#65;" width="1" height="1"/>'), 'character references are not supported'],
-    ['a hexadecimal character reference', svg('<title>&#x41;</title>'), 'character references are not supported'],
+    ['a character reference to code point 0', svg('<title>&#0;</title>'), 'invalid character reference'],
+    ['a character reference to a surrogate', svg('<rect id="&#xD800;" width="1" height="1"/>'), 'invalid character reference'],
+    ['a character reference beyond U+10FFFF', svg('<title>&#x110000;</title>'), 'invalid character reference'],
+    ['a character reference to a control character', svg('<title>&#8;</title>'), 'invalid character reference'],
+    ['a character reference to U+FFFE', svg('<title>&#xFFFE;</title>'), 'invalid character reference'],
+    ['a character reference without digits', svg('<title>&#x;</title>'), 'invalid character reference'],
+    ['a character reference with too many digits', svg(`<title>&#${'0'.repeat(30)}65;</title>`), 'invalid character reference'],
     ['a bare ampersand', svg('<title>A & B</title>'), 'entity reference'],
     ['a CDATA section', svg('<title><![CDATA[x]]></title>'), 'CDATA sections are not supported'],
     ['a processing instruction', svg('<?xml-stylesheet href="https://example.org/s.css"?>'), 'processing instructions are not supported'],
@@ -120,6 +125,17 @@ describe('readSvg: refused input', () => {
     ['url() in a clip-path', svg('<g clip-path="url(other.svg#c)"/>')],
   ])('refuses %s', (_name, input) => {
     expect(refusal(input)).toBe('only same-document references url(#id) are supported');
+  });
+
+  it('decodes numeric character references before the attribute policy sees the value', () => {
+    expect(refusal(svg('<rect fill="&#117;rl(http://example.org/g.svg#a)" width="1" height="1"/>'))).toBe(
+      'only same-document references url(#id) are supported',
+    );
+    expect(refusal(svg('<rect id="&#x6A;avascript:alert(1)" width="1" height="1"/>'))).toBe('javascript: is not supported');
+    expect(refusal(svg('<rect style="fill: red; x: &#100;ata:text/html,1" width="1" height="1"/>'))).toBe('data: is not supported');
+    expect(refusal(svg('<rect clip-path="url(&#104;ttp://x/c.svg#c)" width="1" height="1"/>'))).toBe(
+      'only same-document references url(#id) are supported',
+    );
   });
 
   it('refuses javascript: and data: anywhere in a value', () => {
@@ -474,6 +490,13 @@ describe('readSvg: accepted input', () => {
 
   it('draws nothing under an empty clip path', () => {
     expect(read(svg('<clipPath id="c"/><rect clip-path="url(#c)" width="1" height="1"/>'))).toEqual([]);
+  });
+
+  it('decodes numeric character references in text and attribute values', () => {
+    const item = one('<title>Logo &#169; &#xE9;t&#xe9;</title><rect id="&#x72;" width="&#49;0" height="1" fill="&#35;f00"/>');
+    expect(item.fill).toBe('#ff0000');
+    expect(item.d).toBe('M 0 0 L 10 0 L 10 1 L 0 1 Z');
+    expect(read(svg('<title>&#x1F600; &#9; &#xA;</title><rect width="1" height="1"/>'))).toHaveLength(1);
   });
 
   it('ignores comments, the XML declaration, title and desc text, and unknown harmless attributes', () => {
