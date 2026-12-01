@@ -58,10 +58,14 @@ const refuse = (reason: string): never => {
   throw new Refused(reason);
 };
 
-/** Reads an SVG drawing. Throws `RenderError('ASSET_INVALID', ..., { asset, reason })` for anything outside the subset. */
-export function readSvg(data: Uint8Array, asset: string): SvgDrawing {
+/**
+ * Reads an SVG drawing. Throws `RenderError('ASSET_INVALID', ..., { asset, reason })` for anything outside the
+ * subset. `checkpoint` is called for every piece of markup read and every element checked and drawn, and may
+ * throw to stop.
+ */
+export function readSvg(data: Uint8Array, asset: string, checkpoint: () => void = () => {}): SvgDrawing {
   try {
-    return read(data);
+    return read(data, checkpoint);
   } catch (error) {
     if (!(error instanceof Refused)) throw error;
     throw new RenderError('ASSET_INVALID', `asset "${asset}": ${error.reason}`, { asset, reason: error.reason });
@@ -148,7 +152,7 @@ function parseStyle(value: string): Map<string, string> {
 }
 
 /** Parses the document into a tree of the accepted elements; `ids` gets the first element of each id. */
-function parseTree(text: string, ids: Map<string, Element>): Element {
+function parseTree(text: string, ids: Map<string, Element>, checkpoint: () => void): Element {
   let pos = 0;
   if (/^<\?xml[\s?]/.test(text)) {
     const end = text.indexOf('?>');
@@ -175,6 +179,7 @@ function parseTree(text: string, ids: Map<string, Element>): Element {
   };
 
   while (pos < text.length) {
+    checkpoint();
     const lt = text.indexOf('<', pos);
     const chunk = text.slice(pos, lt < 0 ? text.length : lt);
     if (chunk !== '') {
@@ -866,7 +871,7 @@ const inherit = (outer: Inherited, p: Props): Inherited => ({
   visible: p.visible ?? outer.visible,
 });
 
-function read(data: Uint8Array): SvgDrawing {
+function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
   if (data.length > MAX_BYTES) refuse('larger than 512 KB');
   if ((data[0] === 0xfe && data[1] === 0xff) || (data[0] === 0xff && data[1] === 0xfe)) refuse('UTF-16 is not supported');
   let text: string;
@@ -877,7 +882,7 @@ function read(data: Uint8Array): SvgDrawing {
   }
 
   const ids = new Map<string, Element>();
-  const root = parseTree(text, ids);
+  const root = parseTree(text, ids, checkpoint);
 
   // Size: the view box, or else width and height.
   let size: { width: number; height: number };
@@ -899,6 +904,7 @@ function read(data: Uint8Array): SvgDrawing {
   // their settings.
   const gradients = new Map<Element, Gradient>();
   const prepare = (el: Element, inClipPath: boolean): void => {
+    checkpoint();
     el.props = readProps(el, ids);
     if (inClipPath && el.props.clip !== undefined) refuse('clip-path inside a clipPath is not supported');
     if (el.name === 'clipPath') {
@@ -924,6 +930,7 @@ function read(data: Uint8Array): SvgDrawing {
     for (const child of el.children) {
       // Every child visited counts, so a clip path used many times cannot make unbounded work.
       spend(1);
+      checkpoint();
       const props = child.props!;
       if (!SHAPES.has(child.name) || !props.displayed || props.visible === false) continue;
       const outline = geometry(child);
@@ -991,6 +998,7 @@ function read(data: Uint8Array): SvgDrawing {
   };
 
   const walk = (el: Element, outerMatrix: Matrix, outerStyle: Inherited, outerClips: Clip[]): void => {
+    checkpoint();
     const props = el.props!;
     if (!props.displayed || NOT_DRAWN.has(el.name)) return;
     const m = checkMatrix(multiply(outerMatrix, props.transform));

@@ -10,6 +10,18 @@ const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const TEXT_KEYS = ['font', 'size', 'weight', 'italic', 'color', 'lineHeight', 'features', 'lang'];
 const PARAGRAPH_KEYS = [...TEXT_KEYS, 'align', 'spaceAfter', 'hyphenate'];
 const ALIGNS = ['left', 'right', 'center'];
+/** Levels of blocks inside each other: a block in a group in a box is three levels deep. */
+const MAX_NESTING = 64;
+
+interface Enclosing {
+  /** The blocks enclosing the one being checked: their number is the nesting depth. */
+  blocks: Set<object>;
+  /** Called for every block checked; may throw to stop. */
+  checkpoint: () => void;
+}
+
+/** The path last about to be read, named when reading it throws (a getter or a proxy in the tree). */
+let reading = '';
 
 function fail(path: string, message: string): never {
   throw new RenderError('DOCUMENT_INVALID', `${path}: ${message}`, { path });
@@ -25,6 +37,7 @@ function isObject(value: unknown): value is Obj {
 
 /** Requires a plain object whose own keys are all in `allowed`. */
 function object(value: unknown, path: string, allowed: readonly string[]): Obj {
+  reading = path;
   if (!isObject(value)) fail(path === '' ? '(document)' : path, 'must be an object');
   for (const key of Object.keys(value)) {
     if (FORBIDDEN_KEYS.has(key)) fail(join(path, key), 'key is not allowed');
@@ -38,6 +51,7 @@ function has(o: Obj, key: string): boolean {
 }
 
 function required(o: Obj, key: string, path: string): unknown {
+  reading = join(path, key);
   if (!has(o, key)) fail(join(path, key), 'is required');
   return o[key];
 }
@@ -66,6 +80,7 @@ function oneOf(value: unknown, path: string, allowed: readonly (string | number)
 }
 
 function array(value: unknown, path: string): unknown[] {
+  reading = path;
   if (!Array.isArray(value)) fail(path, 'must be an array');
   for (let i = 0; i < value.length; i++) {
     if (!(i in value)) fail(`${path}[${i}]`, 'must not be missing');
@@ -95,6 +110,7 @@ function size(positive: boolean): (value: unknown, path: string) => void {
 
 /** Validates each optional field present on `o` with the given checker. */
 function optional(o: Obj, key: string, path: string, check: (value: unknown, path: string) => void): void {
+  reading = join(path, key);
   if (has(o, key)) check(o[key], join(path, key));
 }
 
@@ -155,25 +171,38 @@ function columns(value: unknown, path: string): void {
 }
 
 /** `noPlaced` names the container that refuses a `placed` block, when there is one. */
-function blocks(value: unknown, path: string, inCell: boolean, noPlaced?: string): void {
+function blocks(value: unknown, path: string, enclosing: Enclosing, inCell: boolean, noPlaced?: string): void {
   array(value, path).forEach((block, i) => {
-    block_(block, `${path}[${i}]`, inCell, noPlaced);
+    block_(block, `${path}[${i}]`, enclosing, inCell, noPlaced);
   });
 }
 
 /** A row is a list of blocks, one block per cell. */
-function rowOfCells(value: unknown, path: string, columnCount: number, allowShort: boolean): void {
+function rowOfCells(value: unknown, path: string, enclosing: Enclosing, columnCount: number, allowShort: boolean): void {
   const row = array(value, path);
   if (row.length > columnCount || (row.length < (allowShort ? 1 : columnCount))) {
     fail(path, `must have ${allowShort ? '1 to ' : ''}${columnCount} cells, one per column`);
   }
   row.forEach((cell, i) => {
-    block_(cell, `${path}[${i}]`, true, 'a table or grid cell');
+    block_(cell, `${path}[${i}]`, enclosing, true, 'a table or grid cell');
   });
 }
 
-function block_(value: unknown, path: string, inCell: boolean, noPlaced?: string): void {
+/** A block, at most `MAX_NESTING` levels deep, that is not one of the blocks enclosing it. */
+function block_(value: unknown, path: string, enclosing: Enclosing, inCell: boolean, noPlaced?: string): void {
   if (!isObject(value)) fail(path, 'must be an object');
+  enclosing.checkpoint();
+  if (enclosing.blocks.has(value)) fail(path, 'a block must not contain itself');
+  if (enclosing.blocks.size >= MAX_NESTING) fail(path, `blocks must not be nested deeper than ${MAX_NESTING} levels`);
+  enclosing.blocks.add(value);
+  try {
+    blockFields(value, path, enclosing, inCell, noPlaced);
+  } finally {
+    enclosing.blocks.delete(value);
+  }
+}
+
+function blockFields(value: Obj, path: string, enclosing: Enclosing, inCell: boolean, noPlaced?: string): void {
   if (!Object.hasOwn(value, 'type')) fail(join(path, 'type'), 'is required');
   const type = value.type;
   const typePath = join(path, 'type');
@@ -196,11 +225,11 @@ function block_(value: unknown, path: string, inCell: boolean, noPlaced?: string
       const count = (cols as unknown[]).length;
       if (has(o, 'header')) {
         array(o.header, join(path, 'header')).forEach((row, i) => {
-          rowOfCells(row, `${join(path, 'header')}[${i}]`, count, false);
+          rowOfCells(row, `${join(path, 'header')}[${i}]`, enclosing, count, false);
         });
       }
       array(required(o, 'rows', path), join(path, 'rows')).forEach((row, i) => {
-        rowOfCells(row, `${join(path, 'rows')}[${i}]`, count, false);
+        rowOfCells(row, `${join(path, 'rows')}[${i}]`, enclosing, count, false);
       });
       optional(o, 'rules', path, bool);
       optional(o, 'inset', path, (v, p) => num(v, p, 0));
@@ -214,14 +243,14 @@ function block_(value: unknown, path: string, inCell: boolean, noPlaced?: string
       columns(cols, join(path, 'columns'));
       const cellsPath = join(path, 'cells');
       array(required(o, 'cells', path), cellsPath).forEach((row, i) => {
-        rowOfCells(row, `${cellsPath}[${i}]`, (cols as unknown[]).length, true);
+        rowOfCells(row, `${cellsPath}[${i}]`, enclosing, (cols as unknown[]).length, true);
       });
       optional(o, 'gutter', path, (v, p) => num(v, p, 0));
       return;
     }
     case 'box': {
       const o = object(value, path, ['type', 'content', 'stroke', 'radius', 'inset']);
-      blocks(required(o, 'content', path), join(path, 'content'), inCell, noPlaced ?? 'a box');
+      blocks(required(o, 'content', path), join(path, 'content'), enclosing, inCell, noPlaced ?? 'a box');
       optional(o, 'stroke', path, (v, p) => {
         const s = object(v, p, ['width', 'color']);
         num(required(s, 'width', p), join(p, 'width'), 0);
@@ -275,12 +304,12 @@ function block_(value: unknown, path: string, inCell: boolean, noPlaced?: string
       num(required(o, 'height', path), join(path, 'height'), 0);
       optional(o, 'pages', path, (v, p) => oneOf(v, p, ['first', 'all']));
       if (noPlaced !== undefined) fail(path, `a placed block may not appear inside ${noPlaced}`);
-      blocks(required(o, 'content', path), join(path, 'content'), inCell, 'a placed block');
+      blocks(required(o, 'content', path), join(path, 'content'), enclosing, inCell, 'a placed block');
       return;
     }
     case 'group': {
       const o = object(value, path, ['type', 'content', 'keepTogether', 'keepWithNext']);
-      blocks(required(o, 'content', path), join(path, 'content'), inCell, noPlaced);
+      blocks(required(o, 'content', path), join(path, 'content'), enclosing, inCell, noPlaced);
       optional(o, 'keepTogether', path, bool);
       optional(o, 'keepWithNext', path, bool);
       return;
@@ -289,7 +318,7 @@ function block_(value: unknown, path: string, inCell: boolean, noPlaced?: string
       const o = object(value, path, ['type', 'lang', 'content']);
       if (inCell) fail(path, 'a section may not appear inside a table or grid cell');
       optional(o, 'lang', path, (v, p) => str(v, p));
-      blocks(required(o, 'content', path), join(path, 'content'), inCell, noPlaced);
+      blocks(required(o, 'content', path), join(path, 'content'), enclosing, inCell, noPlaced);
       return;
     }
     case 'pageBreak':
@@ -324,10 +353,10 @@ function bandBlocks(list: unknown[], path: string): void {
   });
 }
 
-function band(value: unknown, path: string): void {
+function band(value: unknown, path: string, enclosing: Enclosing): void {
   const o = object(value, path, ['content', 'offset']);
   const content = required(o, 'content', path);
-  blocks(content, join(path, 'content'), false);
+  blocks(content, join(path, 'content'), enclosing, false);
   bandBlocks(content as unknown[], join(path, 'content'));
   optional(o, 'offset', path, (v, p) => num(v, p, 0));
 }
@@ -347,9 +376,23 @@ function isCalendarDate(date: string): boolean {
 
 /**
  * Checks that `input` is a well-formed document and returns it unchanged.
- * Throws `RenderError('DOCUMENT_INVALID', message, { path })` for the first problem found.
+ * Throws `RenderError('DOCUMENT_INVALID', message, { path })` for the first problem found, also for blocks
+ * nested deeper than 64 levels, a block that contains itself and a value that cannot be read.
+ * `checkpoint` is called for every block, and may throw to stop.
  */
-export function validateDocument(input: unknown): DocumentNode {
+export function validateDocument(input: unknown, options: { checkpoint?: () => void } = {}): DocumentNode {
+  reading = '';
+  try {
+    checkDocument(input, { blocks: new Set(), checkpoint: options.checkpoint ?? (() => {}) });
+  } catch (error) {
+    if (error instanceof RenderError) throw error;
+    // A getter or a proxy in the tree that throws: named where it was read, when that is known.
+    fail(reading === '' ? '(document)' : reading, 'cannot be read');
+  }
+  return input as DocumentNode;
+}
+
+function checkDocument(input: unknown, enclosing: Enclosing): void {
   const doc = object(input, '', ['meta', 'page', 'style', 'content']);
 
   const meta = object(required(doc, 'meta', ''), 'meta', ['title', 'author', 'lang', 'creationDate', 'templateVersion']);
@@ -370,7 +413,7 @@ export function validateDocument(input: unknown): DocumentNode {
     num(required(margins, side, 'page.margins'), `page.margins.${side}`, 0);
   }
   for (const key of ['header', 'footer', 'firstHeader', 'firstFooter']) {
-    optional(page, key, 'page', band);
+    optional(page, key, 'page', (v, p) => band(v, p, enclosing));
   }
 
   if (has(doc, 'style')) {
@@ -378,6 +421,5 @@ export function validateDocument(input: unknown): DocumentNode {
     paragraphStyle(style, 'style');
   }
 
-  blocks(required(doc, 'content', ''), 'content', false);
-  return input as DocumentNode;
+  blocks(required(doc, 'content', ''), 'content', enclosing, false);
 }

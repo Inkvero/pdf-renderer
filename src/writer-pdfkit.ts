@@ -5,6 +5,7 @@ import PDFDocument from 'pdfkit';
 import type { PDFGradient, PDFImage, PDFStructureElement } from 'pdfkit';
 import { RenderError } from './errors.ts';
 import type { Face } from './fonts.ts';
+import type { Guard } from './guard.ts';
 import { sha256 } from './hash.ts';
 import type { Item, LaidOut, Paint, TagRef } from './layout/items.ts';
 import { parsePath } from './path.ts';
@@ -154,6 +155,8 @@ interface Shared {
   images: Images;
   gradients: Gradients;
   budget: GradientBudget;
+  /** Called for every item drawn; throws to stop on a time limit or an abort. */
+  checkpoint: () => void;
 }
 
 const draw = (doc: PDFDocument, shared: Shared, item: Item): void => {
@@ -196,6 +199,7 @@ const draw = (doc: PDFDocument, shared: Shared, item: Item): void => {
  */
 const drawAll = (doc: PDFDocument, shared: Shared, items: Item[]): void => {
   for (let i = 0; i < items.length; ) {
+    shared.checkpoint();
     const item = items[i]!;
     let j = i + 1;
     if (isPlainFill(item)) {
@@ -207,7 +211,10 @@ const drawAll = (doc: PDFDocument, shared: Shared, items: Item[]): void => {
     }
     if (j - i > 1) {
       doc.save();
-      for (const rect of items.slice(i, j) as Extract<Item, { kind: 'rect' }>[]) doc.rect(rect.x, rect.y, rect.width, rect.height);
+      for (const rect of items.slice(i, j) as Extract<Item, { kind: 'rect' }>[]) {
+        shared.checkpoint();
+        doc.rect(rect.x, rect.y, rect.width, rect.height);
+      }
       doc.fill((item as { fill: string }).fill);
       doc.restore();
     } else {
@@ -221,14 +228,17 @@ const drawAll = (doc: PDFDocument, shared: Shared, items: Item[]): void => {
 export class PdfkitWriter implements Writer {
   private readonly maxGradientStops: number;
   private readonly maxGradients: number;
+  private readonly guard: Guard | undefined;
 
   /**
    * `maxGradientStops` and `maxGradients`: the gradient stops and the gradients the PDF may hold in all;
-   * past either, `LIMIT_EXCEEDED`.
+   * past either, `LIMIT_EXCEEDED`. `guard`: checked for every item and structure element, and given a
+   * chance to pause after every page.
    */
-  constructor(options: { maxGradientStops?: number; maxGradients?: number } = {}) {
+  constructor(options: { maxGradientStops?: number; maxGradients?: number; guard?: Guard } = {}) {
     this.maxGradientStops = options.maxGradientStops ?? Infinity;
     this.maxGradients = options.maxGradients ?? Infinity;
+    this.guard = options.guard;
   }
 
   async write(laidOut: LaidOut, meta: WriterMeta): Promise<Uint8Array> {
@@ -273,10 +283,25 @@ export class PdfkitWriter implements Writer {
       });
       doc.on('error', reject);
     });
+    // Handled here too, so a stream error while drawing is not reported as unhandled before it is awaited.
+    done.catch(() => {});
+    try {
+      await this.draw(doc, laidOut);
+    } catch (error) {
+      // Nothing of a document that was stopped half way is kept or left open.
+      doc.destroy();
+      throw error;
+    }
+    return done;
+  }
+
+  private async draw(doc: PDFDocument, laidOut: LaidOut): Promise<void> {
+    const checkpoint = (): void => this.guard?.checkpoint();
 
     // Each face once, in order of first use.
     const faces = new Map<string, Face>();
     for (const page of laidOut.pages) {
+      checkpoint();
       for (const item of page.items) if (item.kind === 'text') faces.set(item.face.key, item.face);
     }
     for (const face of faces.values()) doc.registerFont(face.key, face.data);
@@ -285,6 +310,7 @@ export class PdfkitWriter implements Writer {
     // one element may collect pieces from several pages.
     const elements = new Map<number, { type: string; element: PDFStructureElement }>();
     for (const tag of laidOut.tags) {
+      checkpoint();
       // The root's language is the catalog's `/Lang`: repeating it on the Document element adds nothing.
       const options = { ...(tag.lang && tag.parent !== null ? { lang: tag.lang } : {}), ...(tag.alt ? { alt: tag.alt } : {}) };
       const element = doc.struct(tag.type, options);
@@ -297,7 +323,7 @@ export class PdfkitWriter implements Writer {
     const budget: GradientBudget = { gradients: 0, stops: 0, maxGradients: this.maxGradients, maxStops: this.maxGradientStops };
     for (const page of laidOut.pages) {
       doc.addPage({ size: [page.width, page.height], margin: 0 });
-      const shared: Shared = { images, gradients: new Map(), budget };
+      const shared: Shared = { images, gradients: new Map(), budget, checkpoint };
       for (const group of groupByRef(page.items)) {
         const ref = group[0]!;
         if ('tag' in ref) {
@@ -312,10 +338,11 @@ export class PdfkitWriter implements Writer {
           doc.endMarkedContent();
         }
       }
+      const pause = this.guard?.pause();
+      if (pause) await pause;
     }
 
     for (const tag of laidOut.tags) if (tag.parent === null) elements.get(tag.id)!.element.end();
     doc.end();
-    return done;
   }
 }

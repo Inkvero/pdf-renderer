@@ -157,6 +157,7 @@ export function layoutTable(block: TableBlock, width: number, ctx: LayoutContext
   const table = ctx.artifact ? undefined : ctx.newTag('Table', ctx.parent.id());
 
   const layRow = (cells: Block[], cellType: 'TH' | 'TD', path: string, rule: boolean): Fragment => {
+    ctx.checkpoint();
     const row = table === undefined ? undefined : ctx.newTag('TR', table);
     // Every cell gets its element, an empty one too, so the table keeps its shape.
     const parentOf = (): TagParent => {
@@ -200,6 +201,7 @@ export function layoutGrid(block: GridBlock, width: number, ctx: LayoutContext):
   const items: Item[] = [];
   let y = 0;
   block.cells.forEach((cells, r) => {
+    ctx.checkpoint();
     const row = layoutRow(cells, geometry, ctx, `${ctx.path}.cells[${r}]`, () => ctx.parent);
     for (const item of row.items) items.push(translate(item, 0, y));
     y += row.height;

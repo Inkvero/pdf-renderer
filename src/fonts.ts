@@ -27,6 +27,11 @@ export interface Face {
 
 /** Characters that take no space and are never reported as missing. */
 const INVISIBLE = new Set([0x00ad, 0x200b, 0x200c, 0x200d, 0x2060]);
+/** Any of `INVISIBLE`: text without one is visible as it stands. */
+const INVISIBLE_CHAR = /[\u00ad\u200b-\u200d\u2060]/;
+/** Tab, carriage return or another control character below U+0020 except newline: what `cleanText` changes. */
+// oxlint-disable-next-line no-control-regex -- control characters are exactly what it looks for
+const CONTROL_CHAR = /[\u0000-\u0009\u000b-\u001f]/;
 
 const keyOf = (family: string, weight: number, italic: boolean): string =>
   `${family}-${weight}-${italic ? 'italic' : 'normal'}`;
@@ -54,8 +59,10 @@ const parse = (input: FontInput): Font => {
 export class FontBook {
   readonly #faces = new Map<string, Face>();
 
-  constructor(fonts: FontInput[]) {
+  /** `checkpoint` is called before each font is read, and may throw to stop. */
+  constructor(fonts: FontInput[], options: { checkpoint?: () => void } = {}) {
     for (const input of fonts) {
+      options.checkpoint?.();
       const key = keyOf(input.family, input.weight, input.style === 'italic');
       if (this.#faces.has(key)) {
         throw new RenderError('DOCUMENT_INVALID', `Font face ${key} is registered twice.`, {
@@ -103,6 +110,7 @@ export class FontBook {
    * and U+2060 are removed. `measure` measures exactly this string.
    */
   visibleText(text: string): string {
+    if (!INVISIBLE_CHAR.test(text)) return text;
     let out = '';
     for (const ch of text) {
       if (!INVISIBLE.has(ch.codePointAt(0) as number)) out += ch;
@@ -112,6 +120,7 @@ export class FontBook {
 
   /** Tab becomes a space, carriage returns and other control characters are removed, newlines stay. */
   cleanText(text: string): string {
+    if (!CONTROL_CHAR.test(text)) return text;
     let out = '';
     for (const ch of text) {
       if (ch === '\t') out += ' ';

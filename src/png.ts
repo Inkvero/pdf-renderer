@@ -50,7 +50,7 @@ interface Header {
 }
 
 /** Decompresses zlib data and checks that it holds exactly the scanlines of the header, each with a valid filter type. */
-async function checkImageData(chunks: Uint8Array[], header: Header): Promise<boolean> {
+async function checkImageData(chunks: Uint8Array[], header: Header, checkpoint: () => void): Promise<boolean> {
   const rowBytes = Math.ceil((header.width * COLOUR_TYPES[header.colourType]!.channels * header.depth) / 8);
   const expected = header.height * (rowBytes + 1);
   const stream = new Blob(chunks as Uint8Array<ArrayBuffer>[]).stream().pipeThrough(new DecompressionStream('deflate'));
@@ -62,11 +62,14 @@ async function checkImageData(chunks: Uint8Array[], header: Header): Promise<boo
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
+      checkpoint();
       for (; row < total + value.length; row += rowBytes + 1) if (value[row - total]! > 4) return false;
       total += value.length;
       if (total > expected) return false;
     }
-  } catch {
+  } catch (error) {
+    // A time limit or an abort is passed on; anything else means the data could not be decompressed.
+    if (error instanceof RenderError) throw error;
     return false;
   } finally {
     reader.cancel().catch(() => {});
@@ -74,8 +77,15 @@ async function checkImageData(chunks: Uint8Array[], header: Header): Promise<boo
   return total === expected;
 }
 
-/** Checks a PNG file and returns its size in pixels. Throws `ASSET_INVALID` with `{ asset, reason }`. */
-export async function readPng(data: Uint8Array, asset: string): Promise<{ width: number; height: number }> {
+/**
+ * Checks a PNG file and returns its size in pixels. Throws `ASSET_INVALID` with `{ asset, reason }`.
+ * `checkpoint` is called for every chunk and every piece of decompressed data, and may throw to stop.
+ */
+export async function readPng(
+  data: Uint8Array,
+  asset: string,
+  checkpoint: () => void = () => {},
+): Promise<{ width: number; height: number }> {
   const refuse = (reason: string): never => {
     throw new RenderError('ASSET_INVALID', `asset "${asset}": ${reason}`, { asset, reason });
   };
@@ -90,6 +100,7 @@ export async function readPng(data: Uint8Array, asset: string): Promise<{ width:
   let ended = false;
   let at = 8;
   while (at < data.length) {
+    checkpoint();
     if (ended) refuse('data after IEND');
     if (at + 12 > data.length) refuse('truncated chunk');
     const length = view.getUint32(at);
@@ -152,6 +163,6 @@ export async function readPng(data: Uint8Array, asset: string): Promise<{ width:
     if (header.depth < 8) refuse('palette transparency needs 8 bits per pixel');
     if (paletteEntries === 256 && transparency.length < 256) refuse('palette transparency must list all 256 entries');
   }
-  if (!(await checkImageData(imageData, header))) refuse('image data is damaged');
+  if (!(await checkImageData(imageData, header, checkpoint))) refuse('image data is damaged');
   return { width: header.width, height: header.height };
 }
