@@ -1,9 +1,9 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { RenderError } from '../src/errors.ts';
-import { FontBook } from '../src/fonts.ts';
+import { FontBook, MAX_SHAPED } from '../src/fonts.ts';
 import { grid, group, pageCount, pageNumber, paragraph, render, section, table } from '../src/index.ts';
 import { createLayoutContext } from '../src/layout/blocks.ts';
 import type { Item, LaidOut, Page } from '../src/layout/items.ts';
@@ -147,6 +147,24 @@ describe('table, columns', () => {
     expect(alphaLines.size).toBeGreaterThan(1);
     // The fixed column keeps its width.
     expect(find(page, 'Erste').x).toBeCloseTo(50 + 80 + 2, 9);
+  });
+
+  it('measures a huge single-line cell in an auto column in calls of bounded size, each character about once', () => {
+    const proto = Object.getPrototypeOf(book.face('Inter', 400, false)._font) as { layout: (text: string, ...rest: unknown[]) => unknown };
+    const layout = proto.layout;
+    let largest = 0;
+    let chars = 0;
+    const spy = vi.spyOn(proto, 'layout').mockImplementation(function (this: unknown, text: string, ...rest: unknown[]) {
+      largest = Math.max(largest, text.length);
+      chars += text.length;
+      return layout.call(this, text, ...rest);
+    });
+    const cell = Array.from({ length: 10_000 }, (_, i) => `wort${i}`).join('');
+    const error = layoutError(() => lay([table({ columns: [{ width: 80 }, { auto: true }], rows: [[p('Wert'), p(cell)]] })]));
+    spy.mockRestore();
+    expect(error.code).toBe('LAYOUT_IMPOSSIBLE');
+    expect(largest).toBeLessThanOrEqual(MAX_SHAPED);
+    expect(chars).toBeLessThanOrEqual(3 * cell.length);
   });
 
   it('throws LAYOUT_IMPOSSIBLE with the table path when fixed columns alone are too wide', () => {

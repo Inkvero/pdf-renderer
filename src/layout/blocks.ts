@@ -255,6 +255,15 @@ function layoutText(block: TextBlock, width: number, ctx: LayoutContext): Fragme
   let runs = runsOf(block, ctx);
   // Nothing visible: one empty line of the paragraph's line height.
   if (runs.every((run) => !run.token && book.visibleText(run.text).trim() === '')) runs = [];
+  const bound = ctx.textBound;
+  /**
+   * The error of a paragraph stopped for its height. A character without a glyph anywhere in it is reported
+   * first, as it is when the whole paragraph is laid out before its height counts.
+   */
+  const missingGlyphFirst = (all: Run[], { fail }: { fail: () => Error }): Error => {
+    for (const run of all) book.assertGlyphs(run.face, run.token ? DIGITS : book.visibleText(run.text).replace(/\n/g, ''));
+    return fail();
+  };
   const lines = breakLines(runs, width, {
     align: style.align,
     lineHeight: style.lineHeight,
@@ -262,7 +271,7 @@ function layoutText(block: TextBlock, width: number, ctx: LayoutContext): Fragme
     book,
     fallback: { face: faceOf(book, style), size: style.size },
     checkpoint: ctx.checkpoint,
-    ...(ctx.textBound ? { bound: ctx.textBound } : {}),
+    ...(bound ? { bound: { ...bound, fail: () => missingGlyphFirst(runs, bound) } } : {}),
   });
 
   let tag: number | undefined;

@@ -146,7 +146,19 @@ const tooManyPages = (maxPages: number): RenderError =>
 function layoutBand(doc: DocumentNode, band: Band, key: BandKey, width: number, ctx: LayoutContext): Item[] {
   const { height: pageHeight, margins } = doc.page;
   const path = `page.${key}`;
-  const fragments = layoutBlocks(band.content, width, { ...ctx, artifact: 'pagination', path }, `${path}.content`);
+  const header = key === 'header' || key === 'firstHeader';
+  const reaches = (): RenderError => impossible(`the ${key} reaches into the page body`, path);
+  // The height the band may take before it reaches into the body: its text stops there with the same error.
+  const room = header
+    ? margins.top - (band.offset ?? DEFAULT_OFFSET * margins.top)
+    : margins.bottom - (band.offset ?? DEFAULT_OFFSET * margins.bottom);
+  const bandCtx: LayoutContext = {
+    ...ctx,
+    artifact: 'pagination',
+    path,
+    textBound: { height: room + EPSILON, fail: reaches, contained: true },
+  };
+  const fragments = layoutBlocks(band.content, width, bandCtx, `${path}.content`);
   const items: Item[] = [];
   let y = 0;
   fragments.forEach((fragment, index) => {
@@ -156,12 +168,12 @@ function layoutBand(doc: DocumentNode, band: Band, key: BandKey, width: number, 
   });
 
   let top: number;
-  if (key === 'header' || key === 'firstHeader') {
+  if (header) {
     top = band.offset ?? DEFAULT_OFFSET * margins.top;
-    if (top + y > margins.top + EPSILON) throw impossible(`the ${key} reaches into the page body`, path);
+    if (top + y > margins.top + EPSILON) throw reaches();
   } else {
     top = pageHeight - (band.offset ?? DEFAULT_OFFSET * margins.bottom) - y;
-    if (top < pageHeight - margins.bottom - EPSILON) throw impossible(`the ${key} reaches into the page body`, path);
+    if (top < pageHeight - margins.bottom - EPSILON) throw reaches();
   }
   return items.map((item) => translate(item, margins.left, top));
 }
