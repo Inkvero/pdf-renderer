@@ -28,8 +28,8 @@ export interface Limits {
   maxPages: number;
   /**
    * Size of the input: the bytes of every font and asset plus the document tree, counted as 8 bytes for
-   * every value (object, array, string, number, boolean, null, and each hole in an array) plus the UTF-8
-   * length of every string and object key. Default 8,000,000. Checked first, before the document is
+   * every value (object, array, string, number, boolean, null) plus the UTF-8 length of every string and
+   * object key; holes in arrays are refused. Default 8,000,000. Checked first, before the document is
    * validated, fonts are read or assets are checked.
    */
   maxInputBytes: number;

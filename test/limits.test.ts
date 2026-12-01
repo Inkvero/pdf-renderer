@@ -17,6 +17,7 @@ import {
   pageCount,
   pageNumber,
   paragraph,
+  placed,
   qr,
   render,
   section,
@@ -28,6 +29,7 @@ import type { RenderOptions } from '../src/index.ts';
 import { readInput } from '../src/input.ts';
 import { readOptions } from '../src/options.ts';
 import { createLayoutContext } from '../src/layout/blocks.ts';
+import type { ResolvedAssets } from '../src/layout/items.ts';
 import { paginate } from '../src/layout/paginate.ts';
 import { qrRects } from '../src/qr.ts';
 import { readPng } from '../src/png.ts';
@@ -561,7 +563,7 @@ describe('maxPages', () => {
     };
     const words = (n: number): string => Array.from({ length: n }, (_, i) => ['Haus', 'Garten', 'Rechnung', 'Weg'][(i + random(4)) % 4]).join(' ');
     const block = (depth: number): Block => {
-      switch (random(depth > 1 ? 9 : 12)) {
+      switch (random(depth > 1 ? 9 : 13)) {
         case 0:
           return heading(1 + random(2) as 1 | 2, [words(2 + random(4))]);
         case 1:
@@ -586,27 +588,49 @@ describe('maxPages', () => {
           return group(Array.from({ length: 1 + random(4) }, () => block(depth + 1)), { keepTogether: random(2) === 0, keepWithNext: random(2) === 0 });
         case 10:
           return section(Array.from({ length: 1 + random(4) }, () => block(depth + 1)));
+        case 11: {
+          const pick = random(4);
+          if (pick === 0) return qr({ payload: `https://example.com/${words(2)}`, size: 60, alt: 'Code' });
+          if (pick === 1) return image({ asset: 'logo', maxWidth: 120, maxHeight: 40, alt: 'Logo' });
+          if (pick === 2) return image({ asset: 'stamp', maxWidth: 40, maxHeight: 20, decorative: true });
+          return paragraph([`${words(3)} `, pageNumber(), ' / ', pageCount()]);
+        }
         default:
           return group([p(words(4))], { keepWithNext: true });
       }
     };
-    const outcome = (content: Block[], layoutAllFirst: boolean): unknown => {
-      const doc = validateDocument(documentOf(content));
+    const assets: ResolvedAssets = {
+      logo: { type: 'svg', drawing: readSvg(logoSvg, 'logo') },
+      stamp: { type: 'png', width: 20, height: 10, data: stampPng },
+    };
+    const footer = { content: [paragraph(['Seite ', pageNumber(), ' von ', pageCount()], { align: 'right' as const })], offset: 2 };
+    const outcome = (content: Block[], page: Partial<PageSetup>, maxPages: number | undefined, layoutAllFirst: boolean): unknown => {
+      const doc = validateDocument(documentOf(content, page));
       try {
-        return paginate(doc, createLayoutContext(doc, book), { layoutAllFirst });
+        return paginate(doc, createLayoutContext(doc, book, { assets }), { maxPages, layoutAllFirst });
       } catch (error) {
         return { code: (error as RenderError).code, details: (error as RenderError).details };
       }
     };
     let laidOut = 0;
+    const codes = new Set<string>();
     for (let n = 0; n < 30; n += 1) {
-      const content = Array.from({ length: 5 + random(25) }, () => block(1));
-      const eager = outcome(content, true);
-      expect(outcome(content, false)).toEqual(eager);
+      const content: Block[] = n === 0 ? [] : Array.from({ length: 5 + random(25) }, () => block(1));
+      if (random(3) === 0) {
+        const pages = random(2) === 0 ? 'all' : 'first';
+        content.splice(random(content.length + 1), 0, placed({ x: 150, y: 5, width: 120, height: 14, pages, content: [p(words(2))] }));
+      }
+      const page = random(2) === 0 ? { footer, margins: { top: 20, right: 20, bottom: 30, left: 20 } } : {};
+      const maxPages = random(3) === 0 ? 1 + random(6) : undefined;
+      const eager = outcome(content, page, maxPages, true);
+      expect(outcome(content, page, maxPages, false)).toEqual(eager);
       if ('pages' in (eager as object)) laidOut += 1;
+      else codes.add((eager as { code: string }).code);
     }
+    // The page limit is reached in some of them.
+    expect(codes.has('LIMIT_EXCEEDED')).toBe(true);
     // Most generated documents lay out; the rest fail the same way both ways.
-    expect(laidOut).toBeGreaterThan(15);
+    expect(laidOut).toBeGreaterThan(12);
   });
 });
 
