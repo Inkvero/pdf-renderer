@@ -6,6 +6,10 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FontBook } from '../src/fonts.ts';
+import type { Fragment, LayoutContext } from '../src/layout/blocks.ts';
+import type { Item } from '../src/layout/items.ts';
+import { flow } from '../src/layout/paginate.ts';
+import { runSteps } from '../src/guard.ts';
 import { breakLines } from '../src/text/lines.ts';
 import type { BreakOptions, Line, Run } from '../src/text/lines.ts';
 import { loadFont } from './support/fixtures.ts';
@@ -212,5 +216,55 @@ describe('shaping work of breakLines', () => {
     expect(lines.length).toBeGreaterThan(15);
     expect(count.calls).toBeLessThanOrEqual(1.05 * 2000);
     expect(count.chars).toBeLessThanOrEqual(62 * 2000);
+  });
+});
+
+describe('pagination work', () => {
+  /** A fragment that counts how often its items are looked at. */
+  const fragment = (height: number, items: Item[], reads: { count: number }, extra: Partial<Fragment> = {}): Fragment => {
+    const f = { height, breakBefore: 'allowed', spaceAfter: 0, path: 'content', ...extra } as Fragment;
+    Object.defineProperty(f, 'items', {
+      get: () => {
+        reads.count += 1;
+        return items;
+      },
+    });
+    return f;
+  };
+  const rect: Item = { kind: 'rect', x: 0, y: 0, width: 10, height: 10, fill: '#000000', artifact: 'layout' };
+  const ctx = { checkpoint: () => {} } as LayoutContext;
+  const place = (fragments: Fragment[], bodyHeight: number): Fragment[][] => {
+    // Every fragment exists already: there is nothing to lay out and so no step to yield.
+    // oxlint-disable-next-line require-yield
+    const reach = function* (index: number): Generator<void, boolean, void> {
+      return index < fragments.length;
+    };
+    const pages = runSteps(flow(fragments, reach, bodyHeight, ctx, Infinity));
+    return pages.map((page) => page.map((placed) => placed.fragment));
+  };
+
+  it('looks at each of 20,000 zero-height fragments on one page a few times only', () => {
+    const reads = { count: 0 };
+    const empty = Array.from({ length: 20_000 }, () => fragment(0, [], reads));
+    const fragments = [fragment(10, [rect], reads), ...empty, fragment(10, [rect], reads), ...empty.slice(0, 100)];
+    const pages = place(fragments, 100);
+    expect(pages).toHaveLength(1);
+    expect(pages[0]).toHaveLength(fragments.length);
+    expect(reads.count).toBeLessThanOrEqual(5 * fragments.length);
+  });
+
+  it('looks at each fragment a few times only when a page breaks after 20,000 zero-height fragments', () => {
+    const reads = { count: 0 };
+    const empty = Array.from({ length: 20_000 }, () => fragment(0, [], reads));
+    const fragments = [
+      fragment(60, [rect], reads),
+      ...empty,
+      fragment(60, [rect], reads, { breakBefore: 'avoid' }),
+      fragment(60, [rect], reads, { breakBefore: 'forced' }),
+    ];
+    const pages = place(fragments, 100);
+    // The kept fragment takes the zero-height fragment before it along: a break is allowed only there.
+    expect(pages.map((page) => page.length)).toEqual([20_000, 2, 1]);
+    expect(reads.count).toBeLessThanOrEqual(5 * fragments.length);
   });
 });
