@@ -251,6 +251,14 @@ export class PdfkitWriter implements Writer {
       },
     });
 
+    // pdfkit writes the creation date to the XMP packet but not the modification date, which /Info
+    // has: PDF/A wants the two to agree, so the packet gets the same date.
+    doc.appendXML(`
+        <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/">
+            <xmp:ModifyDate>${date.toISOString().split('.')[0]}Z</xmp:ModifyDate>
+        </rdf:Description>
+        `);
+
     const chunks: Uint8Array[] = [];
     const done = new Promise<Uint8Array>((resolve, reject) => {
       doc.on('data', (chunk) => chunks.push(chunk));
