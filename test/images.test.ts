@@ -450,6 +450,21 @@ describe('render, images', () => {
   });
 });
 
+describe('render, footer logo', () => {
+  it('writes a gradient logo in the footer of several pages as valid PDF/A, each page with its own gradients', { timeout: 90_000 }, async () => {
+    const footer = { offset: 5, content: [image({ asset: 'logo', maxWidth: 60, maxHeight: 30, alt: 'Logo' })] };
+    const content = Array.from({ length: 3 }, (_, i) => (i ? [pageBreakBlock(), p(`Seite ${i + 1}`)] : [p('Seite 1')])).flat();
+    const result = await render(documentOf(content, { footer, margins: { top: 20, right: 20, bottom: 45, left: 20 } }), {
+      fonts,
+      assets: { logo: { type: 'svg', data: svgAsset('logo.svg') } },
+    });
+    expect(result.pageCount).toBe(3);
+    // Three gradients in the logo, made again on each page.
+    expect(count(result.pdf, '/ShadingType')).toBe(9);
+    await checkPdf(result.pdf);
+  });
+});
+
 describe('render, QR read-back', () => {
   /** Renders one QR code on a page, rasterises it at 150 dpi and decodes it again, or `null` without poppler. */
   const readBack = async (payload: string, ecc: 'L' | 'M' | 'Q' | 'H'): Promise<string | null> => {
