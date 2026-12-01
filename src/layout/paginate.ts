@@ -82,10 +82,17 @@ export function* paginateSteps(doc: DocumentNode, ctx: LayoutContext, options: P
   // The top-level blocks one by one, as `layoutBlocks` would lay them out, each when it is needed.
   const fragments: Fragment[] = [];
   let nextBlock = 0;
+  // A paragraph whose lines alone fill more than `maxPages` page bodies needs more pages whatever comes
+  // before it: line breaking stops there instead of breaking the rest of its text.
+  const flowCtx: LayoutContext = {
+    ...ctx,
+    pageBody: bodyHeight,
+    ...(Number.isFinite(maxPages) ? { textBound: { height: maxPages * (bodyHeight + EPSILON), fail: () => tooManyPages(maxPages) } } : {}),
+  };
   const layOutNext = (): Fragment[] => {
     const index = nextBlock;
     nextBlock += 1;
-    return layoutBlock(doc.content[index]!, bodyWidth, { ...ctx, path: `content[${index}]` });
+    return layoutBlock(doc.content[index]!, bodyWidth, { ...flowCtx, path: `content[${index}]` });
   };
   if (options.layoutAllFirst) {
     while (nextBlock < doc.content.length) {
@@ -139,7 +146,19 @@ const tooManyPages = (maxPages: number): RenderError =>
 function layoutBand(doc: DocumentNode, band: Band, key: BandKey, width: number, ctx: LayoutContext): Item[] {
   const { height: pageHeight, margins } = doc.page;
   const path = `page.${key}`;
-  const fragments = layoutBlocks(band.content, width, { ...ctx, artifact: 'pagination', path }, `${path}.content`);
+  const header = key === 'header' || key === 'firstHeader';
+  const reaches = (): RenderError => impossible(`the ${key} reaches into the page body`, path);
+  // The height the band may take before it reaches into the body: its text stops there with the same error.
+  const room = header
+    ? margins.top - (band.offset ?? DEFAULT_OFFSET * margins.top)
+    : margins.bottom - (band.offset ?? DEFAULT_OFFSET * margins.bottom);
+  const bandCtx: LayoutContext = {
+    ...ctx,
+    artifact: 'pagination',
+    path,
+    textBound: { height: room + EPSILON, fail: reaches, contained: true },
+  };
+  const fragments = layoutBlocks(band.content, width, bandCtx, `${path}.content`);
   const items: Item[] = [];
   let y = 0;
   fragments.forEach((fragment, index) => {
@@ -149,12 +168,12 @@ function layoutBand(doc: DocumentNode, band: Band, key: BandKey, width: number, 
   });
 
   let top: number;
-  if (key === 'header' || key === 'firstHeader') {
+  if (header) {
     top = band.offset ?? DEFAULT_OFFSET * margins.top;
-    if (top + y > margins.top + EPSILON) throw impossible(`the ${key} reaches into the page body`, path);
+    if (top + y > margins.top + EPSILON) throw reaches();
   } else {
     top = pageHeight - (band.offset ?? DEFAULT_OFFSET * margins.bottom) - y;
-    if (top < pageHeight - margins.bottom - EPSILON) throw impossible(`the ${key} reaches into the page body`, path);
+    if (top < pageHeight - margins.bottom - EPSILON) throw reaches();
   }
   return items.map((item) => translate(item, margins.left, top));
 }
@@ -179,9 +198,10 @@ function keepWithPrevious(previous: Fragment | undefined, fragment: Fragment): v
  * first; the row is placed on that page or the layout fails, so the repeat never stands alone or loops.
  * Content placed on page `maxPages + 1` is `LIMIT_EXCEEDED` at once: a page that ends up empty is dropped
  * at the end, so only content makes a page count. `reach(i)` lays out blocks until fragment `i` exists and
- * says whether it does. Yields after each page and each block laid out.
+ * says whether it does. Yields after each page and each block laid out. Exported for tests.
+ * @internal
  */
-function* flow(
+export function* flow(
   fragments: Fragment[],
   reach: (index: number) => Generator<void, boolean, void>,
   bodyHeight: number,
@@ -189,15 +209,26 @@ function* flow(
   maxPages: number,
 ): Generator<void, Placed[][], void> {
   let page: Placed[] = [];
+  /** For each position on the page, the position of the last content at or before it, or -1. */
+  let lastContent: number[] = [];
   const pages: Placed[][] = [page];
   ctx.checkpoint();
   const newPage = (): void => {
     page = [];
+    lastContent = [];
     pages.push(page);
     ctx.checkpoint();
   };
+  /** Removes the fragments from position `at` on. */
+  const cut = (at: number): void => {
+    page.splice(at);
+    lastContent.length = at;
+  };
+  /** Whether the page has content before position `at`. */
+  const contentBefore = (at: number): boolean => at > 0 && lastContent[at - 1]! !== -1;
   const put = (placed: Placed): void => {
     page.push(placed);
+    lastContent.push(isContent(placed) ? page.length - 1 : (lastContent[lastContent.length - 1] ?? -1));
     if (pages.length > maxPages && isContent(placed)) throw tooManyPages(maxPages);
   };
 
@@ -210,9 +241,8 @@ function* flow(
     }
     ctx.checkpoint();
     const fragment = fragments[i]!;
-    if (fragment.breakBefore === 'forced' && page.some(isContent)) newPage();
-    const content = page.filter(isContent);
-    const last = content[content.length - 1];
+    if (fragment.breakBefore === 'forced' && contentBefore(page.length)) newPage();
+    const last = contentBefore(page.length) ? page[lastContent[page.length - 1]!] : undefined;
     if (!last && fragment.discardable) {
       put({ fragment, index: i, y: 0, height: 0 });
       i += 1;
@@ -245,7 +275,7 @@ function* flow(
 
     // When no break is allowed, a paragraph gives up its own widow or orphan mark on the line that does not
     // fit and breaks right there. A hard `avoid` from a keep is never given up.
-    const at = breakIndex(page, fragment) ?? (fragment.soft ? page.length : undefined);
+    const at = breakIndex(page, fragment, contentBefore) ?? (fragment.soft ? page.length : undefined);
     if (at === undefined) {
       // The kept run is too tall only because of its spacers: they give up their height and the page is
       // laid out again from its first fragment. Each pass empties at least one spacer, so this ends.
@@ -254,15 +284,15 @@ function* flow(
       if (spacers.length > 0 && heightWithout(run) <= bodyHeight + EPSILON) {
         for (const spacer of spacers) spacer.height = 0;
         i = page[0]!.index;
-        page.splice(0);
+        cut(0);
         continue;
       }
-      const first = content[0]!.fragment;
+      const first = page.find(isContent)!.fragment;
       throw impossible('content kept together is taller than the page body', first.keepPath ?? first.path);
     }
     if (at < page.length) {
       i = page[at]!.index;
-      page.splice(at);
+      cut(at);
     }
     newPage();
   }
@@ -300,13 +330,13 @@ function placeWithRepeat(put: (placed: Placed) => void, fragment: Fragment, inde
 /**
  * Where the page breaks when `fragment` does not fit: `page.length` to break right before it, or the
  * position of a placed fragment to move it and everything after it to the next page. Only positions with
- * content before them on the page count, so the next page always starts later.
+ * content before them on the page (`contentBefore`) count, so the next page always starts later.
  */
-function breakIndex(page: Placed[], fragment: Fragment): number | undefined {
+function breakIndex(page: Placed[], fragment: Fragment, contentBefore: (at: number) => boolean): number | undefined {
   if (fragment.breakBefore !== 'avoid') return page.length;
   for (let at = page.length - 1; at > 0; at -= 1) {
     const placed = page[at]!;
-    if (!placed.glued && placed.fragment.breakBefore !== 'avoid' && page.slice(0, at).some(isContent)) return at;
+    if (!placed.glued && placed.fragment.breakBefore !== 'avoid' && contentBefore(at)) return at;
   }
   return undefined;
 }

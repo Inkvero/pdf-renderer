@@ -8,7 +8,7 @@ import { createGuard, drive } from './guard.ts';
 import type { Guard } from './guard.ts';
 import { sha256 } from './hash.ts';
 import { readInput } from './input.ts';
-import { readOptions } from './options.ts';
+import { DEFAULT_LIMITS, readOptions } from './options.ts';
 import { createLayoutContext } from './layout/blocks.ts';
 import type { ResolvedAssets } from './layout/items.ts';
 import { paginateSteps } from './layout/paginate.ts';
@@ -47,6 +47,38 @@ export interface Limits {
    * repeated on every page counts once per page.
    */
   maxGradients: number;
+  /**
+   * Pixels (width times height) a PNG asset may have. Default 4,194,304, a 2048 by 2048 image: the writer
+   * needs up to about 20 bytes per pixel while it embeds a PNG with transparency, so the largest accepted
+   * image adds about 85 MB to the memory of a render. Larger is `ASSET_INVALID` naming the asset, found
+   * before its image data is read; a 300 dpi scan of a whole A4 page (8.7 million pixels) needs more.
+   */
+  maxImagePixels: number;
+  /**
+   * Pixels of all PNG assets together, each distinct file counted once (the same bytes under two names are
+   * one image) and every provided asset counted, used or not, since each is decompressed to be checked.
+   * Default 8,388,608, two images of 2048 by 2048: the worst case measured, two distinct 2048 by 2048 RGBA
+   * images, peaks at about 300 to 314 MB for the whole process. A logo and ten 800 by 300 signatures need 6.6
+   * million. Checked before an asset's image data is read.
+   */
+  maxDocumentImagePixels: number;
+  /**
+   * Segments of path data the PDF may hold: every segment (move, line, curve, close) of each SVG shape
+   * drawn and of its clip paths, counted for every placement on every page; a clip that consecutive shapes
+   * share is written, and counted, once for them. Default 250,000, which keeps the memory of the largest
+   * accepted case under about 300 MB. A logo repeated on every page counts once per page.
+   */
+  maxPathSegments: number;
+  /**
+   * The backstop for runaway text work: characters of text handed to the shaper (fontkit) while laying out,
+   * in all; text measured again in the same style is usually remembered and not counted again. Default
+   * 5,000,000. Text made of entirely distinct words shapes about 2.9 characters per character of text, so a
+   * 200-page document of such text shapes about 2.6 million and the default leaves roughly a factor of two;
+   * ordinary prose repeats its words and shapes far fewer. Shaping costs about 8 to 10 microseconds per
+   * character, so the default bounds that work to under a minute. Callers that render untrusted input
+   * should also set `timeoutMs`.
+   */
+  maxShapedCharacters: number;
 }
 
 export interface RenderOptions {
@@ -74,22 +106,49 @@ const ASSET_SHAPE = 'must be { type: "png" | "svg", data: Uint8Array }';
 
 /**
  * Checks and decodes every provided asset, used or not. Throws `RenderError('ASSET_INVALID', ...,
- * { asset, reason })` naming the first asset that fails. `guard` is checked while each asset is read and
- * may pause between assets.
+ * { asset, reason })` naming the first asset that fails, and `LIMIT_EXCEEDED` past
+ * `maxDocumentImagePixels`; a PNG with more than `maxImagePixels` pixels is `ASSET_INVALID`. A PNG whose
+ * bytes were already read is not read again. `guard` is checked while each asset is read and may pause
+ * between assets.
  */
-export async function resolveAssets(assets: RenderOptions['assets'], guard?: Guard): Promise<ResolvedAssets> {
+export async function resolveAssets(
+  assets: RenderOptions['assets'],
+  guard?: Guard,
+  limits: Pick<Limits, 'maxImagePixels' | 'maxDocumentImagePixels'> = DEFAULT_LIMITS,
+): Promise<ResolvedAssets> {
   const resolved: ResolvedAssets = Object.create(null) as ResolvedAssets;
   if (assets === undefined) return resolved;
   if (typeof assets !== 'object' || assets === null || Array.isArray(assets)) {
     throw new RenderError('ASSET_INVALID', 'options.assets must be an object of named assets', { reason: 'not an object' });
   }
   const checkpoint = (): void => guard?.checkpoint();
+  /** The size of each PNG read so far, by the SHA-256 of its bytes. */
+  const pngs = new Map<string, { width: number; height: number }>();
+  let pixels = 0;
+  const reserve = (n: number): void => {
+    pixels += n;
+    if (pixels > limits.maxDocumentImagePixels) {
+      throw new RenderError('LIMIT_EXCEEDED', `the PNG assets have more than ${limits.maxDocumentImagePixels} pixels`, {
+        limit: 'maxDocumentImagePixels',
+        value: limits.maxDocumentImagePixels,
+      });
+    }
+  };
   for (const [name, asset] of Object.entries(assets)) {
     const valid =
       typeof asset === 'object' && asset !== null && (asset.type === 'png' || asset.type === 'svg') && asset.data instanceof Uint8Array;
     if (!valid) throw new RenderError('ASSET_INVALID', `asset "${name}": ${ASSET_SHAPE}`, { asset: name, reason: ASSET_SHAPE });
-    if (asset.type === 'png') resolved[name] = { type: 'png', ...(await readPng(asset.data, name, checkpoint)), data: asset.data };
-    else resolved[name] = { type: 'svg', drawing: readSvg(asset.data, name, checkpoint) };
+    if (asset.type === 'png') {
+      const key = sha256(asset.data);
+      let size = pngs.get(key);
+      if (!size) {
+        size = await readPng(asset.data, name, checkpoint, { maxPixels: limits.maxImagePixels, reserve });
+        pngs.set(key, size);
+      }
+      resolved[name] = { type: 'png', ...size, data: asset.data };
+    } else {
+      resolved[name] = { type: 'svg', drawing: readSvg(asset.data, name, checkpoint) };
+    }
     const pause = guard?.pause();
     if (pause) await pause;
   }
@@ -115,12 +174,17 @@ export async function render(document: unknown, options: RenderOptions): Promise
   // The size check bounds everything after it, so it runs before the tree is validated or anything is read.
   const input = readInput(document, inputBytes, limits.maxInputBytes, guard.checkpoint);
   const doc = validateDocument(input.document, { checkpoint: guard.checkpoint });
-  const book = new FontBook(fonts, { checkpoint: guard.checkpoint });
-  const assets = await resolveAssets(assetInput, guard);
+  const book = new FontBook(fonts, { checkpoint: guard.checkpoint, maxShapedCharacters: limits.maxShapedCharacters });
+  const assets = await resolveAssets(assetInput, guard, limits);
   // Glyphs are checked as text is laid out, on exactly the text that is drawn.
   const ctx = createLayoutContext(doc, book, { assets, checkpoint: guard.checkpoint });
   const laidOut = await drive(paginateSteps(doc, ctx, { maxPages: limits.maxPages }), guard);
-  const writer = new PdfkitWriter({ maxGradientStops: limits.maxGradientStops, maxGradients: limits.maxGradients, guard });
+  const writer = new PdfkitWriter({
+    maxGradientStops: limits.maxGradientStops,
+    maxGradients: limits.maxGradients,
+    maxPathSegments: limits.maxPathSegments,
+    guard,
+  });
   const pdf = await writer.write(laidOut, {
     title: doc.meta.title,
     author: doc.meta.author,

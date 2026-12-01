@@ -6,6 +6,7 @@ import type { FontBook } from '../fonts.ts';
 import { multiply } from '../path.ts';
 import { qrRects } from '../qr.ts';
 import { breakLines } from '../text/lines.ts';
+import type { TextBound } from '../text/lines.ts';
 import type { Run } from '../text/lines.ts';
 import type { Block, DocumentNode } from '../tree.ts';
 import { mm } from '../units.ts';
@@ -79,7 +80,30 @@ export interface LayoutContext {
   placed: PlacedDrawing[];
   /** Set for headers and footers: items become pagination artifacts and no tags are made. */
   artifact?: 'pagination';
+  /**
+   * The height the lines of one paragraph cannot pass without the document failing anyway: in the flow,
+   * `maxPages` page bodies; inside an unbreakable block, what that block may be. Line breaking stops there.
+   */
+  textBound?: TextBound;
+  /** The height of the page body, while the content is laid out for pagination. */
+  pageBody?: number;
 }
+
+/**
+ * The context for the content of an unbreakable block that fails with `fail` when taller than `height`.
+ * The outermost such block decides: what fails first is the fragment the flow places.
+ */
+export const containedIn = (ctx: LayoutContext, height: number, fail: () => RenderError): LayoutContext =>
+  ctx.textBound?.contained ? ctx : { ...ctx, textBound: { height, fail, contained: true } };
+
+/**
+ * The context for the content of an unbreakable fragment with path `path`, which pagination refuses when it is
+ * taller than the page body.
+ */
+export const onOnePage = (ctx: LayoutContext, path: string): LayoutContext =>
+  ctx.pageBody === undefined
+    ? ctx
+    : containedIn(ctx, ctx.pageBody + EPSILON, () => new RenderError('LAYOUT_IMPOSSIBLE', 'a part of the content is taller than the page body', { path }));
 
 /** A context for laying out `doc`, with a structure tree that holds only the `Document` element. */
 export function createLayoutContext(
@@ -152,37 +176,50 @@ export function layoutBlock(block: Block, width: number, ctx: LayoutContext): Fr
 }
 
 /**
+ * Code units a line of a cell (text between forced breaks) may have when its natural width is measured for
+ * an `auto` column. Such a line would need a column tens of thousands of points wide; refusing it before
+ * it is shaped keeps that measurement bounded and changes no table that has shorter lines.
+ */
+const MAX_MEASURED_LINE = 20_000;
+
+/**
  * The width a block takes when nothing limits it, used for `auto` table and grid columns: the widest line
  * of a paragraph or heading between forced breaks, the widest block of a group or section, a grid's
- * columns at their natural widths. Block types without a natural width count as 0.
+ * columns at their natural widths. Block types without a natural width count as 0. With `forColumn`, a
+ * paragraph line longer than `MAX_MEASURED_LINE` is `LAYOUT_IMPOSSIBLE` at `ctx.path`, before it is shaped.
  */
-export function naturalWidth(block: Block, ctx: LayoutContext): number {
+export function naturalWidth(block: Block, ctx: LayoutContext, forColumn = false): number {
+  const children = (content: Block[]): number[] =>
+    content.map((child, i) => naturalWidth(child, { ...ctx, path: `${ctx.path}.content[${i}]` }, forColumn));
   switch (block.type) {
     case 'paragraph':
     case 'heading': {
       const style = resolveStyle(ctx.style, block);
-      const lines = breakLines(runsOf(block, ctx), Infinity, {
+      const runs = runsOf(block, ctx);
+      if (forColumn) refuseLongLine(runs, ctx.path);
+      const lines = breakLines(runs, Infinity, {
         align: 'left',
         lineHeight: style.lineHeight,
         hyphenate: false,
         book: ctx.book,
         fallback: { face: faceOf(ctx.book, style), size: style.size },
         checkpoint: ctx.checkpoint,
+        natural: true,
       });
       return Math.max(0, ...lines.map((line) => line.width));
     }
     case 'group':
     case 'section':
-      return Math.max(0, ...block.content.map((child) => naturalWidth(child, ctx)));
+      return Math.max(0, ...children(block.content));
     case 'grid':
-      return gridNaturalWidth(block, ctx);
+      return gridNaturalWidth(block, ctx, forColumn);
     case 'box':
-      return Math.max(0, ...block.content.map((child) => naturalWidth(child, ctx))) + 2 * (block.inset ?? 0);
+      return Math.max(0, ...children(block.content)) + 2 * (block.inset ?? 0);
     case 'line':
       return block.width ?? 0;
     case 'checkbox': {
       const size = block.size ?? CHECKBOX_SIZE;
-      const label = block.label ? naturalWidth({ type: 'paragraph', content: block.label }, ctx) : 0;
+      const label = block.label ? naturalWidth({ type: 'paragraph', content: block.label }, ctx, forColumn) : 0;
       return label > 0 ? size + size * CHECKBOX_GAP + label : size;
     }
     case 'image':
@@ -191,6 +228,28 @@ export function naturalWidth(block: Block, ctx: LayoutContext): number {
       return block.size;
     default:
       return 0;
+  }
+}
+
+/** Throws when a line of the runs (between forced breaks) is longer than `MAX_MEASURED_LINE`. */
+function refuseLongLine(runs: Run[], path: string): void {
+  const tooLong = (): RenderError =>
+    new RenderError(
+      'LAYOUT_IMPOSSIBLE',
+      `a line of this cell has more than 20,000 UTF-16 code units, too long for a content-measured (auto) column; give the column a fixed or fractional width`,
+      { path },
+    );
+  let length = 0;
+  for (const run of runs) {
+    const text = run.token ? '000' : run.text;
+    let from = 0;
+    for (let newline = text.indexOf('\n'); newline !== -1; newline = text.indexOf('\n', from)) {
+      if (length + newline - from > MAX_MEASURED_LINE) throw tooLong();
+      length = 0;
+      from = newline + 1;
+    }
+    length += text.length - from;
+    if (length > MAX_MEASURED_LINE) throw tooLong();
   }
 }
 
@@ -231,6 +290,15 @@ function layoutText(block: TextBlock, width: number, ctx: LayoutContext): Fragme
   let runs = runsOf(block, ctx);
   // Nothing visible: one empty line of the paragraph's line height.
   if (runs.every((run) => !run.token && book.visibleText(run.text).trim() === '')) runs = [];
+  const bound = ctx.textBound;
+  /**
+   * The error of a paragraph stopped for its height. A character without a glyph anywhere in it is reported
+   * first, as it is when the whole paragraph is laid out before its height counts.
+   */
+  const missingGlyphFirst = (all: Run[], { fail }: { fail: () => Error }): Error => {
+    for (const run of all) book.assertGlyphs(run.face, run.token ? DIGITS : book.visibleText(run.text).replace(/\n/g, ''));
+    return fail();
+  };
   const lines = breakLines(runs, width, {
     align: style.align,
     lineHeight: style.lineHeight,
@@ -238,6 +306,7 @@ function layoutText(block: TextBlock, width: number, ctx: LayoutContext): Fragme
     book,
     fallback: { face: faceOf(book, style), size: style.size },
     checkpoint: ctx.checkpoint,
+    ...(bound ? { bound: { ...bound, fail: () => missingGlyphFirst(runs, bound) } } : {}),
   });
 
   let tag: number | undefined;
@@ -345,7 +414,7 @@ export function stack(fragments: Fragment[]): { items: Item[]; height: number } 
 /** One unbreakable fragment: an optional frame, then the content inside the inset. */
 function layoutBox(block: Extract<Block, { type: 'box' }>, width: number, ctx: LayoutContext): Fragment[] {
   const inset = block.inset ?? 0;
-  const inner = layoutBlocks(block.content, Math.max(0, width - 2 * inset), ctx, `${ctx.path}.content`);
+  const inner = layoutBlocks(block.content, Math.max(0, width - 2 * inset), onOnePage(ctx, ctx.path), `${ctx.path}.content`);
   const content = stack(inner);
   const height = content.height + 2 * inset;
   const items: Item[] = [];
@@ -389,7 +458,7 @@ function layoutCheckbox(block: Extract<Block, { type: 'checkbox' }>, width: numb
   if (block.label) {
     const room = width - size - gap;
     if (room <= 0) throw new RenderError('LAYOUT_IMPOSSIBLE', 'a checkbox label has no room next to its square', { path: ctx.path });
-    const stacked = stack(layoutText({ type: 'paragraph', content: block.label }, room, ctx));
+    const stacked = stack(layoutText({ type: 'paragraph', content: block.label }, room, onOnePage(ctx, ctx.path)));
     if (stacked.items.length > 0) label = stacked;
   }
   const first = label?.items.find((item): item is Extract<Item, { kind: 'text' }> => item.kind === 'text');
@@ -497,9 +566,11 @@ function layoutQr(block: Extract<Block, { type: 'qr' }>, width: number, ctx: Lay
  * pagination. It makes no fragment, so it takes no space. Content that does not fit the height is an error.
  */
 function layoutPlaced(block: Extract<Block, { type: 'placed' }>, ctx: LayoutContext): void {
-  const content = stack(layoutBlocks(block.content, block.width, ctx, `${ctx.path}.content`));
-  if (content.height > block.height + EPSILON) {
-    throw new RenderError('LAYOUT_IMPOSSIBLE', 'the content of a placed block is taller than its height', { path: ctx.path });
-  }
+  const tooTall = (): RenderError =>
+    new RenderError('LAYOUT_IMPOSSIBLE', 'the content of a placed block is taller than its height', { path: ctx.path });
+  // The content takes no space in the flow: only its own height bounds it.
+  const inner: LayoutContext = { ...ctx, textBound: { height: block.height + EPSILON, fail: tooTall, contained: true } };
+  const content = stack(layoutBlocks(block.content, block.width, inner, `${ctx.path}.content`));
+  if (content.height > block.height + EPSILON) throw tooTall();
   ctx.placed.push({ pages: block.pages ?? 'first', items: content.items.map((item) => translate(item, block.x, block.y)) });
 }

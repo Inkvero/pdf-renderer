@@ -435,6 +435,63 @@ describe('writer, images', () => {
     await expect(render(documentOf([p('Text')]), { fonts, limits: { maxGradientStops: undefined, maxGradients: undefined } })).resolves.toBeDefined();
   });
 
+  it('counts the path and clip segments it writes against maxPathSegments and refuses past it', async () => {
+    // One rect of 5 segments, clipped to the view box (5 more): 10 per placement.
+    const logo = svgText('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"><rect width="40" height="20" fill="#123456"/></svg>');
+    const logos = (n: number): Block[] => Array.from({ length: n }, () => image({ asset: 'logo', maxWidth: 40, maxHeight: 20, alt: 'Logo' }));
+    await expect(render(documentOf(logos(2)), { fonts, assets: { logo }, limits: { maxPathSegments: 20 } })).resolves.toBeDefined();
+    const error = await errorOf(() => render(documentOf(logos(3)), { fonts, assets: { logo }, limits: { maxPathSegments: 29 } }));
+    expect(error.code).toBe('LIMIT_EXCEEDED');
+    expect(error.details).toEqual({ limit: 'maxPathSegments', value: 29 });
+  });
+
+  it('sets a clip shared by consecutive shapes once and counts it once', async () => {
+    // Three rects of 5 segments, all clipped to the view box: 5 for the clip and 15 for the shapes.
+    const logo = svgText(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"><rect width="10" height="20" fill="#ff0000"/><rect x="10" width="10" height="20" fill="#00ff00" stroke="#000000"/><rect x="20" width="10" height="20" fill="#0000ff"/></svg>',
+    );
+    const doc = documentOf([image({ asset: 'logo', maxWidth: 40, maxHeight: 20, alt: 'Logo' })]);
+    const { pdf } = await render(doc, { fonts, assets: { logo }, limits: { maxPathSegments: 20 } });
+    const content = streamsOf(pdf);
+    expect(content.match(/W n\n/g)).toHaveLength(1);
+    expect(content.match(/^q$/gm)!.length).toBe(content.match(/^Q$/gm)!.length);
+    // One graphics state for the clip, and one inside it for each shape.
+    expect(content.match(/^q$/gm)).toHaveLength(4);
+    const error = await errorOf(() => render(doc, { fonts, assets: { logo }, limits: { maxPathSegments: 19 } }));
+    expect(error.details).toEqual({ limit: 'maxPathSegments', value: 19 });
+  });
+
+  it('sets the clip for each shape when the shapes have different transforms or clips', async () => {
+    const logo = svgText(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"><clipPath id="c"><rect width="15" height="20"/></clipPath><rect width="10" height="20" fill="#ff0000"/><rect width="10" height="20" fill="#00ff00" transform="translate(10 0)"/><rect x="20" width="10" height="20" fill="#0000ff" clip-path="url(#c)"/></svg>',
+    );
+    const { pdf } = await render(documentOf([image({ asset: 'logo', maxWidth: 40, maxHeight: 20, alt: 'Logo' })]), { fonts, assets: { logo } });
+    // The view box for each of the three, and the clip path of the third.
+    expect(streamsOf(pdf).match(/W n\n/g)).toHaveLength(4);
+  });
+
+  it('counts a footer logo once per page against maxPathSegments', async () => {
+    const logo = svgText('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"><rect width="40" height="20" fill="#123456"/></svg>');
+    const footer = { offset: 5, content: [image({ asset: 'logo', maxWidth: 20, maxHeight: 10, alt: 'Logo' })] };
+    const page = { footer, margins: { top: 20, right: 20, bottom: 30, left: 20 } };
+    const pages = (n: number): Block[] => Array.from({ length: n }, (_, i) => (i === 0 ? [p('Seite')] : [pageBreakBlock(), p('Seite')])).flat();
+    const options = { fonts, assets: { logo }, limits: { maxPathSegments: 30 } };
+    expect((await render(documentOf(pages(3), page), options)).pageCount).toBe(3);
+    const error = await errorOf(() => render(documentOf(pages(4), page), options));
+    expect(error.details).toEqual({ limit: 'maxPathSegments', value: 30 });
+  });
+
+  it('allows 250000 path segments by default', { timeout: 60_000 }, async () => {
+    // One path of 24,995 segments and the view box as its clip: 25,000 per placement.
+    const d = `M0 0${' L1 1'.repeat(24_994)}`;
+    const logo = svgText(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2"><path d="${d}" fill="none" stroke="#123456"/></svg>`);
+    const logos = (n: number): Block[] => Array.from({ length: n }, () => image({ asset: 'logo', maxWidth: 10, maxHeight: 10, alt: 'Logo' }));
+    await expect(render(documentOf(logos(10)), { fonts, assets: { logo } })).resolves.toBeDefined();
+    const error = await errorOf(() => render(documentOf(logos(11)), { fonts, assets: { logo } }));
+    expect(error.code).toBe('LIMIT_EXCEEDED');
+    expect(error.details).toEqual({ limit: 'maxPathSegments', value: 250_000 });
+  });
+
   it('gives the same bytes for the same input', async () => {
     const make = async (): Promise<Uint8Array> =>
       (await render(documentOf([image({ asset: 'logo', maxWidth: 100, maxHeight: 50, alt: 'Logo' }), image({ asset: 'bild', maxWidth: 40, maxHeight: 20, alt: 'Bild' }), qr({ payload: 'ABC', size: 40, alt: 'Code' })]), {

@@ -9,6 +9,7 @@ import type { Guard } from './guard.ts';
 import { sha256 } from './hash.ts';
 import type { Item, LaidOut, Paint, TagRef } from './layout/items.ts';
 import { parsePath } from './path.ts';
+import type { PathCommand } from './path.ts';
 import type { Writer, WriterMeta } from './writer.ts';
 
 const ARTIFACT_TYPES = { layout: 'Layout', pagination: 'Pagination' } as const;
@@ -61,9 +62,9 @@ class Images {
   }
 }
 
-/** Adds normalised path data to the current path. */
-const trace = (doc: PDFDocument, d: string): void => {
-  for (const { op, points: p } of parsePath(d)) {
+/** Adds path commands to the current path. */
+const trace = (doc: PDFDocument, commands: PathCommand[]): void => {
+  for (const { op, points: p } of commands) {
     if (op === 'M') doc.moveTo(p[0]!, p[1]!);
     else if (op === 'L') doc.lineTo(p[0]!, p[1]!);
     else if (op === 'C') doc.bezierCurveTo(p[0]!, p[1]!, p[2]!, p[3]!, p[4]!, p[5]!);
@@ -110,17 +111,41 @@ const paintOf = (doc: PDFDocument, shared: Shared, paint: Paint, transform: numb
   return gradient;
 };
 
-const drawPath = (doc: PDFDocument, shared: Shared, item: Extract<Item, { kind: 'path' }>): void => {
-  const { fill, stroke } = item;
-  if (!fill && !stroke) return;
-  doc.save();
+type PathItem = Extract<Item, { kind: 'path' }>;
+
+/** The clip paths of an item read back into commands. */
+const clipsOf = (item: PathItem): { commands: PathCommand[]; rule: 'nonzero' | 'evenodd' }[] =>
+  (item.clip ?? []).map(({ d, rule }) => ({ commands: parsePath(d), rule }));
+
+/**
+ * Charges `n` segments of path data to the document's budget before they are written; past it,
+ * `LIMIT_EXCEEDED`, with nothing of the item written.
+ */
+const spend = (shared: Shared, n: number): void => {
+  const { budget } = shared;
+  if (budget.segments + n > budget.maxSegments) {
+    throw new RenderError('LIMIT_EXCEEDED', `the document needs more than ${budget.maxSegments} path segments`, {
+      limit: 'maxPathSegments',
+      value: budget.maxSegments,
+    });
+  }
+  budget.segments += n;
+};
+
+/** Sets the item's transform and its clip paths, which stay in force until the next restore. */
+const enter = (doc: PDFDocument, item: PathItem, clips: ReturnType<typeof clipsOf>): void => {
   const [a = 1, b = 0, c = 0, d = 1, e = 0, f = 0] = item.transform;
   doc.transform(a, b, c, d, e, f);
-  for (const clip of item.clip ?? []) {
-    trace(doc, clip.d);
+  for (const clip of clips) {
+    trace(doc, clip.commands);
     doc.clip(clip.rule);
   }
-  trace(doc, item.d);
+};
+
+/** The item's own path, stroke settings and paint, in the coordinates and clip already set. */
+const paintPath = (doc: PDFDocument, shared: Shared, item: PathItem, commands: PathCommand[]): void => {
+  const { fill, stroke } = item;
+  trace(doc, commands);
   const rule = item.fillRule ?? 'nonzero';
   if (stroke) {
     doc.lineWidth(stroke.width);
@@ -132,19 +157,122 @@ const drawPath = (doc: PDFDocument, shared: Shared, item: Extract<Item, { kind: 
   if (fill && stroke) doc.fillAndStroke(paint(fill), paint(stroke.color), rule);
   else if (fill) doc.fill(paint(fill), rule);
   else doc.stroke(paint(stroke!.color));
+};
+
+const isDrawn = (item: Item): item is PathItem => item.kind === 'path' && (Boolean(item.fill) || Boolean(item.stroke));
+
+/** Same transform and same, non-empty clip paths: the clip set for one holds for the other. */
+const sameClip = (a: PathItem, b: PathItem): boolean => {
+  const [ca = [], cb = []] = [a.clip, b.clip];
+  return (
+    ca.length > 0 &&
+    ca.length === cb.length &&
+    a.transform.length === b.transform.length &&
+    a.transform.every((v, k) => v === b.transform[k]) &&
+    ca.every((clip, k) => clip.d === cb[k]!.d && clip.rule === cb[k]!.rule)
+  );
+};
+
+const drawPath = (doc: PDFDocument, shared: Shared, item: PathItem): void => {
+  if (!isDrawn(item)) return;
+  const clips = clipsOf(item);
+  const commands = parsePath(item.d);
+  spend(shared, commands.length + clips.reduce((n, clip) => n + clip.commands.length, 0));
+  doc.save();
+  enter(doc, item, clips);
+  paintPath(doc, shared, item, commands);
   doc.restore();
 };
+
+/**
+ * Draws consecutive drawn paths with the same transform and clip (the shapes of one SVG drawing, clipped
+ * to its view box or to a clip path of their group) with that transform and clip set once, each shape in
+ * a graphics state of its own inside it. What is painted is the same as when each sets them itself.
+ */
+const drawClipRun = (doc: PDFDocument, shared: Shared, items: PathItem[]): void => {
+  const clips = clipsOf(items[0]!);
+  let commands = parsePath(items[0]!.d);
+  spend(shared, commands.length + clips.reduce((n, clip) => n + clip.commands.length, 0));
+  doc.save();
+  enter(doc, items[0]!, clips);
+  items.forEach((item, k) => {
+    if (k > 0) {
+      shared.checkpoint();
+      commands = parsePath(item.d);
+      spend(shared, commands.length);
+    }
+    doc.save();
+    paintPath(doc, shared, item, commands);
+    doc.restore();
+  });
+  doc.restore();
+};
+
+/** The part of pdfkit's embedded font that lays out text: fontkit's run, scaled to the font's units. */
+interface LayoutFont {
+  layoutRun(text: string, features?: string[]): unknown;
+}
+
+/**
+ * Written against pdfkit 0.21.0. pdfkit lays out every drawn text three times with fontkit (once to encode
+ * its glyphs, twice to measure it), and with OpenType features it caches nothing. Each embedded font of the
+ * document gets a memory of its last layout, keyed on the text and the features, so the second and third
+ * layouts of the same text are the first one again; pdfkit only reads a layout, so the bytes do not change.
+ * The memory relies on pdfkit's private `_font` and `layoutRun`: where they are missing or behave
+ * otherwise, nothing is installed and text is drawn as without it, only slower. Exported for tests.
+ * @internal
+ */
+export class LayoutMemory {
+  /** The fonts given a memory, with what puts each back as it was. */
+  private readonly installed = new Map<object, () => void>();
+
+  /** Gives the current font of `doc` its memory, once per font. */
+  install(doc: PDFDocument): void {
+    const font = (doc as unknown as { _font?: unknown })._font as Partial<LayoutFont> | null | undefined;
+    if (typeof font !== 'object' || font === null || this.installed.has(font)) return;
+    const original = font.layoutRun;
+    if (typeof original !== 'function' || Object.hasOwn(font, 'layoutRun')) {
+      this.installed.set(font, () => {});
+      return;
+    }
+    let last: { text: string; features: string | undefined; run: unknown } | undefined;
+    let working = true;
+    font.layoutRun = (text: string, features?: string[]): unknown => {
+      const key = features === undefined ? undefined : JSON.stringify(features);
+      if (working && last !== undefined && last.text === text && last.features === key) return last.run;
+      const run: unknown = original.call(font, text, features);
+      const shaped = run as { glyphs?: unknown; positions?: unknown } | null;
+      // Anything but the expected layout is passed on as it is and never remembered.
+      working = working && typeof shaped === 'object' && shaped !== null && Array.isArray(shaped.glyphs) && Array.isArray(shaped.positions);
+      last = working ? { text, features: key, run } : undefined;
+      return run;
+    };
+    this.installed.set(font, () => {
+      delete (font as { layoutRun?: unknown }).layoutRun;
+      last = undefined;
+    });
+  }
+
+  /** Puts every font back and forgets every layout. */
+  clear(): void {
+    for (const restore of this.installed.values()) restore();
+    this.installed.clear();
+  }
+}
 
 /** A rect drawn as a plain fill: these are batched, so that touching rectangles leave no seam between them. */
 const isPlainFill = (item: Item): item is Extract<Item, { kind: 'rect' }> & { fill: string } =>
   item.kind === 'rect' && item.fill !== undefined && !item.stroke && !item.radius;
 
-/** Gradients and their stops made so far in the document, and the limits on both. */
-interface GradientBudget {
+/** Gradients, their stops and path segments written so far in the document, and the limits on them. */
+interface DrawingBudget {
   gradients: number;
   stops: number;
   maxGradients: number;
   maxStops: number;
+  /** Segments of path data written, of the paths of SVG drawings and of their clip paths. */
+  segments: number;
+  maxSegments: number;
 }
 
 /**
@@ -154,9 +282,11 @@ interface GradientBudget {
 interface Shared {
   images: Images;
   gradients: Gradients;
-  budget: GradientBudget;
+  budget: DrawingBudget;
   /** Called for every item drawn; throws to stop on a time limit or an abort. */
   checkpoint: () => void;
+  /** Reuses pdfkit's layout of a drawn text (see `LayoutMemory`); absent when switched off. */
+  layouts: LayoutMemory | undefined;
 }
 
 const draw = (doc: PDFDocument, shared: Shared, item: Item): void => {
@@ -165,6 +295,7 @@ const draw = (doc: PDFDocument, shared: Shared, item: Item): void => {
       if (item.text === '') return;
       // With the alphabetic baseline pdfkit puts the baseline exactly at y; no ascent conversion needed.
       doc.font(item.face.key).fontSize(item.size).fillColor(item.color);
+      shared.layouts?.install(doc);
       doc.text(item.text, item.x, item.baseline, { lineBreak: false, features: item.features, baseline: 'alphabetic' });
       return;
     case 'rect': {
@@ -196,6 +327,7 @@ const draw = (doc: PDFDocument, shared: Shared, item: Item): void => {
 /**
  * Draws a run of items. Consecutive plain filled rects of one colour (the modules of a QR code) are filled
  * as one path: separate fills of touching rectangles show hairline gaps when rasterised with anti-aliasing.
+ * Consecutive paths with the same transform and clip are drawn with the clip set once.
  */
 const drawAll = (doc: PDFDocument, shared: Shared, items: Item[]): void => {
   for (let i = 0; i < items.length; ) {
@@ -208,8 +340,14 @@ const drawAll = (doc: PDFDocument, shared: Shared, items: Item[]): void => {
         if (!isPlainFill(next) || next.fill !== item.fill) break;
         j += 1;
       }
+    } else if (isDrawn(item)) {
+      while (j < items.length) {
+        const next = items[j]!;
+        if (!isDrawn(next) || !sameClip(item, next)) break;
+        j += 1;
+      }
     }
-    if (j - i > 1) {
+    if (j - i > 1 && isPlainFill(item)) {
       doc.save();
       for (const rect of items.slice(i, j) as Extract<Item, { kind: 'rect' }>[]) {
         shared.checkpoint();
@@ -217,6 +355,8 @@ const drawAll = (doc: PDFDocument, shared: Shared, items: Item[]): void => {
       }
       doc.fill((item as { fill: string }).fill);
       doc.restore();
+    } else if (j - i > 1) {
+      drawClipRun(doc, shared, items.slice(i, j) as PathItem[]);
     } else {
       draw(doc, shared, item);
     }
@@ -228,17 +368,24 @@ const drawAll = (doc: PDFDocument, shared: Shared, items: Item[]): void => {
 export class PdfkitWriter implements Writer {
   private readonly maxGradientStops: number;
   private readonly maxGradients: number;
+  private readonly maxPathSegments: number;
   private readonly guard: Guard | undefined;
+  private readonly reuseLayouts: boolean;
 
   /**
-   * `maxGradientStops` and `maxGradients`: the gradient stops and the gradients the PDF may hold in all;
-   * past either, `LIMIT_EXCEEDED`. `guard`: checked for every item and structure element, and given a
-   * chance to pause after every page.
+   * `maxGradientStops`, `maxGradients` and `maxPathSegments`: the gradient stops, the gradients and the
+   * segments of path data (of SVG paths and their clip paths) the PDF may hold in all; past any,
+   * `LIMIT_EXCEEDED`. `guard`: checked for every item and structure element, and given a chance to pause
+   * after every page. `reuseLayouts: false` switches the layout memory off (see `LayoutMemory`), for tests.
    */
-  constructor(options: { maxGradientStops?: number; maxGradients?: number; guard?: Guard } = {}) {
+  constructor(
+    options: { maxGradientStops?: number; maxGradients?: number; maxPathSegments?: number; guard?: Guard; reuseLayouts?: boolean } = {},
+  ) {
     this.maxGradientStops = options.maxGradientStops ?? Infinity;
     this.maxGradients = options.maxGradients ?? Infinity;
+    this.maxPathSegments = options.maxPathSegments ?? Infinity;
     this.guard = options.guard;
+    this.reuseLayouts = options.reuseLayouts ?? true;
   }
 
   async write(laidOut: LaidOut, meta: WriterMeta): Promise<Uint8Array> {
@@ -320,26 +467,39 @@ export class PdfkitWriter implements Writer {
     }
 
     const images = new Images(doc);
-    const budget: GradientBudget = { gradients: 0, stops: 0, maxGradients: this.maxGradients, maxStops: this.maxGradientStops };
-    for (const page of laidOut.pages) {
-      doc.addPage({ size: [page.width, page.height], margin: 0 });
-      const shared: Shared = { images, gradients: new Map(), budget, checkpoint };
-      for (const group of groupByRef(page.items)) {
-        const ref = group[0]!;
-        if ('tag' in ref) {
-          const { type, element } = elements.get(ref.tag)!;
-          const content = doc.markStructureContent(type);
-          drawAll(doc, shared, group);
-          doc.endMarkedContent();
-          element.add(content);
-        } else {
-          doc.markContent('Artifact', { type: ARTIFACT_TYPES[ref.artifact] });
-          drawAll(doc, shared, group);
-          doc.endMarkedContent();
+    const layouts = this.reuseLayouts ? new LayoutMemory() : undefined;
+    const budget: DrawingBudget = {
+      gradients: 0,
+      stops: 0,
+      maxGradients: this.maxGradients,
+      maxStops: this.maxGradientStops,
+      segments: 0,
+      maxSegments: this.maxPathSegments,
+    };
+    try {
+      for (const page of laidOut.pages) {
+        doc.addPage({ size: [page.width, page.height], margin: 0 });
+        const shared: Shared = { images, gradients: new Map(), budget, checkpoint, layouts };
+        for (const group of groupByRef(page.items)) {
+          const ref = group[0]!;
+          if ('tag' in ref) {
+            const { type, element } = elements.get(ref.tag)!;
+            const content = doc.markStructureContent(type);
+            drawAll(doc, shared, group);
+            doc.endMarkedContent();
+            element.add(content);
+          } else {
+            doc.markContent('Artifact', { type: ARTIFACT_TYPES[ref.artifact] });
+            drawAll(doc, shared, group);
+            doc.endMarkedContent();
+          }
         }
+        const pause = this.guard?.pause();
+        if (pause) await pause;
       }
-      const pause = this.guard?.pause();
-      if (pause) await pause;
+    } finally {
+      // Every font as pdfkit made it, and no layout kept, whether the drawing ended or stopped.
+      layouts?.clear();
     }
 
     for (const tag of laidOut.tags) if (tag.parent === null) elements.get(tag.id)!.element.end();

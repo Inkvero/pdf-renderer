@@ -33,6 +33,22 @@ const INVISIBLE_CHAR = /[\u00ad\u200b-\u200d\u2060]/;
 // oxlint-disable-next-line no-control-regex -- control characters are exactly what it looks for
 const CONTROL_CHAR = /[\u0000-\u0009\u000b-\u001f]/;
 
+/**
+ * The most characters (UTF-16 code units of visible text) handed to the shaper in one call. Shaping takes
+ * about 8 microseconds and, while it runs, about 1 KB of memory per character, so one call stays under
+ * about 35 ms and a few MB; a line of text is far shorter (line breaking keeps every line under half of
+ * this). More is an internal error: every caller measures longer text in bounded pieces or not at all.
+ */
+export const MAX_SHAPED = 4096;
+
+/**
+ * Code units of keys (face, size, features and text) kept in the widths a font book remembers, in two
+ * generations of half as much each; past it the book forgets the widths used least recently. About a
+ * million: a few MB, whatever the size of the input, and enough that a 200-page document rarely shapes a
+ * word twice.
+ */
+const MAX_REMEMBERED = 1 << 20;
+
 const keyOf = (family: string, weight: number, italic: boolean): string =>
   `${family}-${weight}-${italic ? 'italic' : 'normal'}`;
 
@@ -55,12 +71,48 @@ const parse = (input: FontInput): Font => {
   return parsed;
 };
 
-/** Registered faces, with measuring and glyph checks. Holds no state that changes while measuring. */
+export interface FontBookOptions {
+  checkpoint?: () => void;
+  /**
+   * The bound on remembered text, replaced for tests.
+   * @internal
+   */
+  remember?: number;
+  /**
+   * Characters the book may hand to the shaper in all; past it, `LIMIT_EXCEEDED` with
+   * `{ limit: 'maxShapedCharacters', value }`. Set by `render` from its limits.
+   * @internal
+   */
+  maxShapedCharacters?: number;
+}
+
+/**
+ * Registered faces, with measuring and glyph checks. Remembers the widths it has measured, so the same
+ * text in the same style is shaped once; that memory is bounded and changes no result. Made once per
+ * render, so renders share nothing.
+ */
 export class FontBook {
   readonly #faces = new Map<string, Face>();
+  /**
+   * Widths by face (its number in `#faceIds`), size, features and visible text, in two generations: new
+   * widths go into `#recent`; when its keys pass half the bound it becomes `#older` and the old `#older` is
+   * forgotten. A width found in `#older` is copied into `#recent`, so widths in use stay and the least
+   * recently used go, with constant work per measurement.
+   */
+  #recent = new Map<string, number>();
+  #older = new Map<string, number>();
+  readonly #faceIds = new Map<Face, number>();
+  /** Code units of the keys held in `#recent`. */
+  #remembered = 0;
+  readonly #maxRemembered: number;
+  /** Characters handed to the shaper so far, and the most this render may hand to it. */
+  #shaped = 0;
+  readonly #maxShaped: number;
 
   /** `checkpoint` is called before each font is read, and may throw to stop. */
-  constructor(fonts: FontInput[], options: { checkpoint?: () => void } = {}) {
+  constructor(fonts: FontInput[], options: FontBookOptions = {}) {
+    this.#maxRemembered = options.remember ?? MAX_REMEMBERED;
+    this.#maxShaped = options.maxShapedCharacters ?? Infinity;
     for (const input of fonts) {
       options.checkpoint?.();
       const key = keyOf(input.family, input.weight, input.style === 'italic');
@@ -98,11 +150,56 @@ export class FontBook {
   measure(face: Face, text: string, size: number, features: string[] = []): number {
     const visible = this.visibleText(text);
     if (visible === '') return 0;
+    if (visible.length > MAX_SHAPED) {
+      throw new Error(`internal error: ${visible.length} characters handed to the shaper at once, more than ${MAX_SHAPED}`);
+    }
+    let faceId = this.#faceIds.get(face);
+    if (faceId === undefined) {
+      faceId = this.#faceIds.size;
+      this.#faceIds.set(face, faceId);
+    }
+    // No part before the text holds a NUL (JSON escapes it), so the key names one measurement.
+    const key = `${faceId}\0${Object.is(size, -0) ? '-0' : size}\0${JSON.stringify(features)}\0${visible}`;
+    const recent = this.#recent.get(key);
+    if (recent !== undefined) return recent;
+    const older = this.#older.get(key);
+    if (older !== undefined) {
+      this.#remember(key, older);
+      return older;
+    }
+    this.#shaped += visible.length;
+    if (this.#shaped > this.#maxShaped) {
+      throw new RenderError('LIMIT_EXCEEDED', `the render needs to shape more than ${this.#maxShaped} characters`, {
+        limit: 'maxShapedCharacters',
+        value: this.#maxShaped,
+      });
+    }
     const font = face._font as Font;
     const run = font.layout(visible, features.length > 0 ? features : undefined);
     let units = 0;
     for (const position of run.positions) units += position.xAdvance;
-    return (units / font.unitsPerEm) * size;
+    const width = (units / font.unitsPerEm) * size;
+    this.#remember(key, width);
+    return width;
+  }
+
+  /** Puts a width into the recent generation, and starts a new one when it holds half the bound. */
+  #remember(key: string, width: number): void {
+    this.#recent.set(key, width);
+    this.#remembered += key.length;
+    if (this.#remembered * 2 > this.#maxRemembered) {
+      this.#older = this.#recent;
+      this.#recent = new Map();
+      this.#remembered = 0;
+    }
+  }
+
+  /**
+   * Whether `measure` gives a number (never NaN) for every text at every finite size in this face.
+   * @internal
+   */
+  measuresFinite(face: Face): boolean {
+    return (face._font as Font).unitsPerEm > 0;
   }
 
   /**

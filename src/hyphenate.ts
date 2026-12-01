@@ -7,13 +7,47 @@ import enUs from 'hyphen/patterns/en-us.js';
 import hr from 'hyphen/patterns/hr.js';
 import tr from 'hyphen/patterns/tr.js';
 
+// The hyphenators below are made once per process and shared by every render, including renders that run
+// at the same time. That cannot change a result: each call is synchronous and complete, the points of a
+// word depend only on the word and the patterns, and what a hyphenator remembers (its cache of words, made
+// anew after `RENEW_AFTER` code units, with a private copy of the exceptions) only saves work.
+
 /** Inserted by the hyphenator at each point; a private-use character that real words do not contain. */
 const MARK = '';
 
-const make = (patterns: unknown): ((text: string) => string) =>
-  createHyphenator(patterns, { hyphenChar: MARK, html: false });
+/**
+ * Code units of words a hyphenator is given before it is made anew. The package remembers every word it has
+ * hyphenated, and its markers, for as long as the hyphenator lives; making a hyphenator takes microseconds,
+ * so starting afresh keeps that memory to a few hundred kilobytes per language.
+ */
+const RENEW_AFTER = 20_000;
 
-const hyphenators = new Map<string, (text: string) => string>([
+/** Pattern data as the package ships it: levels, a trie, and optional exceptions (markers by word). */
+type Patterns = [unknown, unknown, Record<string, number[]>?];
+
+/**
+ * A hyphenator for `patterns` that is made anew after `RENEW_AFTER` code units of words. Each hyphenator
+ * gets its own copy of the exceptions, taken when this module loads: the package adds every word it
+ * hyphenates to the exceptions object it is given, which would otherwise be the shared pattern data.
+ */
+const make = (patterns: unknown): ((word: string) => string) => {
+  const [levels, trie, exceptions] = patterns as Patterns;
+  const original = exceptions ? { ...exceptions } : undefined;
+  const create = (): ((text: string) => string) =>
+    createHyphenator([levels, trie, original ? { ...original } : undefined], { hyphenChar: MARK, html: false });
+  let hyphenate = create();
+  let given = 0;
+  return (word) => {
+    given += word.length;
+    if (given > RENEW_AFTER) {
+      hyphenate = create();
+      given = word.length;
+    }
+    return hyphenate(word);
+  };
+};
+
+const hyphenators = new Map<string, (word: string) => string>([
   ['de', make(de)],
   ['en', make(enUs)],
   ['tr', make(tr)],

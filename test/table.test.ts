@@ -1,11 +1,11 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { RenderError } from '../src/errors.ts';
-import { FontBook } from '../src/fonts.ts';
+import { FontBook, MAX_SHAPED } from '../src/fonts.ts';
 import { grid, group, pageCount, pageNumber, paragraph, render, section, table } from '../src/index.ts';
-import { createLayoutContext } from '../src/layout/blocks.ts';
+import { createLayoutContext, naturalWidth } from '../src/layout/blocks.ts';
 import type { Item, LaidOut, Page } from '../src/layout/items.ts';
 import { paginate } from '../src/layout/paginate.ts';
 import type { Block, Column, PageSetup } from '../src/tree.ts';
@@ -147,6 +147,91 @@ describe('table, columns', () => {
     expect(alphaLines.size).toBeGreaterThan(1);
     // The fixed column keeps its width.
     expect(find(page, 'Erste').x).toBeCloseTo(50 + 80 + 2, 9);
+  });
+
+  /** A single line of exactly `length` characters made of one recognisable word. */
+  const longLine = (length: number): string => 'Zellenwort '.repeat(Math.ceil(length / 11)).slice(0, length - 1) + 'x';
+
+  it('refuses a cell line over 20,000 characters in an auto column before shaping any of it', () => {
+    const proto = Object.getPrototypeOf(book.face('Inter', 400, false)._font) as { layout: (text: string, ...rest: unknown[]) => unknown };
+    const layout = proto.layout;
+    const shaped: string[] = [];
+    const spy = vi.spyOn(proto, 'layout').mockImplementation(function (this: unknown, text: string, ...rest: unknown[]) {
+      shaped.push(text);
+      return layout.call(this, text, ...rest);
+    });
+    const cell = paragraph(['Kurz\n', longLine(20_001)]);
+    const error = layoutError(() => lay([table({ columns: [{ width: 80 }, { auto: true }], header: [[p('A'), p('B')]], rows: [[p('Wert'), cell]] })]));
+    spy.mockRestore();
+    expect(error.code).toBe('LAYOUT_IMPOSSIBLE');
+    expect(error.details).toEqual({ path: 'content[0].rows[0][1]' });
+    expect(error.message).toMatch(/fixed or fractional width/);
+    expect(shaped.some((text) => text.includes('Zellenwort'))).toBe(false);
+  });
+
+  /** A single line of `length` code units: words of random letters, so that no part repeats. */
+  const wordsLine = (length: number, seed = 1): string => {
+    let state = seed;
+    const next = (): number => {
+      state = (state * 1103515245 + 12345) % 2147483648;
+      return state / 2147483648;
+    };
+    let out = '';
+    while (out.length < length) {
+      const word = Array.from({ length: 3 + Math.floor(next() * 8) }, () => String.fromCharCode(97 + Math.floor(next() * 26))).join('');
+      out += out === '' ? word : ` ${word}`;
+    }
+    return out.slice(0, length - 1) + 'x';
+  };
+  /** The width of the whole text shaped at once, with fontkit directly (the font book refuses long texts). */
+  const wholeWidth = (text: string, size: number): number => {
+    const font = book.face('Inter', 400, false)._font as { layout: (t: string) => { positions: { xAdvance: number }[] }; unitsPerEm: number };
+    const units = font.layout(text).positions.reduce((sum, position) => sum + position.xAdvance, 0);
+    return (units / font.unitsPerEm) * size;
+  };
+
+  it('gives the exact width of a line of up to 2,048 code units, and within 0.5 % of it above', () => {
+    const doc = validateDocument(documentOf([]));
+    const ctx = { ...createLayoutContext(doc, book), path: 'content[0].rows[0][1]' };
+    for (const length of [1_500, 2_047, 2_048, 2_049, 3_000, 20_000]) {
+      const line = wordsLine(length);
+      const natural = naturalWidth(paragraph([line, '\nKurz']), ctx, true);
+      const whole = wholeWidth(line, 10);
+      if (length <= 2_048) expect(natural, `${length} code units`).toBe(book.measure(book.face('Inter', 400, false), line, 10));
+      else expect(Math.abs(natural - whole) / whole, `${length} code units`).toBeLessThan(0.005);
+    }
+  });
+
+  it('shares an A4 body between two auto columns of a 3,000- and a 1,500-unit line by their widths', () => {
+    const [long, short] = [wordsLine(3_000, 2), wordsLine(1_500, 3)];
+    const style = { font: 'Inter', size: 6, lineHeight: 7, spaceAfter: 0 };
+    const laidOut = lay([table({ columns: [{ auto: true }, { auto: true }], rows: [[p(long), p(short)]] })], A4, style);
+    const inset = 2;
+    const room = A4.width - A4.margins.left - A4.margins.right;
+    const [n1, n2] = [wholeWidth(long, 6), wholeWidth(short, 6)];
+    const shrink = room / (n1 + 2 * inset + n2 + 2 * inset);
+    const first = (n1 + 2 * inset) * shrink;
+    // The second column starts where the first ends, its text one inset further.
+    const second = Math.min(...textsOf(laidOut.pages[0]!).filter((t) => t.x > A4.margins.left + 10).map((t) => t.x));
+    expect(Math.abs(second - (A4.margins.left + first + inset)) / first).toBeLessThan(0.005);
+  });
+
+  it('measures a huge single-line cell in an auto column in calls of bounded size, each character about once', () => {
+    const proto = Object.getPrototypeOf(book.face('Inter', 400, false)._font) as { layout: (text: string, ...rest: unknown[]) => unknown };
+    const layout = proto.layout;
+    let largest = 0;
+    let chars = 0;
+    const spy = vi.spyOn(proto, 'layout').mockImplementation(function (this: unknown, text: string, ...rest: unknown[]) {
+      largest = Math.max(largest, text.length);
+      chars += text.length;
+      return layout.call(this, text, ...rest);
+    });
+    const cell = Array.from({ length: 10_000 }, (_, i) => `wort${i}`).join('');
+    const error = layoutError(() => lay([table({ columns: [{ width: 80 }, { auto: true }], rows: [[p('Wert'), p(cell)]] })]));
+    spy.mockRestore();
+    expect(error.code).toBe('LAYOUT_IMPOSSIBLE');
+    expect(largest).toBeLessThanOrEqual(MAX_SHAPED);
+    expect(chars).toBeLessThanOrEqual(3 * cell.length);
   });
 
   it('throws LAYOUT_IMPOSSIBLE with the table path when fixed columns alone are too wide', () => {

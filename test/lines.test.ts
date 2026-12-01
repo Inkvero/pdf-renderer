@@ -1,7 +1,9 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { FontBook } from '../src/fonts.ts';
 import type { Face } from '../src/fonts.ts';
@@ -140,19 +142,33 @@ describe('breakLines', () => {
     expect(lines[0]!.height).toBeCloseTo(12 * 1.2, 9);
   });
 
-  it('never splits at a no-break space (U+00A0) or a narrow no-break space (U+202F)', () => {
-    for (const nbsp of [' ', ' ']) {
+  it('never splits at a no-break space (U+00A0) or a narrow no-break space (U+202F) where the group fits on a line', () => {
+    for (const nbsp of ['\u00a0', '\u202f']) {
       const text = `Summe 10${nbsp}000 EUR`;
-      for (let w = 1; w <= 120; w += 1) {
-        const lines = lay([run(text)], w);
-        const joined = lines.map(textOf);
+      const group = width(`10${nbsp}000`);
+      for (let w = Math.ceil(group); w <= 120; w += 1) {
+        const joined = lay([run(text)], w).map(textOf);
         expect(joined.join('|')).not.toContain(`10${nbsp}|`);
         expect(joined.join('|')).not.toContain(`|${nbsp}`);
-        if (w >= width(`10${nbsp}000`)) {
-          expect(joined.some((t) => t.includes(`10${nbsp}000`))).toBe(true);
-        }
+        expect(joined.some((t) => t.includes(`10${nbsp}000`))).toBe(true);
       }
     }
+  });
+
+  it('keeps a no-break group that fits exactly on one line', () => {
+    const group = 'Summe\u00a010\u00a0000\u00a0EUR';
+    const lines = lay([run(`Text ${group}`)], width(group));
+    expect(lines.map(textOf)).toEqual(['Text', group]);
+  });
+
+  it('cuts a no-break group wider than a line of its own at the line width, without a hyphen', () => {
+    const group = 'Summe\u00a010\u00a0000\u00a0EUR';
+    const max = width(group) - 1;
+    const lines = lay([run(`Text ${group}`)], max);
+    expect(lines.length).toBe(3);
+    for (const line of lines) expect(line.width).toBeLessThanOrEqual(max);
+    expect(lines.map(textOf).join('')).toBe(`Text${group}`);
+    expect(lines.some((l) => textOf(l).endsWith('-'))).toBe(false);
   });
 
   it('splits a 200-character token with no break opportunity so that every line fits', () => {
@@ -163,6 +179,17 @@ describe('breakLines', () => {
       for (const line of lines) expect(line.width).toBeLessThanOrEqual(50);
       expect(lines.map((l) => textOf(l).replace(/-$/, '')).join('')).toBe(token);
     }
+  });
+
+  it('cuts a word longer than 1,000 code units without hyphenating it, and hyphenates what is left once shorter', () => {
+    const word = 'Betriebskostenabrechnung'.repeat(42);
+    expect(word.length).toBeGreaterThan(1000);
+    const lines = lay([run(word)], 120, { hyphenate: true });
+    expect(textOf(lines[0]!)).not.toMatch(/-$/);
+    expect(lines.slice(1).some((line) => textOf(line).endsWith('-'))).toBe(true);
+    expect(lines.map((l) => textOf(l).replace(/-$/, '')).join('')).toBe(word);
+    const shorter = lay([run(word.slice(0, 960))], 120, { hyphenate: true });
+    expect(textOf(shorter[0]!)).toMatch(/-$/);
   });
 
   it('places one code point per line at maxWidth 1, and terminates at maxWidth 0', () => {
@@ -205,6 +232,13 @@ describe('breakLines', () => {
     expect(narrow.slice(1).map(textOf).join('')).toBe('kosten');
     const wide = lay([run(text)], 200, { hyphenate: false });
     expect(wide.map(textOf)).toEqual(['Nebenkosten']);
+  });
+
+  it('takes the next piece when a soft-hyphen break fails only because of its hyphen', () => {
+    // The hyphen is wider than the letter after the soft hyphen: "ab-" does not fit where "abi" does.
+    expect(width('ab-')).toBeGreaterThan(width('abi'));
+    const lines = lay([run('ab\u00adi cd')], width('abi'));
+    expect(lines.map(textOf)).toEqual(['abi', 'cd']);
   });
 
   it('does not break a word that spans two runs at the run boundary', () => {
@@ -301,5 +335,31 @@ describe('hyphenationPoints', () => {
 
   it('gives offsets into the word as passed, punctuation included', () => {
     expect(hyphenationPoints('(Betriebskosten),', 'de')).toEqual([3, 9, 12]);
+  });
+});
+
+describe('hyphenation memory', () => {
+  const script = fileURLToPath(new URL('./support/hyphen-memory.ts', import.meta.url));
+  const flags = process.features.typescript ? ['--no-warnings'] : ['--no-warnings', '--experimental-strip-types'];
+
+  it('keeps less than 4 MB after hyphenating 200,000 distinct words in each language', { timeout: 120_000 }, async () => {
+    const output = await new Promise<string>((resolve, reject) => {
+      execFile(process.execPath, [...flags, '--expose-gc', script], { encoding: 'utf8' }, (error, stdout, stderr) => {
+        if (error) reject(new Error(`${error.message}\n${stderr}`));
+        else resolve(stdout);
+      });
+    });
+    const { retained } = JSON.parse(output) as { retained: number };
+    expect(retained).toBeLessThan(4_000_000);
+  });
+
+  it('finds the same points after it has made its hyphenators anew', () => {
+    const words = ['Betriebskostenabrechnung', 'Hyphenation', 'İstanbul', 'KİTAPLIK', 'prijateljstvo', '(Betriebskosten),'];
+    const langs = ['de', 'en', 'tr', 'tr', 'bs', 'de'];
+    const first = words.map((w, i) => hyphenationPoints(w, langs[i]!));
+    // Far more text than a hyphenator is given before it is made anew.
+    for (let n = 0; n < 30_000; n += 1) for (const lang of ['de', 'en', 'tr', 'bs']) hyphenationPoints(`wort${n.toString(36)}ung`, lang);
+    expect(words.map((w, i) => hyphenationPoints(w, langs[i]!))).toEqual(first);
+    expect(first).toEqual([[2, 8, 11, 14, 16, 20], [2, 6], [2, 5], [2, 5], [3, 5, 9], [3, 9, 12]]);
   });
 });

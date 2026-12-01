@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { execFile } from 'node:child_process';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { RenderError } from '../src/errors.ts';
 import { FontBook } from '../src/fonts.ts';
 import {
@@ -374,6 +374,26 @@ describe('paginate, headers and footers', () => {
       const error = layoutError(() => lay([paragraph(['Text'])], { [key]: tall }));
       expect(error.code).toBe('LAYOUT_IMPOSSIBLE');
       expect(error.details).toMatchObject({ path: `page.${key}` });
+    }
+  });
+
+  it('stops breaking a band paragraph as soon as it reaches into the body, with the same error', () => {
+    const proto = Object.getPrototypeOf(book.face('Inter', 400, false)._font) as { layout: (...args: unknown[]) => unknown };
+    const layout = proto.layout;
+    const words = Array.from({ length: 20_000 }, (_, i) => `Wort${i}`).join(' ');
+    for (const key of ['header', 'footer', 'firstHeader', 'firstFooter']) {
+      let layouts = 0;
+      const spy = vi.spyOn(proto, 'layout').mockImplementation(function (this: unknown, ...args: unknown[]) {
+        layouts += 1;
+        return layout.apply(this, args);
+      });
+      const error = layoutError(() => lay([paragraph(['Text'])], { [key]: { content: [paragraph([words])] } }));
+      spy.mockRestore();
+      expect(error.code).toBe('LAYOUT_IMPOSSIBLE');
+      expect(error.message).toBe(`the ${key} reaches into the page body`);
+      expect(error.details).toEqual({ path: `page.${key}` });
+      // A margin of 20 pt holds no more than two lines: nowhere near the 2,500 lines of the paragraph.
+      expect(layouts).toBeLessThan(100);
     }
   });
 

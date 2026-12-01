@@ -10,6 +10,8 @@
 // - palette transparency that does not list all entries of a 256-colour palette: entry 255 turns
 //   transparent;
 // - a suggested palette (`PLTE`) in a truecolour file: the image is drawn through the palette as if indexed.
+// 16 bits per sample are refused too: the writer needs about one and a half to two and a half times the
+// memory of the same picture in 8 bits, for no difference in print.
 
 import { RenderError } from './errors.ts';
 
@@ -77,6 +79,16 @@ async function checkImageData(chunks: Uint8Array[], header: Header, checkpoint: 
   return total === expected;
 }
 
+export interface PngOptions {
+  /** More pixels (width times height) than this is `ASSET_INVALID`, found in the header. */
+  maxPixels?: number;
+  /**
+   * Called with the number of pixels once the structure of the file is checked and before its image data is
+   * decompressed, the costly part; may throw to stop.
+   */
+  reserve?: (pixels: number) => void;
+}
+
 /**
  * Checks a PNG file and returns its size in pixels. Throws `ASSET_INVALID` with `{ asset, reason }`.
  * `checkpoint` is called for every chunk and every piece of decompressed data, and may throw to stop.
@@ -85,7 +97,9 @@ export async function readPng(
   data: Uint8Array,
   asset: string,
   checkpoint: () => void = () => {},
+  options: PngOptions = {},
 ): Promise<{ width: number; height: number }> {
+  const { maxPixels = Infinity, reserve } = options;
   const refuse = (reason: string): never => {
     throw new RenderError('ASSET_INVALID', `asset "${asset}": ${reason}`, { asset, reason });
   };
@@ -123,6 +137,8 @@ export async function readPng(
         if (!COLOUR_TYPES[colourType!]?.depths.includes(depth!)) refuse('invalid bit depth or colour type');
         if (compression !== 0 || filter !== 0 || interlace! > 1) refuse('invalid IHDR');
         if (interlace === 1) refuse('interlaced PNG is not supported');
+        if (depth === 16) refuse('16-bit PNG is not supported');
+        if (width * height > maxPixels) refuse(`more than ${maxPixels} pixels (maxImagePixels)`);
         header = { width, height, depth: depth!, colourType: colourType! };
         break;
       }
@@ -163,6 +179,7 @@ export async function readPng(
     if (header.depth < 8) refuse('palette transparency needs 8 bits per pixel');
     if (paletteEntries === 256 && transparency.length < 256) refuse('palette transparency must list all 256 entries');
   }
+  reserve?.(header.width * header.height);
   if (!(await checkImageData(imageData, header, checkpoint))) refuse('image data is damaged');
   return { width: header.width, height: header.height };
 }
