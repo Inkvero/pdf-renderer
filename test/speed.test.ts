@@ -5,7 +5,7 @@
 // given size. Shaping (fontkit's `layout`) is where line breaking spends its time.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { FontBook } from '../src/fonts.ts';
+import { FontBook, MAX_SHAPED } from '../src/fonts.ts';
 import type { Fragment, LayoutContext } from '../src/layout/blocks.ts';
 import type { Item } from '../src/layout/items.ts';
 import { flow, paginate } from '../src/layout/paginate.ts';
@@ -128,8 +128,8 @@ const randomRuns = (next: () => number): Run[] => {
   return runs;
 };
 
-/** No-break space and narrow no-break space: a line never breaks next to them. */
-const GLUE = new Set(['\u00a0', '\u202f']);
+/** No-break space and narrow no-break space. */
+const GLUE = /[\u00a0\u202f]/;
 const fontsOf = () => [
   { family: 'Inter', weight: 400 as const, style: 'normal' as const, data: loadFont('Inter-Regular.ttf') },
   { family: 'Inter', weight: 700 as const, style: 'normal' as const, data: loadFont('Inter-Bold.ttf') },
@@ -164,8 +164,8 @@ const violation = (trace: LineTrace, maxWidth: number): string | undefined => {
     if (line.width > maxWidth) {
       for (let c = 1; c < content.length; c += 1) {
         const pair = content.charCodeAt(c - 1) >= 0xd800 && content.charCodeAt(c - 1) < 0xdc00;
-        // Leading spaces alone are never a line.
-        if (pair || GLUE.has(content[c - 1]!) || GLUE.has(content[c]!) || /^[ \n]*$/.test(content.slice(0, c))) continue;
+        // Leading spaces alone are never a line; a no-break group is cut like a word.
+        if (pair || /^[ \n]*$/.test(content.slice(0, c))) continue;
         if (token[c] !== -1 && token[c] === token[c - 1]) continue;
         return `line ${i}: wider than ${maxWidth} though it could be cut: ${JSON.stringify(content)} at ${c}`;
       }
@@ -201,10 +201,12 @@ const monotonicFrom = (trace: LineTrace, i: number, maxWidth: number): boolean =
 const PARAGRAPHS = Number(process.env.DIFF_PARAGRAPHS ?? 80);
 
 describe('breakLines against the previous line breaking', () => {
-  it(`keeps every invariant and differs on under 1 % of ${PARAGRAPHS} random paragraphs`, { timeout: 600_000 }, () => {
+  it(`keeps every invariant and differs on none of ${PARAGRAPHS} random paragraphs but by design`, { timeout: 600_000 }, () => {
     const next = random(20261201);
     const pick = <T,>(list: readonly T[]): T => list[Math.floor(next() * list.length)]!;
     const differences: { paragraph: number; width: number; monotonic: boolean }[] = [];
+    /** Differences by design: the previous line breaking let a no-break group overflow the line. */
+    let noBreak = 0;
     for (let i = 0; i < PARAGRAPHS; i += 1) {
       const runs = randomRuns(next);
       const width = pick([0, 1, 12, 30, 55, 90, 140, 260, 475, 900, Infinity]);
@@ -219,7 +221,13 @@ describe('breakLines against the previous line breaking', () => {
       const lines = plain(trace.lines) as unknown[];
       const before = plain(referenceBreakLines(runs, width, opts)) as unknown[];
       const first = lines.findIndex((line, k) => JSON.stringify(line) !== JSON.stringify(before[k]));
-      if (first !== -1 || lines.length !== before.length) {
+      // Where the two first differ, a no-break group is in play: the previous breaking never cut next to one,
+      // and let a group that did not fit a line of its own overflow it.
+      const textAt = (list: unknown[], k: number): string => ((list[k] as Line | undefined)?.runs ?? []).map((r) => r.text).join('');
+      const at = first === -1 ? Math.min(lines.length, before.length) : first;
+      const aroundGlue = GLUE.test([textAt(lines, at), textAt(lines, at + 1), textAt(before, at), textAt(before, at + 1)].join(''));
+      if ((first !== -1 || lines.length !== before.length) && aroundGlue) noBreak += 1;
+      else if (first !== -1 || lines.length !== before.length) {
         differences.push({ paragraph: i, width, monotonic: monotonicFrom(trace, first === -1 ? before.length : first, width) });
         if (process.env.DIFF_SHOW) console.log('DIFF', i, width, opts.hyphenate, JSON.stringify(trace.lines[first]?.runs.map((r) => r.text)), JSON.stringify((before[first] as Line | undefined)?.runs.map((r) => r.text)), JSON.stringify(trace.lines[first + 1]?.runs.map((r) => r.text)), JSON.stringify((before[first + 1] as Line | undefined)?.runs.map((r) => r.text)));
       }
@@ -231,8 +239,55 @@ describe('breakLines against the previous line breaking', () => {
         expect(plain(again)).toStrictEqual(lines);
       }
     }
-    if (process.env.DIFF_PARAGRAPHS) console.log('differences', JSON.stringify(differences));
-    expect(differences.length).toBeLessThan(PARAGRAPHS / 100);
+    if (process.env.DIFF_PARAGRAPHS) console.log('differences', JSON.stringify(differences), 'no-break by design', noBreak);
+    expect(differences).toEqual([]);
+  });
+});
+
+/** The longest text handed to fontkit's `layout` on any font, and the number of characters in all. */
+const largestShaped = (): { largest: number; chars: number } => {
+  const seen = { largest: 0, chars: 0 };
+  const proto = Object.getPrototypeOf(regular._font) as { layout: (text: string, features?: string[]) => unknown };
+  const layout = proto.layout;
+  vi.spyOn(proto, 'layout').mockImplementation(function (this: unknown, text: string, features?: string[]) {
+    seen.largest = Math.max(seen.largest, text.length);
+    seen.chars += text.length;
+    return layout.call(this, text, features);
+  });
+  return seen;
+};
+
+describe('no call to the shaper with more than MAX_SHAPED characters', () => {
+  it('refuses, as an internal error, to shape more than MAX_SHAPED characters at once', () => {
+    expect(() => book.measure(regular, 'a'.repeat(MAX_SHAPED + 1), 10)).toThrow(/internal error/);
+    expect(book.measure(regular, 'a'.repeat(MAX_SHAPED), 10)).toBeGreaterThan(0);
+  });
+
+  it('breaks a short word and a 60,000-letter word in calls of at most MAX_SHAPED characters, at bounded cost', () => {
+    const seen = largestShaped();
+    const next = random(5);
+    const word = Array.from({ length: 60_000 }, () => String.fromCharCode(97 + Math.floor(next() * 26))).join('');
+    const lines = breakLines([run(`Hallo ${word}`)], 475, options());
+    expect(lines.length).toBeGreaterThan(500);
+    expect(seen.largest).toBeLessThanOrEqual(MAX_SHAPED);
+    expect(seen.chars).toBeLessThanOrEqual(15 * 60_000);
+  });
+
+  it('breaks a paragraph on one line of 60,000 characters, with no limit on the width, in bounded calls', () => {
+    const seen = largestShaped();
+    const lines = breakLines([run(randomWords(9_000, random(6)))], Infinity, options());
+    expect(lines.length).toBeGreaterThan(1);
+    expect(seen.largest).toBeLessThanOrEqual(MAX_SHAPED);
+  });
+
+  it('cuts a no-break group of 150,000 characters at the line width, in bounded calls and work', () => {
+    const seen = largestShaped();
+    const group = 'a\u00a0'.repeat(75_000);
+    const lines = breakLines([run(group)], 475, options());
+    for (const line of lines) expect(line.width).toBeLessThanOrEqual(475);
+    expect(lines.map((l) => l.runs.map((r) => r.text).join('')).join('')).toBe(group);
+    expect(seen.largest).toBeLessThanOrEqual(MAX_SHAPED);
+    expect(seen.chars).toBeLessThanOrEqual(15 * 150_000);
   });
 });
 

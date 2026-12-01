@@ -142,19 +142,33 @@ describe('breakLines', () => {
     expect(lines[0]!.height).toBeCloseTo(12 * 1.2, 9);
   });
 
-  it('never splits at a no-break space (U+00A0) or a narrow no-break space (U+202F)', () => {
-    for (const nbsp of [' ', ' ']) {
+  it('never splits at a no-break space (U+00A0) or a narrow no-break space (U+202F) where the group fits on a line', () => {
+    for (const nbsp of ['\u00a0', '\u202f']) {
       const text = `Summe 10${nbsp}000 EUR`;
-      for (let w = 1; w <= 120; w += 1) {
-        const lines = lay([run(text)], w);
-        const joined = lines.map(textOf);
+      const group = width(`10${nbsp}000`);
+      for (let w = Math.ceil(group); w <= 120; w += 1) {
+        const joined = lay([run(text)], w).map(textOf);
         expect(joined.join('|')).not.toContain(`10${nbsp}|`);
         expect(joined.join('|')).not.toContain(`|${nbsp}`);
-        if (w >= width(`10${nbsp}000`)) {
-          expect(joined.some((t) => t.includes(`10${nbsp}000`))).toBe(true);
-        }
+        expect(joined.some((t) => t.includes(`10${nbsp}000`))).toBe(true);
       }
     }
+  });
+
+  it('keeps a no-break group that fits exactly on one line', () => {
+    const group = 'Summe\u00a010\u00a0000\u00a0EUR';
+    const lines = lay([run(`Text ${group}`)], width(group));
+    expect(lines.map(textOf)).toEqual(['Text', group]);
+  });
+
+  it('cuts a no-break group wider than a line of its own at the line width, without a hyphen', () => {
+    const group = 'Summe\u00a010\u00a0000\u00a0EUR';
+    const max = width(group) - 1;
+    const lines = lay([run(`Text ${group}`)], max);
+    expect(lines.length).toBe(3);
+    for (const line of lines) expect(line.width).toBeLessThanOrEqual(max);
+    expect(lines.map(textOf).join('')).toBe(`Text${group}`);
+    expect(lines.some((l) => textOf(l).endsWith('-'))).toBe(false);
   });
 
   it('splits a 200-character token with no break opportunity so that every line fits', () => {

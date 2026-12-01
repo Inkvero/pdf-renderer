@@ -58,17 +58,22 @@ export interface TextBound {
 const TOKEN_TEXT = '000';
 const SOFT_HYPHEN = '­';
 /**
- * A first segment of a line longer than this many code units is first measured only that far: when that
- * much does not fit, neither does the whole, and a very long word is not shaped whole for every line.
+ * A first segment of a line longer than this many code units is first measured only a little past where
+ * its code points' own widths pass the line: when that much does not fit, neither does the whole, and a very
+ * long word is not shaped whole for every line.
  */
 const LONG_SEGMENT = 256;
+/**
+ * The most code units a line holds. Longer content is broken as if it did not fit, so no line, piece or
+ * candidate measured is longer: half of what the font book shapes in one call (`MAX_SHAPED`), leaving room
+ * for a hyphen and page numbers. No line of text in any real width comes near it.
+ */
+const MAX_LINE = 2048;
 /**
  * Longer words are not hyphenated but cut where they reach the edge: the hyphenation package takes time
  * quadratic in a word's length, and no language has words this long.
  */
 const MAX_HYPHENATED = 1000;
-/** No-break space and narrow no-break space: never a break next to them. */
-const GLUE = new Set([' ', ' ']);
 
 interface Span {
   run: Run;
@@ -185,12 +190,15 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
   // Without a limit every line fits whatever its width, as long as no width can be NaN: nothing is measured.
   const unlimited = maxWidth === Infinity && spans.every((span) => book.measuresFinite(span.run.face));
   const fits = (start: number, end: number, hyphen: boolean): boolean =>
-    unlimited || place(start, end, hyphen).width <= maxWidth;
+    contentEnd(start, end) - start <= MAX_LINE && (unlimited || place(start, end, hyphen).width <= maxWidth);
 
   const charLength = (pos: number): number => ((all.codePointAt(pos) as number) > 0xffff ? 2 : 1);
 
-  const canCutAt = (pos: number): boolean =>
-    !insideToken(pos) && !GLUE.has(all[pos - 1]!) && !GLUE.has(all[pos]!);
+  /**
+   * Whether a word may be cut at `pos` when it does not fit on a line of its own: anywhere but inside a page
+   * token. A group joined by no-break spaces is cut like a word: nothing is drawn wider than the line.
+   */
+  const canCutAt = (pos: number): boolean => !insideToken(pos);
 
   /**
    * The largest of the ascending positions `cuts` for which `fitsAt` holds, or -1 when the first does not
@@ -219,8 +227,9 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
 
   /** Best hyphenation point of the word in [segStart, segEnd) that still fits after `start`, or -1. */
   const hyphenateWord = (start: number, segStart: number, segEnd: number): number => {
-    const word = all.slice(segStart, contentEnd(segStart, segEnd));
-    if (word.length > MAX_HYPHENATED) return -1;
+    const wordEnd = contentEnd(segStart, segEnd);
+    if (wordEnd - segStart > MAX_HYPHENATED) return -1;
+    const word = all.slice(segStart, wordEnd);
     const span = spans[spanAfter(segStart)]!;
     const cuts = hyphenationPoints(word, span.run.lang)
       .map((point) => segStart + point)
@@ -244,34 +253,64 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
   };
 
   /**
-   * Break inside an unbreakable word: as many code points as fit, at least one. No hyphen. The cuts tried
-   * are found by a galloping and then a binary search over the code units of the word.
+   * The end of the longest start of [start, stop) whose code points, each measured on its own, add up to
+   * no more than `maxWidth`: an estimate (kerning between them is left out), and never more than
+   * `MAX_LINE` code units on. Each distinct code point is shaped once per render.
+   */
+  const estimateEnd = (start: number, stop: number): number => {
+    let width = 0;
+    let span = spanAfter(start);
+    let p = start;
+    while (p < stop && p - start < MAX_LINE) {
+      checkpoint();
+      while (spans[span]!.end <= p) span += 1;
+      const { run } = spans[span]!;
+      const n = charLength(p);
+      width += book.measure(run.face, all.slice(p, p + n), run.size, run.features);
+      if (width > maxWidth) break;
+      p += n;
+    }
+    return p;
+  };
+
+  /** The last allowed cut before `before` (and after `start`), or -1. */
+  const cutBefore = (start: number, before: number, stop: number): number => {
+    let p = before - 1;
+    if (p > start && charLength(p - 1) === 2) p -= 1;
+    while (p > start) {
+      checkpoint();
+      if (p < stop && cutAllowed(start, p, stop)) return p;
+      p -= 1;
+      if (p > start && charLength(p - 1) === 2) p -= 1;
+    }
+    return -1;
+  };
+
+  /**
+   * Break inside an unbreakable word: as many code points as fit, at least one. No hyphen. The code points'
+   * own widths lead to a candidate cut, which exact measurement then moves forwards while the next cut still
+   * fits and backwards until one fits: a few shapings of about a line each.
    */
   const emergencyCut = (start: number, segEnd: number): number => {
     const stop = contentEnd(start, segEnd);
     const first = cutFrom(start, start + charLength(start), stop);
+    const estimate = estimateEnd(start, stop);
+    let cut = estimate < stop && cutAllowed(start, estimate, stop) && estimate > start ? estimate : cutBefore(start, Math.min(estimate + 1, stop), stop);
     let good = -1;
-    let bad = stop;
-    // Galloping: cuts 1, 2, 4, ... code units on, until one does not fit or the word ends.
-    for (let step = 1; ; step *= 2) {
-      const cut = cutFrom(start, Math.max(start + step, good + 1), stop);
-      if (cut === -1 || cut >= bad) break;
-      if (fits(start, cut, false)) good = cut;
-      else {
-        bad = cut;
-        break;
+    if (cut !== -1 && fits(start, cut, false)) {
+      good = cut;
+      for (;;) {
+        const later = cutFrom(start, good + 1, stop);
+        if (later === -1 || later >= stop || !fits(start, later, false)) break;
+        good = later;
       }
-    }
-    // Binary search between the last cut that fits and the first that does not (or the end of the word).
-    let low = good === -1 ? start : good;
-    while (bad - low > 1) {
-      let cut = cutFrom(start, low + ((bad - low) >>> 1), stop);
-      if (cut === -1 || cut >= bad) cut = cutFrom(start, low + 1, stop);
-      if (cut === -1 || cut >= bad) break;
-      if (fits(start, cut, false)) {
-        good = cut;
-        low = cut;
-      } else bad = cut;
+    } else {
+      for (cut = cut === -1 ? -1 : cutBefore(start, cut, stop); cut !== -1; cut = cutBefore(start, cut, stop)) {
+        if (fits(start, cut, false)) {
+          good = cut;
+          break;
+        }
+      }
     }
     const end = good !== -1 ? good : first;
     // Only spaces or a newline would be left of the word: the line takes them too.
@@ -308,11 +347,20 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
    * grows wider with every piece added.
    */
   const firstOverflow = (pos: number, next: number, limit: number): number => {
-    if (unlimited) return limit + 1;
+    if (unlimited) {
+      // Every line fits but for its length.
+      let k = next;
+      while (k <= limit && (breaks[k]!.position - pos <= MAX_LINE || contentEnd(pos, breaks[k]!.position) - pos <= MAX_LINE)) {
+        checkpoint();
+        k += 1;
+      }
+      return k;
+    }
     const head = contentEnd(pos, breaks[next]!.position);
     if (head - pos > LONG_SEGMENT) {
-      let probe = pos + LONG_SEGMENT;
-      if (charLength(probe - 1) === 2) probe += 1;
+      // Measure a little past where the code points' own widths pass the line, not the whole word.
+      let probe = Math.min(head, estimateEnd(pos, head) + 16);
+      if (probe > pos && probe < all.length && charLength(probe - 1) === 2) probe += 1;
       if (!fits(pos, probe, false)) return next;
     }
     // The candidate: the last break whose estimate fits.
@@ -322,6 +370,8 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
     for (let k = next; k <= limit; k += 1) {
       checkpoint();
       const position = breaks[k]!.position;
+      // Too long for a line whatever its width: the exact checks below decide.
+      if (position - pos > MAX_LINE) break;
       const stop = contentEnd(from, position);
       const estimate = before + place(from, position, softAt(k)).width;
       if (estimate > maxWidth) break;

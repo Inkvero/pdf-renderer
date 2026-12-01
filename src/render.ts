@@ -68,6 +68,13 @@ export interface Limits {
    * accepted case under about 300 MB. A logo repeated on every page counts once per page.
    */
   maxPathSegments: number;
+  /**
+   * Characters of text handed to the shaper (fontkit) while laying out, in all; text measured again in the
+   * same style is not shaped again and does not count. Default 4,000,000: a 192-page text document shapes
+   * about 1.1 million, so the default leaves more than three times that. A safety net against runaway
+   * work: shaping costs about 8 microseconds per character, so the default bounds it to about 35 seconds.
+   */
+  maxShapedCharacters: number;
 }
 
 export interface RenderOptions {
@@ -163,7 +170,7 @@ export async function render(document: unknown, options: RenderOptions): Promise
   // The size check bounds everything after it, so it runs before the tree is validated or anything is read.
   const input = readInput(document, inputBytes, limits.maxInputBytes, guard.checkpoint);
   const doc = validateDocument(input.document, { checkpoint: guard.checkpoint });
-  const book = new FontBook(fonts, { checkpoint: guard.checkpoint });
+  const book = new FontBook(fonts, { checkpoint: guard.checkpoint, maxShapedCharacters: limits.maxShapedCharacters });
   const assets = await resolveAssets(assetInput, guard, limits);
   // Glyphs are checked as text is laid out, on exactly the text that is drawn.
   const ctx = createLayoutContext(doc, book, { assets, checkpoint: guard.checkpoint });

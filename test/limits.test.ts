@@ -140,7 +140,7 @@ describe('render options', () => {
     ['true', true],
     ['Infinity', Number.POSITIVE_INFINITY],
   ])('refuses %s as any limit', async (_name, value) => {
-    for (const key of ['maxPages', 'maxInputBytes', 'maxGradientStops', 'maxGradients', 'maxImagePixels', 'maxDocumentImagePixels', 'maxPathSegments']) {
+    for (const key of ['maxPages', 'maxInputBytes', 'maxGradientStops', 'maxGradients', 'maxImagePixels', 'maxDocumentImagePixels', 'maxPathSegments', 'maxShapedCharacters']) {
       const error = await errorOf(() => render(doc, { fonts, limits: { [key]: value } as never }));
       expect(error.code).toBe('DOCUMENT_INVALID');
       expect(error.details).toEqual({ path: `limits.${key}` });
@@ -156,6 +156,7 @@ describe('render options', () => {
       maxImagePixels: undefined,
       maxDocumentImagePixels: undefined,
       maxPathSegments: undefined,
+      maxShapedCharacters: undefined,
     };
     await expect(render(doc, { fonts, limits })).resolves.toBeDefined();
   });
@@ -528,6 +529,16 @@ describe('maxInputBytes', () => {
     const shared = p('Zweimal');
     const result = await render(documentOf([shared, shared]), { fonts });
     expect(result.pageCount).toBe(1);
+  });
+});
+
+describe('maxShapedCharacters', () => {
+  it('refuses a render that hands more characters to the shaper than the limit', async () => {
+    const doc = documentOf([p('Sehr geehrte Frau Beispiel, die Abrechnung liegt bei.')]);
+    await expect(render(doc, { fonts, limits: { maxShapedCharacters: 1_000 } })).resolves.toBeDefined();
+    const error = await errorOf(() => render(doc, { fonts, limits: { maxShapedCharacters: 20 } }));
+    expect(error.code).toBe('LIMIT_EXCEEDED');
+    expect(error.details).toEqual({ limit: 'maxShapedCharacters', value: 20 });
   });
 });
 
