@@ -1,10 +1,17 @@
 # render and its options
 
 ```ts
-render(document: unknown, options: RenderOptions): Promise<RenderResult>
+render(document: DocumentNode, options: RenderOptions): Promise<RenderResult>
 ```
 
-`document` is the document tree described in [document-tree.md](document-tree.md). `options` is a plain object with the fields below (type `RenderOptions`); any other key, symbol and non-enumerable keys included, is refused with `DOCUMENT_INVALID` and the path `options.<key>` (a symbol is named as `Symbol(description)`), so a misspelt option cannot be ignored silently.
+`document` is the document tree described in [document-tree.md](document-tree.md). `render` checks it at run time whatever its type says, exactly as `validateDocument` does, so JavaScript callers are checked too. In TypeScript, a tree parsed from JSON has no type yet: pass it through `validateDocument` first, which checks it and returns it as a `DocumentNode`:
+
+```ts
+const document = validateDocument(JSON.parse(await readFile('statement.json', 'utf8')));
+const result = await render(document, { fonts });
+```
+
+`options` is a plain object with the fields below (type `RenderOptions`); any other key, symbol and non-enumerable keys included, is refused with `DOCUMENT_INVALID` and the path `options.<key>` (a symbol is named as `Symbol(description)`), so a misspelt option cannot be ignored silently. Every problem in the options is reported with a path that starts with `options.`, for example `options.fonts[0].data`, `options.assets.logo.data`, `options.limits.maxPages`, `options.timeoutMs` or `options.signal`.
 
 ## Options
 
@@ -13,7 +20,7 @@ render(document: unknown, options: RenderOptions): Promise<RenderResult>
 | `fonts` | `FontInput[]`, required | The font faces the text uses, each `{ family, weight, style, data }`: `family` a name of your choice, used as `font` in styles; `weight` `400`, `600` or `700`; `style` `'normal'` or `'italic'`; `data` the bytes of a static TrueType or OpenType file as a `Uint8Array` (a Node `Buffer` works). At most 64. Variable fonts and font collections are refused, and so is the same family, weight and style twice. |
 | `assets` | object, optional | The images that `image` blocks name, each `name: { type, data }`: `type` `'png'` or `'svg'`, `data` the file's bytes as a `Uint8Array`. At most 256. Every asset passed is checked, used or not. Which files are accepted: [limits.md](limits.md#png). |
 | `limits` | `Partial<Limits>`, optional | Changes to the default limits, for example `{ maxPages: 20 }`. See [limits.md](limits.md#limits). |
-| `timeoutMs` | number, optional | A time limit in milliseconds, a finite number greater than 0. Past it, the render rejects with `TIMEOUT`. |
+| `timeoutMs` | number, optional | A time limit in milliseconds, a finite number greater than 0. Past it, the render rejects with `TIMEOUT`. It measures wall time: renders running at the same time share one thread, so each one's time limit also counts the turns the others take (see [limits.md](limits.md#time-limit-and-abort)). |
 | `signal` | `AbortSignal`, optional | Aborting it stops the render with `ABORTED`; an already aborted signal stops it before any work. |
 
 The options, the fonts and the assets are read once, at the start of a render, and the bytes are copied; changing them afterwards has no effect on the render.
@@ -38,7 +45,7 @@ The type of the result is `RenderResult`.
 | `renderer` | string | The name, version and conformance level of the renderer, for example `inkvero-pdf-renderer 0.1.0 a-2a`; also written into the file as its producer. |
 | `templateVersion` | string, optional | `meta.templateVersion` of the document, when it has one. |
 
-When something is wrong, `render` rejects with a `RenderError` instead; the codes and their `details` are listed in [limits.md](limits.md#errors).
+When something is wrong, `render` rejects with a `RenderError` instead, and never with another kind of error: anything else thrown inside a render is a defect and is reported as `RenderError` with the code `INTERNAL`. The codes and their `details` are listed in [limits.md](limits.md#errors).
 
 ## Other exports
 

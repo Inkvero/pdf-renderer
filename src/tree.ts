@@ -1,17 +1,19 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-/** Points, or relative to the font size. */
+/** Points (at most 14,400), or relative to the font size (`em` at most 100). */
 export type Size = number | { em: number };
 
 export interface TextStyle {
   font?: string;
+  /** In points, from 0.1 to 2,000. */
   size?: number;
   weight?: 400 | 600 | 700;
   italic?: boolean;
   /** `#rrggbb` */
   color?: string;
   features?: string[];
+  /** A language tag such as `de-AT` or `en`: 2 or 3 letters, then parts of 1 to 8 letters or digits joined by hyphens. */
   lang?: string;
 }
 
@@ -60,7 +62,7 @@ export type Block =
       payload: string;
       size: number;
       ecc?: 'L' | 'M' | 'Q' | 'H';
-      /** In modules, default 4. */
+      /** In modules, a whole number from 0 to 100, default 4. */
       quietZone?: number;
       alt: string;
     }
@@ -83,13 +85,14 @@ export type Block =
 export interface Band {
   content: Block[];
   /**
-   * In points, at least 0. For a header, the distance from the top page edge to the top of the band; for a
+   * In points, from 0 to 14,400. For a header, the distance from the top page edge to the top of the band; for a
    * footer, from the bottom page edge to the bottom of the band. Default: 0.4 times that margin.
    */
   offset?: number;
 }
 
 export interface PageSetup {
+  /** In points, from 3 to 14,400, like `height`. */
   width: number;
   height: number;
   margins: { top: number; right: number; bottom: number; left: number };
@@ -101,10 +104,11 @@ export interface PageSetup {
 
 export interface DocumentNode {
   meta: {
+    /** At most 32,767 bytes as written into the PDF, like `author` and `templateVersion`. */
     title: string;
     author: string;
     lang: string;
-    /** `YYYY-MM-DD` */
+    /** `YYYY-MM-DD`, from the year 1000 to 9999. */
     creationDate: string;
     templateVersion?: string;
   };

@@ -36,6 +36,8 @@ await writeFile('hello.pdf', pdf);
 console.log(pageCount, sha256);
 ```
 
+In TypeScript, `render` takes a `DocumentNode`. A tree you parsed from JSON goes through `validateDocument` first, which checks it and returns it typed: `render(validateDocument(JSON.parse(text)), { fonts })`. `render` checks the tree again either way.
+
 `render(document, options)` returns `{ pdf, sha256, pageCount, renderer, templateVersion }`: the file as a `Uint8Array`, its SHA-256, the number of pages, the name and version of the renderer (`inkvero-pdf-renderer 0.1.0 a-2a`, also written into the file) and the `templateVersion` from the document's metadata, if it has one.
 
 ## Options
@@ -45,10 +47,10 @@ console.log(pageCount, sha256);
 | `fonts` | Required. The font faces, each `{ family, weight, style, data }` with `weight` 400, 600 or 700, `style` `'normal'` or `'italic'` and `data` the bytes of a static TrueType or OpenType file. At most 64. |
 | `assets` | The images that `image` blocks name, as `{ name: { type: 'png' \| 'svg', data } }` with `data` the file's bytes. At most 256. |
 | `limits` | Changes to the default limits (type `Limits`), for example `{ maxPages: 20 }`. |
-| `timeoutMs` | A time limit in milliseconds; past it the render rejects with `TIMEOUT`. |
+| `timeoutMs` | A time limit in milliseconds; past it the render rejects with `TIMEOUT`. It measures wall time, so renders running at the same time count against each other's limits. |
 | `signal` | An `AbortSignal`; aborting it stops the render with `ABORTED`. |
 
-Any other key is refused, symbol and non-enumerable keys included, so a misspelt option cannot be ignored silently. [docs/render.md](docs/render.md) describes the options and the result in full, with an example of passing images, and the other exports (`validateDocument`, `version`, `A4`, `mm`).
+Any other key is refused, symbol and non-enumerable keys included, so a misspelt option cannot be ignored silently. A problem in the options is reported with a path that starts with `options.`, for example `options.fonts[0].data`. [docs/render.md](docs/render.md) describes the options and the result in full, with an example of passing images, and the other exports (`validateDocument`, `version`, `A4`, `mm`).
 
 ## What it does
 
@@ -69,15 +71,24 @@ Every node of the document tree is described in [docs/document-tree.md](docs/doc
 - Fonts: static TrueType or OpenType files only. Variable fonts are refused. A weight or style with no registered face is an error; it is never synthesised.
 - Hyphenation is off by default, and only for the four languages above.
 
+## Known limits
+
+- **Bytes depend on the runtime's zlib.** The compressed parts of the PDF are compressed by the zlib of the Node.js build that runs the render. See Output below.
+- **Text read through the tag tree** joins the lines of a paragraph without a space and keeps the hyphens of hyphenated line breaks. Text extracted by position on the page is not affected.
+- **SVG from design tools** usually carries `<style>` elements or metadata, which are refused by design. Run the file through an SVG optimiser that inlines styles and removes metadata before you pass it.
+- **Long words** of more than 100 characters are cut at the line width, never hyphenated.
+- **Bounds on the tree:** lengths are at most 14,400 pt (the largest page side PDF/A allows), font sizes from 0.1 to 2,000 pt, and the title, author, alt texts and template version at most 32,767 bytes as written into the PDF. [docs/document-tree.md](docs/document-tree.md#bounds) lists every bound.
+
 ## Output
 
 - **PDF/A-2a.** Tagged, with every font embedded and subset and an sRGB output intent. The test suite validates the files it writes with [veraPDF](https://verapdf.org/).
-- **Deterministic.** The same input and the same library version give the same bytes on any supported Node version. Tested on Linux, where CI compares the bytes between Node 22 and 26; the same bytes were observed on macOS (arm64) and on Linux (arm64 and x86-64). The bytes are not promised to stay the same across library versions.
-- **Self-contained.** No clock (dates come from `meta.creationDate`), no network, no file access. Fonts and images are passed as bytes.
+- **Deterministic.** The same input, the same library version and the same resolved dependencies give the same bytes on official Node.js builds, which bundle their own zlib: tested between Node 22 and 26 on Linux in the test suite, and observed identical on macOS (arm64) and Linux (x86-64 and arm64). Node.js builds that link the operating system's zlib (for example the Alpine and Fedora packages) compress differently and give different bytes, and a future Node.js release that changes its bundled zlib could do the same: the PDF content is the same, the bytes are not. Commit a lockfile so that the dependencies of the library stay the same; the library pins its own direct dependencies exactly. A hash you stored of a file you stored stays valid; what depends on the runtime is rendering again and comparing. The bytes are not promised to stay the same across library versions. [docs/limits.md](docs/limits.md#determinism) explains why.
+- **Self-contained.** No clock (dates come from `meta.creationDate`), no network. Fonts and images are passed as bytes. The one file read is pdfkit's own sRGB colour profile, which pdfkit loads from its package directory once per process; if you bundle your application, keep pdfkit external or ship `pdfkit/js/data/sRGB_IEC61966_2_1.icc` next to it.
+- **No active content.** The library never writes the PDF names `/JavaScript`, `/JS`, `/Launch`, `/EmbeddedFile`, `/SubmitForm`, `/ImportData`, `/RichMedia` or `/XFA` as PDF objects. Compressed streams are binary and can hold any byte sequence by chance, the bytes of those names included, so a scanner that searches the raw file for them instead of parsing the PDF will now and then flag a valid file (about 1 in 280 for a short name such as `/JS` in a 60 KB file); the same input gives the same bytes on every retry.
 
 ## Errors
 
-`render` rejects with a `RenderError` for every problem with the input. It has a `code` (type `RenderErrorCode`), a `message` and `details`. The codes are `DOCUMENT_INVALID` (a malformed tree or options, an unknown option, an unusable font, a missing font face), `MISSING_GLYPH` (a character not in its font), `ASSET_INVALID` (a PNG or SVG outside the accepted subset), `LIMIT_EXCEEDED`, `TIMEOUT`, `ABORTED` and `LAYOUT_IMPOSSIBLE` (content that cannot be placed, such as a table row taller than a page). `details` names the place: `path` in the document, `asset`, `limit`, `char` and `font`. See [docs/limits.md](docs/limits.md#errors).
+`render` rejects only with a `RenderError`. It has a `code` (type `RenderErrorCode`), a `message` and `details`. The codes are `DOCUMENT_INVALID` (a malformed tree or options, an unknown option, an unusable font, a missing font face), `MISSING_GLYPH` (a character not in its font), `ASSET_INVALID` (a PNG or SVG outside the accepted subset), `LIMIT_EXCEEDED`, `TIMEOUT`, `ABORTED`, `LAYOUT_IMPOSSIBLE` (content that cannot be placed, such as a table row taller than a page) and `INTERNAL`. `INTERNAL` means a defect in the library or one of its dependencies, not a problem with the input: please [report it](https://github.com/Inkvero/pdf-renderer/issues), with `details.cause`, which holds the original error message. `details` names the place: `path` in the document (or in the options, starting with `options.`), `asset`, `limit`, `char` and `font`. See [docs/limits.md](docs/limits.md#errors).
 
 ## Limits
 
@@ -91,6 +102,7 @@ Every node of the document tree is described in [docs/document-tree.md](docs/doc
 | `maxGradientStops` | 20,000 |
 | `maxPathSegments` | 250,000 |
 | `maxShapedCharacters` | 5,000,000 |
+| `maxItems` | 30,000 (positioned items and tag elements) |
 
 Pass `limits` to `render` to change them, and `timeoutMs` or `signal` to stop a render. [docs/limits.md](docs/limits.md) explains each limit, the fixed bounds, the PNG and SVG subsets, the determinism promise and the security stance.
 

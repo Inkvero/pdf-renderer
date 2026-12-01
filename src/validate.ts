@@ -451,9 +451,10 @@ function isCalendarDate(date: string): boolean {
 }
 
 /**
- * Checks that `input` is a well-formed document and returns it unchanged.
- * Throws `RenderError('DOCUMENT_INVALID', message, { path })` for the first problem found, also for blocks
- * nested deeper than 64 levels, a block that contains itself and a value that cannot be read.
+ * Checks that `input` is a well-formed document and returns it unchanged, typed as a `DocumentNode`.
+ * Throws `RenderError('DOCUMENT_INVALID', message, { path })` for the first problem found, also for a
+ * number, string or language tag outside its bounds, blocks nested deeper than 64 levels, a block that
+ * contains itself and a value that cannot be read.
  */
 export function validateDocument(input: unknown): DocumentNode {
   return checkTree(input);

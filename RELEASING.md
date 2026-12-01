@@ -98,6 +98,8 @@ Trusted publishing is configured on npmjs.com, not in this repository, and only 
    npm publish --access public
    ```
 
+   `npm publish` (and `npm pack`) runs the build again first, through the `prepack` script, so `dist` cannot be left out.
+
 4. Set the trusted publisher: on npmjs.com → the package → Settings → **Trusted publishing** → GitHub Actions:
    - Organization or user: `Inkvero`
    - Repository: `pdf-renderer`
