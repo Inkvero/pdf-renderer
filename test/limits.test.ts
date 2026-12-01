@@ -1,0 +1,507 @@
+// Copyright 2026 The Inkvero Authors
+// SPDX-License-Identifier: Apache-2.0
+
+import { readFileSync } from 'node:fs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { RenderError } from '../src/errors.ts';
+import { FontBook } from '../src/fonts.ts';
+import type { FontInput } from '../src/fonts.ts';
+import {
+  group,
+  heading,
+  image,
+  line,
+  pageBreak,
+  pageCount,
+  pageNumber,
+  paragraph,
+  qr,
+  render,
+  table,
+  validateDocument,
+} from '../src/index.ts';
+import type { RenderOptions } from '../src/index.ts';
+import { readInput } from '../src/input.ts';
+import { createLayoutContext } from '../src/layout/blocks.ts';
+import { paginate } from '../src/layout/paginate.ts';
+import { readPng } from '../src/png.ts';
+import { readSvg } from '../src/svg.ts';
+import type { Block, PageSetup } from '../src/tree.ts';
+import { PdfkitWriter } from '../src/writer-pdfkit.ts';
+import { basicFixture } from './support/fixtures.ts';
+import { encodePng } from './support/png.ts';
+
+type Assets = NonNullable<RenderOptions['assets']>;
+
+const { fonts } = basicFixture();
+const book = new FontBook(fonts);
+const fontBytes = fonts.reduce((n, font) => n + font.data.byteLength, 0);
+
+const STYLE = { font: 'Inter', size: 10, lineHeight: 14, spaceAfter: 0 };
+/** A small page with a body of 260 by 160 pt. */
+const SMALL: PageSetup = { width: 300, height: 200, margins: { top: 20, right: 20, bottom: 20, left: 20 } };
+
+const documentOf = (content: unknown[], page: Partial<PageSetup> = {}): Record<string, unknown> => ({
+  meta: { title: 'Grenzen', author: 'Example Author', lang: 'de', creationDate: '2026-12-01' },
+  page: { ...SMALL, ...page },
+  style: STYLE,
+  content,
+});
+
+const p = (text: string): Block => paragraph([text]);
+/** `n` pages, each one short paragraph. */
+const pages = (n: number): Block[] => Array.from({ length: n }, (_, i) => (i === 0 ? [p('Seite')] : [pageBreak(), p('Seite')])).flat();
+
+const errorOf = async (fn: () => unknown): Promise<RenderError> => {
+  try {
+    await fn();
+  } catch (error) {
+    expect(error).toBeInstanceOf(RenderError);
+    return error as RenderError;
+  }
+  throw new Error('expected a RenderError');
+};
+
+const logoSvg = new Uint8Array(readFileSync(new URL('./assets/logo.svg', import.meta.url)));
+const gradientSvg = new TextEncoder().encode(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"><linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="40" height="20" fill="url(#g)"/></svg>',
+);
+const stampPng = encodePng({ width: 20, height: 10, colorType: 6, pixel: (x, y) => [200, 20, 20, x < 10 ? 255 : (x * 9 + y * 5) % 256] });
+
+/** A three-page letter with a logo, a stamp, a table, a QR code and page numbers in the footer. */
+const letter = (): { document: Record<string, unknown>; assets: Assets } => {
+  const rows = Array.from({ length: 60 }, (_, i) => [p(`Posten ${i + 1}`), p(`${(i * 7.5).toFixed(2)} EUR`)]);
+  return {
+    document: {
+      meta: { title: 'Rechnung', author: 'Beispiel Werkstatt', lang: 'de', creationDate: '2026-12-01' },
+      page: {
+        width: 595.28,
+        height: 841.89,
+        margins: { top: 90, right: 56, bottom: 72, left: 64 },
+        header: { content: [image({ asset: 'logo', maxWidth: 120, maxHeight: 40, alt: 'Beispiel Werkstatt' })] },
+        footer: { content: [paragraph(['Seite ', pageNumber(), ' von ', pageCount()], { align: 'right' })] },
+      },
+      style: { font: 'Inter', size: 10 },
+      content: [
+        heading(1, ['Rechnung 2026-117']),
+        p('Sehr geehrte Frau Beispiel, für die Arbeiten im November berechnen wir die folgenden Posten.'),
+        table({ columns: [{ fr: 1 }, { width: 100, align: 'right' }], header: [[p('Posten'), p('Betrag')]], rows, rules: true }),
+        image({ asset: 'stamp', maxWidth: 60, maxHeight: 30, alt: 'Stempel' }),
+        qr({ payload: 'https://example.com/rechnung/2026-117', size: 80, alt: 'Link zur Rechnung' }),
+        p('Mit freundlichen Grüßen'),
+      ],
+    },
+    assets: { logo: { type: 'svg', data: logoSvg }, stamp: { type: 'png', data: stampPng } },
+  };
+};
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('render options', () => {
+  const doc = documentOf([p('Text')]);
+
+  it.each([
+    ['null', null],
+    ['an array', []],
+    ['a number', 5],
+    ['a string', 'maxPages'],
+    ['true', true],
+  ])('refuses %s as limits', async (_name, limits) => {
+    const error = await errorOf(() => render(doc, { fonts, limits: limits as never }));
+    expect(error.code).toBe('DOCUMENT_INVALID');
+    expect(error.details).toEqual({ path: 'limits' });
+  });
+
+  it('refuses an unknown limit instead of falling back to a default', async () => {
+    const error = await errorOf(() => render(doc, { fonts, limits: { maxPagez: 3 } as never }));
+    expect(error.code).toBe('DOCUMENT_INVALID');
+    expect(error.details).toEqual({ path: 'limits.maxPagez' });
+  });
+
+  it.each([
+    ['NaN', Number.NaN],
+    ['a string', 'abc'],
+    ['a numeric string', '5'],
+    ['an object', {}],
+    ['null', null],
+    ['a negative number', -5],
+    ['a non-integer', 2.5],
+    ['true', true],
+    ['Infinity', Number.POSITIVE_INFINITY],
+  ])('refuses %s as any limit', async (_name, value) => {
+    for (const key of ['maxPages', 'maxInputBytes', 'maxGradientStops', 'maxGradients']) {
+      const error = await errorOf(() => render(doc, { fonts, limits: { [key]: value } as never }));
+      expect(error.code).toBe('DOCUMENT_INVALID');
+      expect(error.details).toEqual({ path: `limits.${key}` });
+    }
+  });
+
+  it('leaves undefined limits at their defaults and ignores inherited ones', async () => {
+    const limits = { maxPages: undefined, maxInputBytes: undefined, maxGradientStops: undefined, maxGradients: undefined };
+    await expect(render(doc, { fonts, limits })).resolves.toBeDefined();
+    const inherited = Object.create({ maxPages: 0 }) as object;
+    await expect(render(doc, { fonts, limits: inherited })).resolves.toBeDefined();
+  });
+
+  it.each([
+    ['0', 0],
+    ['a negative number', -1],
+    ['NaN', Number.NaN],
+    ['Infinity', Number.POSITIVE_INFINITY],
+    ['a numeric string', '100'],
+    ['null', null],
+  ])('refuses %s as timeoutMs', async (_name, timeoutMs) => {
+    const error = await errorOf(() => render(doc, { fonts, timeoutMs: timeoutMs as never }));
+    expect(error.code).toBe('DOCUMENT_INVALID');
+    expect(error.details).toEqual({ path: 'timeoutMs' });
+  });
+
+  it('accepts a fractional timeoutMs', async () => {
+    await expect(render(doc, { fonts, timeoutMs: 60_000.5 })).resolves.toBeDefined();
+  });
+
+  it.each([
+    ['null', null],
+    ['an empty object', {}],
+    ['a string', 'abort'],
+    ['an object without addEventListener', { aborted: false }],
+    ['an object whose aborted is not a boolean', { aborted: 'no', addEventListener: () => {} }],
+  ])('refuses %s as signal', async (_name, signal) => {
+    const error = await errorOf(() => render(doc, { fonts, signal: signal as never }));
+    expect(error.code).toBe('DOCUMENT_INVALID');
+    expect(error.details).toEqual({ path: 'signal' });
+  });
+
+  it('refuses options that are not an object, fonts that are not a list and malformed font entries', async () => {
+    expect((await errorOf(() => render(doc, undefined as never))).details).toEqual({ path: 'options' });
+    expect((await errorOf(() => render(doc, { fonts: 'Inter' as never }))).details).toEqual({ path: 'fonts' });
+    // oxlint-disable-next-line no-sparse-arrays
+    const holes = [fonts[0], , fonts[1]] as FontInput[];
+    expect((await errorOf(() => render(doc, { fonts: holes }))).details).toEqual({ path: 'fonts[1]' });
+    const noData = [{ ...fonts[0]!, data: 'bytes' }] as never;
+    expect((await errorOf(() => render(doc, { fonts: noData }))).details).toEqual({ path: 'fonts[0].data' });
+    const badWeight = [{ ...fonts[0]!, weight: 500 }] as never;
+    expect((await errorOf(() => render(doc, { fonts: badWeight }))).details).toEqual({ path: 'fonts[0].weight' });
+  });
+});
+
+describe('maxInputBytes', () => {
+  it('counts 8 bytes per value and the UTF-8 length of every string and key', () => {
+    // Root 8; a: 1 + 8 + 2; b: 1 + 8 + 3 * 8; c: 1 + 8 + (2 + 3 + 4).
+    expect(readInput({ a: 'xy', b: [1, true, null], c: 'ä€😀' }, [], undefined, Infinity).bytes).toBe(70);
+    // A hole in an array counts like a value.
+    // oxlint-disable-next-line no-sparse-arrays
+    expect(readInput([1, , 3], [], undefined, Infinity).bytes).toBe(8 + 3 * 8);
+  });
+
+  it('adds the bytes of every font and asset', () => {
+    const tree = readInput({ a: 1 }, [], undefined, Infinity).bytes;
+    const font = { family: 'X', weight: 400, style: 'normal', data: new Uint8Array(100) } as FontInput;
+    const assets: Assets = { a: { type: 'png', data: new Uint8Array(50) }, b: { type: 'svg', data: new Uint8Array(7) } };
+    expect(readInput({ a: 1 }, [font], assets, Infinity).bytes).toBe(tree + 157);
+  });
+
+  it('returns a copy that keeps keys, holes and values', () => {
+    // oxlint-disable-next-line no-sparse-arrays
+    const input = { a: [1, , 'x'], ['__proto__']: { b: true }, c: undefined };
+    const { document } = readInput(input, [], undefined, Infinity) as { document: Record<string, unknown> };
+    expect(document).not.toBe(input);
+    expect(Object.keys(document)).toEqual(['a', '__proto__', 'c']);
+    expect(Object.getPrototypeOf(document)).toBe(Object.prototype);
+    expect(1 in (document.a as unknown[])).toBe(false);
+    expect(document.a).toEqual(input.a);
+  });
+
+  it('refuses a document over the limit', async () => {
+    const { document } = basicFixture();
+    const error = await errorOf(() => render(document, { fonts, limits: { maxInputBytes: 1000 } }));
+    expect(error.code).toBe('LIMIT_EXCEEDED');
+    expect(error.details).toEqual({ limit: 'maxInputBytes', value: 1000 });
+  });
+
+  it('counts the tree, the fonts and the assets together', async () => {
+    const document = documentOf([p('Text')]);
+    const exact = readInput(document, fonts, undefined, Infinity).bytes;
+    expect(exact).toBe(readInput(document, [], undefined, Infinity).bytes + fontBytes);
+    await expect(render(document, { fonts, limits: { maxInputBytes: exact } })).resolves.toBeDefined();
+    const over = await errorOf(() => render(document, { fonts, limits: { maxInputBytes: exact - 1 } }));
+    expect(over.details).toEqual({ limit: 'maxInputBytes', value: exact - 1 });
+    // One byte of asset data, never read: it is counted before assets are checked.
+    const assets: Assets = { unused: { type: 'png', data: new Uint8Array(1) } };
+    const withAsset = await errorOf(() => render(document, { fonts, assets, limits: { maxInputBytes: exact } }));
+    expect(withAsset.code).toBe('LIMIT_EXCEEDED');
+  });
+
+  it('is checked before the document is validated and before fonts are read', async () => {
+    const huge = { meta: 'not an object', content: Array.from({ length: 1_100_000 }, () => 'x') };
+    expect((await errorOf(() => render(huge, { fonts }))).code).toBe('LIMIT_EXCEEDED');
+    const garbage = [{ family: 'Inter', weight: 400, style: 'normal', data: new Uint8Array(8_000_001) }] as FontInput[];
+    const error = await errorOf(() => render(documentOf([p('Text')]), { fonts: garbage }));
+    expect(error.details).toEqual({ limit: 'maxInputBytes', value: 8_000_000 });
+  });
+
+  it('stops counting a tree that shares its parts exponentially', async () => {
+    let block: Block = p('Blatt');
+    for (let level = 0; level < 40; level += 1) block = group([block, block]);
+    const error = await errorOf(() => render(documentOf([block]), { fonts }));
+    expect(error.details).toEqual({ limit: 'maxInputBytes', value: 8_000_000 });
+  });
+
+  it('renders a block used twice', async () => {
+    const shared = p('Zweimal');
+    const result = await render(documentOf([shared, shared]), { fonts });
+    expect(result.pageCount).toBe(1);
+  });
+});
+
+describe('maxPages', () => {
+  it('refuses a document that lays out to 201 pages before the writer runs', async () => {
+    const write = vi.spyOn(PdfkitWriter.prototype, 'write');
+    const error = await errorOf(() => render(documentOf(pages(201)), { fonts }));
+    expect(error.code).toBe('LIMIT_EXCEEDED');
+    expect(error.details).toEqual({ limit: 'maxPages', value: 200 });
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('allows exactly maxPages pages, a trailing page break included', async () => {
+    const limits = { maxPages: 3 };
+    expect((await render(documentOf([...pages(3), pageBreak()]), { fonts, limits })).pageCount).toBe(3);
+    const error = await errorOf(() => render(documentOf(pages(4)), { fonts, limits }));
+    expect(error.details).toEqual({ limit: 'maxPages', value: 3 });
+    const none = await errorOf(() => render(documentOf([]), { fonts, limits: { maxPages: 0 } }));
+    expect(none.details).toEqual({ limit: 'maxPages', value: 0 });
+  });
+
+  it('stops paginating as soon as the limit is passed', () => {
+    // 10,000 blocks that would make 5,000 pages.
+    const content = Array.from({ length: 5_000 }, () => [line(), pageBreak()]).flat();
+    const doc = validateDocument(documentOf(content));
+    let full = 0;
+    expect(paginate(doc, createLayoutContext(doc, book, { checkpoint: () => (full += 1) })).pages).toHaveLength(5_000);
+    let limited = 0;
+    const ctx = createLayoutContext(doc, book, { checkpoint: () => (limited += 1) });
+    expect(() => paginate(doc, ctx, { maxPages: 10 })).toThrow(expect.objectContaining({ code: 'LIMIT_EXCEEDED' }) as Error);
+    // Every block is laid out once, then pagination stops after the eleventh page instead of making 5,000.
+    expect(full).toBeGreaterThanOrEqual(10_000 + 5_000);
+    expect(limited).toBeLessThan(10_000 + 100);
+  });
+});
+
+describe('deep and cyclic trees', () => {
+  const nested = (depth: number): Block => {
+    let block: Block = p('Innen');
+    for (let level = 1; level < depth; level += 1) block = group([block]);
+    return block;
+  };
+
+  it('allows 64 levels of blocks and refuses a 65th, naming it', () => {
+    expect(() => validateDocument(documentOf([nested(64)]))).not.toThrow();
+    try {
+      validateDocument(documentOf([nested(65)]));
+      throw new Error('expected a RenderError');
+    } catch (error) {
+      expect(error).toBeInstanceOf(RenderError);
+      expect((error as RenderError).code).toBe('DOCUMENT_INVALID');
+      expect((error as RenderError).details).toEqual({ path: `content[0]${'.content[0]'.repeat(64)}` });
+    }
+  });
+
+  it('refuses a block that contains itself', () => {
+    const loop = group([p('Text')]) as { content: unknown[] };
+    loop.content.push(loop);
+    expect(() => validateDocument(documentOf([loop]))).toThrow(expect.objectContaining({ code: 'DOCUMENT_INVALID', details: { path: 'content[0].content[1]' } }) as Error);
+  });
+
+  it('refuses a 100,000-level tree in validateDocument without overflowing the stack', () => {
+    expect(() => validateDocument(documentOf([nested(100_000)]))).toThrow(expect.objectContaining({ code: 'DOCUMENT_INVALID' }) as Error);
+  });
+
+  it('turns a throwing getter into DOCUMENT_INVALID in validateDocument', () => {
+    const block = p('Text');
+    Object.defineProperty(block, 'content', { enumerable: true, get: () => { throw new Error('read failed'); } });
+    expect(() => validateDocument(documentOf([block]))).toThrow(expect.objectContaining({ code: 'DOCUMENT_INVALID' }) as Error);
+  });
+
+  it('only ever rejects with a RenderError, quickly, for hostile trees', async () => {
+    const cyclic = documentOf([p('Text')]);
+    (cyclic.content as unknown[]).push(cyclic);
+
+    const getter = p('Text');
+    Object.defineProperty(getter, 'content', { enumerable: true, get: () => { throw new Error('read failed'); } });
+
+    const keys = new Proxy({}, { ownKeys: () => { throw new Error('no keys'); } });
+    const revocable = Proxy.revocable({}, {});
+    revocable.revoke();
+
+    const cases: [string, unknown, string | undefined][] = [
+      ['a cyclic tree', cyclic, 'content[1]'],
+      ['a 100,000-level tree', documentOf([nested(100_000)]), undefined],
+      ['a throwing getter', documentOf([getter]), 'content[0].content'],
+      ['a proxy that refuses its keys', documentOf([keys]), 'content[0]'],
+      ['a revoked proxy', documentOf([revocable.proxy]), 'content[0]'],
+    ];
+    for (const [, input, path] of cases) {
+      const started = performance.now();
+      const error = await errorOf(() => render(input, { fonts }));
+      expect(error.code).toBe('DOCUMENT_INVALID');
+      if (path !== undefined) expect(error.details.path).toBe(path);
+      expect(performance.now() - started).toBeLessThan(5_000);
+    }
+  });
+});
+
+describe('time limit and abort', () => {
+  it('rejects with ABORTED before any work when the signal is already aborted', async () => {
+    // Neither the document, nor the fonts, nor the limits are looked at.
+    const options = { fonts: 'none', limits: { unknown: 1 }, signal: AbortSignal.abort() } as never;
+    const error = await errorOf(() => render('not a document', options));
+    expect(error.code).toBe('ABORTED');
+  });
+
+  it('stops a 150-page document with TIMEOUT', async () => {
+    const error = await errorOf(() => render(documentOf(pages(150)), { fonts, timeoutMs: 1 }));
+    expect(error.code).toBe('TIMEOUT');
+    expect(error.details).toEqual({ timeoutMs: 1 });
+  });
+
+  it('stops inside one very large table', async () => {
+    const rows = Array.from({ length: 30_000 }, (_, i) => [p(`Zeile ${i}`), p('Wert')]);
+    const document = documentOf([table({ columns: [{ fr: 1 }, { auto: true }], rows })]);
+    const started = performance.now();
+    const error = await errorOf(() => render(document, { fonts, timeoutMs: 50, limits: { maxPages: 1_000_000 } }));
+    expect(error.code).toBe('TIMEOUT');
+    expect(performance.now() - started).toBeLessThan(50 + 1_000);
+  });
+
+  it('stops inside one very long paragraph', async () => {
+    const document = documentOf([p('Wort '.repeat(300_000))]);
+    const started = performance.now();
+    const error = await errorOf(() => render(document, { fonts, timeoutMs: 50, limits: { maxPages: 1_000_000 } }));
+    expect(error.code).toBe('TIMEOUT');
+    expect(performance.now() - started).toBeLessThan(50 + 1_000);
+  });
+
+  it('observes an abort fired from a timer while it renders', async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20);
+    try {
+      const error = await errorOf(() => render(documentOf(pages(900)), { fonts, signal: controller.signal, limits: { maxPages: 1_000 } }));
+      expect(error.code).toBe('ABORTED');
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  it('checks inside every line of a paragraph and every row of a table', () => {
+    const count = (content: Block[]): number => {
+      const doc = validateDocument(documentOf(content));
+      let calls = 0;
+      paginate(doc, createLayoutContext(doc, book, { checkpoint: () => (calls += 1) }), { maxPages: Infinity });
+      return calls;
+    };
+    // At least one check per break opportunity of one paragraph: 600 words.
+    expect(count([p('Wort '.repeat(600))])).toBeGreaterThan(600);
+    // A table whose rows have no cells.
+    const empty = table({ columns: [], rows: Array.from({ length: 1_000 }, () => []) });
+    expect(count([empty])).toBeGreaterThan(1_000);
+  });
+
+  it('checks for every item the writer draws and every structure element it makes', async () => {
+    const doc = validateDocument(documentOf(pages(5)));
+    const laidOut = paginate(doc, createLayoutContext(doc, book));
+    const items = laidOut.pages.reduce((n, page) => n + page.items.length, 0);
+    let calls = 0;
+    const writer = new PdfkitWriter({ guard: { checkpoint: () => (calls += 1), pause: () => undefined } });
+    await writer.write(laidOut, { title: 'T', author: 'A', lang: 'de', creationDate: '2026-12-01', producer: 'test' });
+    expect(calls).toBeGreaterThanOrEqual(items + laidOut.tags.length);
+  });
+
+  it('checks while it reads SVG and PNG assets and fonts', async () => {
+    let svgCalls = 0;
+    readSvg(logoSvg, 'logo', () => (svgCalls += 1));
+    expect(svgCalls).toBeGreaterThan(10);
+    let pngCalls = 0;
+    await readPng(stampPng, 'stamp', () => (pngCalls += 1));
+    // Signature aside, one per chunk (IHDR, IDAT, IEND) and one per piece of decompressed data.
+    expect(pngCalls).toBeGreaterThanOrEqual(4);
+    let fontCalls = 0;
+    new FontBook(fonts, { checkpoint: () => (fontCalls += 1) });
+    expect(fontCalls).toBe(fonts.length);
+  });
+
+  it('lets a TIMEOUT thrown while reading a PNG through', async () => {
+    const timeout = (): never => {
+      throw new RenderError('TIMEOUT', 'too slow', { timeoutMs: 1 });
+    };
+    const error = await errorOf(() => readPng(stampPng, 'stamp', timeout));
+    expect(error.code).toBe('TIMEOUT');
+  });
+});
+
+describe('parallel renders', () => {
+  it('gives each of six renders started together the bytes of a render run alone', { timeout: 60_000 }, async () => {
+    const { document, assets } = letter();
+    const alone = await render(document, { fonts, assets });
+    expect(alone.pageCount).toBeGreaterThanOrEqual(2);
+    const yields = vi.spyOn(globalThis, 'setImmediate');
+    const results = await Promise.all(Array.from({ length: 6 }, () => render(letter().document, { fonts, assets })));
+    // The renders gave way to each other.
+    expect(yields.mock.calls.length).toBeGreaterThan(6);
+    for (const result of results) expect(result.sha256).toBe(alone.sha256);
+  });
+
+  it('renders correctly after failed renders on the same fonts and assets', { timeout: 60_000 }, async () => {
+    const { document, assets } = letter();
+    const reference = await render(document, { fonts, assets });
+    // Fails in the writer, after layout.
+    const withGradient: Assets = { ...assets, logo: { type: 'svg', data: gradientSvg } };
+    expect((await errorOf(() => render(document, { fonts, assets: withGradient, limits: { maxGradients: 0 } }))).code).toBe('LIMIT_EXCEEDED');
+    expect((await errorOf(() => render(document, { fonts, assets, timeoutMs: 1 }))).code).toBe('TIMEOUT');
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 5);
+    const big = documentOf(pages(900));
+    expect((await errorOf(() => render(big, { fonts, signal: controller.signal, limits: { maxPages: 1_000 } }))).code).toBe('ABORTED');
+    expect((await render(document, { fonts, assets })).sha256).toBe(reference.sha256);
+  });
+
+  it('leaves no handle, timer or listener behind after a failure', { timeout: 60_000 }, async () => {
+    const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 10));
+    await settle();
+    const before = process.getActiveResourcesInfo();
+    const controller = new AbortController();
+    const added = vi.spyOn(controller.signal, 'addEventListener');
+    const removed = vi.spyOn(controller.signal, 'removeEventListener');
+    const big = documentOf(pages(900));
+    const options = { fonts, signal: controller.signal, limits: { maxPages: 1_000 } };
+    expect((await errorOf(() => render(big, { ...options, timeoutMs: 30 }))).code).toBe('TIMEOUT');
+    const timer = setTimeout(() => controller.abort(), 20);
+    expect((await errorOf(() => render(big, options))).code).toBe('ABORTED');
+    clearTimeout(timer);
+    await settle();
+    // Nothing new: every kind of resource is there at most as often as before (a timer of the test runner
+    // may have finished in between).
+    const after = process.getActiveResourcesInfo();
+    for (const kind of new Set(after)) {
+      expect(after.filter((k) => k === kind).length).toBeLessThanOrEqual(before.filter((k) => k === kind).length);
+    }
+    expect(added.mock.calls.length).toBe(removed.mock.calls.length);
+  });
+
+  it('closes the writer when it is stopped half way', async () => {
+    const doc = validateDocument(documentOf(pages(20)));
+    const laidOut = paginate(doc, createLayoutContext(doc, book));
+    let calls = 0;
+    const guard = {
+      checkpoint: () => {
+        calls += 1;
+        if (calls > 50) throw new RenderError('TIMEOUT', 'too slow', { timeoutMs: 1 });
+      },
+      pause: () => undefined,
+    };
+    const writer = new PdfkitWriter({ guard });
+    const error = await errorOf(() => writer.write(laidOut, { title: 'T', author: 'A', lang: 'de', creationDate: '2026-12-01', producer: 'test' }));
+    expect(error.code).toBe('TIMEOUT');
+  });
+});
