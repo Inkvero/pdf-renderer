@@ -75,8 +75,22 @@ export function breakLines(runs: Run[], maxWidth: number, opts: BreakOptions): L
     all += text;
   }
 
-  const insideToken = (pos: number): boolean =>
-    spans.some((s) => s.run.token !== undefined && s.start < pos && pos < s.end);
+  /** Index of the first span that ends after `pos`: spans are in order and do not overlap. */
+  const spanAfter = (pos: number): number => {
+    let low = 0;
+    let high = spans.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (spans[mid]!.end <= pos) low = mid + 1;
+      else high = mid;
+    }
+    return low;
+  };
+
+  const insideToken = (pos: number): boolean => {
+    const span = spans[spanAfter(pos)];
+    return span !== undefined && span.run.token !== undefined && span.start < pos;
+  };
 
   const breaks: { position: number; required: boolean }[] = [];
   const breaker = new LineBreaker(all);
@@ -100,7 +114,8 @@ export function breakLines(runs: Run[], maxWidth: number, opts: BreakOptions): L
   const place = (start: number, end: number, hyphen: boolean): { pieces: Piece[]; width: number } => {
     const stop = contentEnd(start, end);
     const texts: { run: Run; text: string }[] = [];
-    for (const span of spans) {
+    for (let i = spanAfter(start); i < spans.length && spans[i]!.start < stop; i += 1) {
+      const span = spans[i]!;
       const from = Math.max(start, span.start);
       const to = Math.min(stop, span.end);
       if (from >= to) continue;
@@ -118,8 +133,10 @@ export function breakLines(runs: Run[], maxWidth: number, opts: BreakOptions): L
     return { pieces, width };
   };
 
+  // Without a limit every line fits whatever its width, as long as no width can be NaN: nothing is measured.
+  const unlimited = maxWidth === Infinity && spans.every((span) => book.measuresFinite(span.run.face));
   const fits = (start: number, end: number, hyphen: boolean): boolean =>
-    place(start, end, hyphen).width <= maxWidth;
+    unlimited || place(start, end, hyphen).width <= maxWidth;
 
   const charLength = (pos: number): number => ((all.codePointAt(pos) as number) > 0xffff ? 2 : 1);
 
@@ -129,7 +146,7 @@ export function breakLines(runs: Run[], maxWidth: number, opts: BreakOptions): L
   /** Best hyphenation point of the word in [segStart, segEnd) that still fits after `start`, or -1. */
   const hyphenateWord = (start: number, segStart: number, segEnd: number): number => {
     const word = all.slice(segStart, contentEnd(segStart, segEnd));
-    const span = spans.find((s) => s.start <= segStart && segStart < s.end)!;
+    const span = spans[spanAfter(segStart)]!;
     const points = hyphenationPoints(word, span.run.lang);
     for (let i = points.length - 1; i >= 0; i -= 1) {
       const cut = segStart + points[i]!;

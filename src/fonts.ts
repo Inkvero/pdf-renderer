@@ -33,6 +33,9 @@ const INVISIBLE_CHAR = /[\u00ad\u200b-\u200d\u2060]/;
 // oxlint-disable-next-line no-control-regex -- control characters are exactly what it looks for
 const CONTROL_CHAR = /[\u0000-\u0009\u000b-\u001f]/;
 
+/** Text kept in the widths a font book remembers, in UTF-16 code units; past it the book forgets them all. */
+const MAX_REMEMBERED = 1 << 20;
+
 const keyOf = (family: string, weight: number, italic: boolean): string =>
   `${family}-${weight}-${italic ? 'italic' : 'normal'}`;
 
@@ -55,12 +58,25 @@ const parse = (input: FontInput): Font => {
   return parsed;
 };
 
-/** Registered faces, with measuring and glyph checks. Holds no state that changes while measuring. */
+/**
+ * Registered faces, with measuring and glyph checks. Remembers the widths it has measured, so the same
+ * text in the same style is shaped once; that memory is bounded and changes no result. Made once per
+ * render, so renders share nothing.
+ */
 export class FontBook {
   readonly #faces = new Map<string, Face>();
+  /** Widths by face, then by size, features and visible text. */
+  readonly #widths = new Map<Face, Map<string, number>>();
+  /** Code units of text held in `#widths`. */
+  #remembered = 0;
+  readonly #maxRemembered: number;
 
-  /** `checkpoint` is called before each font is read, and may throw to stop. */
-  constructor(fonts: FontInput[], options: { checkpoint?: () => void } = {}) {
+  /**
+   * `checkpoint` is called before each font is read, and may throw to stop. `remember` replaces the bound on
+   * remembered text, for tests.
+   */
+  constructor(fonts: FontInput[], options: { checkpoint?: () => void; remember?: number } = {}) {
+    this.#maxRemembered = options.remember ?? MAX_REMEMBERED;
     for (const input of fonts) {
       options.checkpoint?.();
       const key = keyOf(input.family, input.weight, input.style === 'italic');
@@ -98,11 +114,33 @@ export class FontBook {
   measure(face: Face, text: string, size: number, features: string[] = []): number {
     const visible = this.visibleText(text);
     if (visible === '') return 0;
+    // Neither part before the text holds a NUL (JSON escapes it), so the key names one measurement.
+    const key = `${Object.is(size, -0) ? '-0' : size}\0${JSON.stringify(features)}\0${visible}`;
+    let widths = this.#widths.get(face);
+    const known = widths?.get(key);
+    if (known !== undefined) return known;
     const font = face._font as Font;
     const run = font.layout(visible, features.length > 0 ? features : undefined);
     let units = 0;
     for (const position of run.positions) units += position.xAdvance;
-    return (units / font.unitsPerEm) * size;
+    const width = (units / font.unitsPerEm) * size;
+    if (this.#remembered + key.length > this.#maxRemembered) {
+      this.#widths.clear();
+      this.#remembered = 0;
+      widths = undefined;
+    }
+    if (!widths) {
+      widths = new Map();
+      this.#widths.set(face, widths);
+    }
+    widths.set(key, width);
+    this.#remembered += key.length;
+    return width;
+  }
+
+  /** Whether `measure` gives a number (never NaN) for every text at every finite size in this face. */
+  measuresFinite(face: Face): boolean {
+    return (face._font as Font).unitsPerEm > 0;
   }
 
   /**
