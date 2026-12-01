@@ -146,11 +146,11 @@ function flow(fragments: Fragment[], bodyHeight: number, ctx: LayoutContext): Pl
       i += 1;
       continue;
     }
-    // Too tall for any page: named by its own path, whatever it is kept with.
-    if (fragment.height > bodyHeight + EPSILON) {
+    // Too tall for any page: named by its own path, whatever it is kept with. A spacer is dropped at the top
+    // of the next page instead. This also covers every fragment that does not fit on an empty page.
+    if (!fragment.discardable && fragment.height > bodyHeight + EPSILON) {
       throw impossible('a part of the content is taller than the page body', fragment.path);
     }
-    if (!last) throw impossible('a part of the content is taller than the page body', fragment.path);
 
     // When no break is allowed, a paragraph gives up its own widow or orphan mark on the line that does not
     // fit and breaks right there. A hard `avoid` from a keep is never given up.

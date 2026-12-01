@@ -203,6 +203,11 @@ describe('paginate, flow', () => {
     expect(laidOut.pages.map(linesOf)).toEqual([['Titel', 'Absatz 1', 'Absatz 2'], ['Absatz 3']]);
   });
 
+  it('drops a spacer taller than the page body after content instead of failing', () => {
+    expect(lay([paragraph(['Vorher']), spacer(500), paragraph(['Nachher'])]).pages.map(linesOf)).toEqual([['Vorher'], ['Nachher']]);
+    expect(lay([paragraph(['Vorher']), spacer(500)]).pages.map(linesOf)).toEqual([['Vorher']]);
+  });
+
   it('starts a new page at a pageBreak, and never adds an empty page for one', () => {
     const laidOut = lay([pageBreak(), paragraph(['Eins']), pageBreak(), pageBreak(), paragraph(['Zwei']), pageBreak()]);
     expect(laidOut.pages.map(linesOf)).toEqual([['Eins'], ['Zwei']]);
