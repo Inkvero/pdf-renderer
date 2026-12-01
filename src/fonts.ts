@@ -41,7 +41,12 @@ const CONTROL_CHAR = /[\u0000-\u0009\u000b-\u001f]/;
  */
 export const MAX_SHAPED = 4096;
 
-/** Text kept in the widths a font book remembers, in UTF-16 code units; past it the book forgets them all. */
+/**
+ * Code units of keys (face, size, features and text) kept in the widths a font book remembers, in two
+ * generations of half as much each; past it the book forgets the widths used least recently. About a
+ * million: a few MB, whatever the size of the input, and enough that a 200-page document rarely shapes a
+ * word twice.
+ */
 const MAX_REMEMBERED = 1 << 20;
 
 const keyOf = (family: string, weight: number, italic: boolean): string =>
@@ -88,9 +93,16 @@ export interface FontBookOptions {
  */
 export class FontBook {
   readonly #faces = new Map<string, Face>();
-  /** Widths by face, then by size, features and visible text. */
-  readonly #widths = new Map<Face, Map<string, number>>();
-  /** Code units of text held in `#widths`. */
+  /**
+   * Widths by face (its number in `#faceIds`), size, features and visible text, in two generations: new
+   * widths go into `#recent`; when its keys pass half the bound it becomes `#older` and the old `#older` is
+   * forgotten. A width found in `#older` is copied into `#recent`, so widths in use stay and the least
+   * recently used go, with constant work per measurement.
+   */
+  #recent = new Map<string, number>();
+  #older = new Map<string, number>();
+  readonly #faceIds = new Map<Face, number>();
+  /** Code units of the keys held in `#recent`. */
   #remembered = 0;
   readonly #maxRemembered: number;
   /** Characters handed to the shaper so far, and the most this render may hand to it. */
@@ -141,11 +153,20 @@ export class FontBook {
     if (visible.length > MAX_SHAPED) {
       throw new Error(`internal error: ${visible.length} characters handed to the shaper at once, more than ${MAX_SHAPED}`);
     }
-    // Neither part before the text holds a NUL (JSON escapes it), so the key names one measurement.
-    const key = `${Object.is(size, -0) ? '-0' : size}\0${JSON.stringify(features)}\0${visible}`;
-    let widths = this.#widths.get(face);
-    const known = widths?.get(key);
-    if (known !== undefined) return known;
+    let faceId = this.#faceIds.get(face);
+    if (faceId === undefined) {
+      faceId = this.#faceIds.size;
+      this.#faceIds.set(face, faceId);
+    }
+    // No part before the text holds a NUL (JSON escapes it), so the key names one measurement.
+    const key = `${faceId}\0${Object.is(size, -0) ? '-0' : size}\0${JSON.stringify(features)}\0${visible}`;
+    const recent = this.#recent.get(key);
+    if (recent !== undefined) return recent;
+    const older = this.#older.get(key);
+    if (older !== undefined) {
+      this.#remember(key, older);
+      return older;
+    }
     this.#shaped += visible.length;
     if (this.#shaped > this.#maxShaped) {
       throw new RenderError('LIMIT_EXCEEDED', `the render needs to shape more than ${this.#maxShaped} characters`, {
@@ -158,18 +179,19 @@ export class FontBook {
     let units = 0;
     for (const position of run.positions) units += position.xAdvance;
     const width = (units / font.unitsPerEm) * size;
-    if (this.#remembered + key.length > this.#maxRemembered) {
-      this.#widths.clear();
-      this.#remembered = 0;
-      widths = undefined;
-    }
-    if (!widths) {
-      widths = new Map();
-      this.#widths.set(face, widths);
-    }
-    widths.set(key, width);
-    this.#remembered += key.length;
+    this.#remember(key, width);
     return width;
+  }
+
+  /** Puts a width into the recent generation, and starts a new one when it holds half the bound. */
+  #remember(key: string, width: number): void {
+    this.#recent.set(key, width);
+    this.#remembered += key.length;
+    if (this.#remembered * 2 > this.#maxRemembered) {
+      this.#older = this.#recent;
+      this.#recent = new Map();
+      this.#remembered = 0;
+    }
   }
 
   /**

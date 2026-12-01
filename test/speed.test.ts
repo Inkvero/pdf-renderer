@@ -321,6 +321,30 @@ describe('remembered widths', () => {
   });
 });
 
+describe('remembered widths, least recently used first out', () => {
+  it('keeps the widths in use and forgets the others once the keys pass the bound', () => {
+    const small = new FontBook([{ family: 'Inter', weight: 400, style: 'normal', data: loadFont('Inter-Regular.ttf') }], {
+      remember: 200,
+    });
+    const face = small.face('Inter', 400, false);
+    const font = face._font as { layout: (text: string) => unknown };
+    const layout = vi.spyOn(font, 'layout');
+    small.measure(face, 'Abrechnung', 10);
+    small.measure(face, 'Nebenkosten', 10);
+    // Hundreds of other texts, far past the bound; 'Abrechnung' is used again all along.
+    for (let i = 0; i < 300; i += 1) {
+      small.measure(face, `Text ${i}`, 10);
+      small.measure(face, 'Abrechnung', 10);
+    }
+    expect(layout).toHaveBeenCalledTimes(302);
+    small.measure(face, 'Abrechnung', 10);
+    expect(layout).toHaveBeenCalledTimes(302);
+    // 'Nebenkosten' was not used again: it is shaped again.
+    small.measure(face, 'Nebenkosten', 10);
+    expect(layout).toHaveBeenCalledTimes(303);
+  });
+});
+
 describe('shaping work of breakLines', () => {
   it('never shapes the same text twice within one paragraph', () => {
     const count = countShaping();
