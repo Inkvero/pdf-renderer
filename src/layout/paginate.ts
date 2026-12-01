@@ -39,6 +39,12 @@ const isContent = (placed: Placed): boolean => placed.height > 0 || placed.fragm
 export interface PaginateOptions {
   /** More pages than this is `LIMIT_EXCEEDED`, raised as soon as the page after the last one gets content. */
   maxPages?: number;
+  /**
+   * Lays out every top-level block before pagination starts, instead of each one when pagination needs its
+   * fragments. The result is the same; tests use it to show that.
+   * @internal
+   */
+  layoutAllFirst?: boolean;
 }
 
 /**
@@ -54,6 +60,11 @@ export function paginate(doc: DocumentNode, ctx: LayoutContext, options: Paginat
  * may give way to the rest of the process. Everything between two steps is synchronous, so a single very
  * large block (a table of many thousand rows) is laid out in one step; the checkpoints inside it still
  * stop it on a time limit or an abort.
+ *
+ * Top-level blocks are laid out only when pagination needs their fragments, so a document that passes
+ * `maxPages` stops without laying out the rest. Pagination looks back only within the page it fills and
+ * keeps with the next fragment need only the fragment before, so the pages are the same as when every
+ * block is laid out first.
  */
 export function* paginateSteps(doc: DocumentNode, ctx: LayoutContext, options: PaginateOptions = {}): Generator<void, LaidOut, void> {
   const maxPages = options.maxPages ?? Infinity;
@@ -68,14 +79,33 @@ export function* paginateSteps(doc: DocumentNode, ctx: LayoutContext, options: P
     yield;
   }
 
-  // The top-level blocks one by one, as `layoutBlocks` would lay them out.
+  // The top-level blocks one by one, as `layoutBlocks` would lay them out, each when it is needed.
   const fragments: Fragment[] = [];
-  for (const [index, block] of doc.content.entries()) {
-    for (const fragment of layoutBlock(block, bodyWidth, { ...ctx, path: `content[${index}]` })) fragments.push(fragment);
-    yield;
+  let nextBlock = 0;
+  const layOutNext = (): Fragment[] => {
+    const index = nextBlock;
+    nextBlock += 1;
+    return layoutBlock(doc.content[index]!, bodyWidth, { ...ctx, path: `content[${index}]` });
+  };
+  if (options.layoutAllFirst) {
+    while (nextBlock < doc.content.length) {
+      for (const fragment of layOutNext()) fragments.push(fragment);
+      yield;
+    }
+    applyKeepWithNext(fragments);
   }
-  applyKeepWithNext(fragments);
-  const bodies = yield* flow(fragments, bodyHeight, ctx, maxPages);
+  /** Lays out blocks until fragment `index` exists; false once the content has none left. */
+  function* reach(index: number): Generator<void, boolean, void> {
+    while (fragments.length <= index && nextBlock < doc.content.length) {
+      for (const fragment of layOutNext()) {
+        keepWithPrevious(fragments[fragments.length - 1], fragment);
+        fragments.push(fragment);
+      }
+      yield;
+    }
+    return index < fragments.length;
+  }
+  const bodies = yield* flow(fragments, reach, bodyHeight, ctx, maxPages);
   if (bodies.length > maxPages) throw tooManyPages(maxPages);
 
   const pages: Page[] = [];
@@ -131,13 +161,14 @@ function layoutBand(doc: DocumentNode, band: Band, key: BandKey, width: number, 
 
 /** Turns each `keepWithNext` into an `avoid` on the fragment after it, carried through spacers. */
 function applyKeepWithNext(fragments: Fragment[]): void {
-  for (let i = 1; i < fragments.length; i += 1) {
-    const previous = fragments[i - 1]!;
-    if (!previous.keepWithNext) continue;
-    const fragment = fragments[i]!;
-    avoidBreak(fragment);
-    if (fragment.discardable && fragment.breakBefore === 'avoid') fragment.keepWithNext = true;
-  }
+  for (let i = 1; i < fragments.length; i += 1) keepWithPrevious(fragments[i - 1], fragments[i]!);
+}
+
+/** Applies the `keepWithNext` of `previous` to `fragment`, which comes right after it. */
+function keepWithPrevious(previous: Fragment | undefined, fragment: Fragment): void {
+  if (!previous?.keepWithNext) return;
+  avoidBreak(fragment);
+  if (fragment.discardable && fragment.breakBefore === 'avoid') fragment.keepWithNext = true;
 }
 
 /**
@@ -147,9 +178,16 @@ function applyKeepWithNext(fragments: Fragment[]): void {
  * A table row that starts a page after an earlier row of its table gets the table's header placed above it
  * first; the row is placed on that page or the layout fails, so the repeat never stands alone or loops.
  * Content placed on page `maxPages + 1` is `LIMIT_EXCEEDED` at once: a page that ends up empty is dropped
- * at the end, so only content makes a page count. Yields after each page.
+ * at the end, so only content makes a page count. `reach(i)` lays out blocks until fragment `i` exists and
+ * says whether it does. Yields after each page and each block laid out.
  */
-function* flow(fragments: Fragment[], bodyHeight: number, ctx: LayoutContext, maxPages: number): Generator<void, Placed[][], void> {
+function* flow(
+  fragments: Fragment[],
+  reach: (index: number) => Generator<void, boolean, void>,
+  bodyHeight: number,
+  ctx: LayoutContext,
+  maxPages: number,
+): Generator<void, Placed[][], void> {
   let page: Placed[] = [];
   const pages: Placed[][] = [page];
   ctx.checkpoint();
@@ -165,7 +203,7 @@ function* flow(fragments: Fragment[], bodyHeight: number, ctx: LayoutContext, ma
 
   let i = 0;
   let started = pages.length;
-  while (i < fragments.length) {
+  while (yield* reach(i)) {
     if (pages.length !== started) {
       started = pages.length;
       yield;

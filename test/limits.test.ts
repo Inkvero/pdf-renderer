@@ -17,6 +17,8 @@ import {
   paragraph,
   qr,
   render,
+  section,
+  spacer,
   table,
   validateDocument,
 } from '../src/index.ts';
@@ -24,6 +26,7 @@ import type { RenderOptions } from '../src/index.ts';
 import { readInput } from '../src/input.ts';
 import { createLayoutContext } from '../src/layout/blocks.ts';
 import { paginate } from '../src/layout/paginate.ts';
+import { qrRects } from '../src/qr.ts';
 import { readPng } from '../src/png.ts';
 import { readSvg } from '../src/svg.ts';
 import type { Block, PageSetup } from '../src/tree.ts';
@@ -413,7 +416,64 @@ describe('maxPages', () => {
     expect(() => paginate(doc, ctx, { maxPages: 10 })).toThrow(expect.objectContaining({ code: 'LIMIT_EXCEEDED' }) as Error);
     // Every block is laid out once, then pagination stops after the eleventh page instead of making 5,000.
     expect(full).toBeGreaterThanOrEqual(10_000 + 5_000);
-    expect(limited).toBeLessThan(10_000 + 100);
+    expect(limited).toBeLessThan(100);
+  });
+
+  it('lays out the same pages when blocks are laid out as pagination needs them', { timeout: 120_000 }, () => {
+    // A small generator of mixed documents with keeps, breaks, spacers and tables across pages.
+    let seed = 7;
+    const random = (n: number): number => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+      return seed % n;
+    };
+    const words = (n: number): string => Array.from({ length: n }, (_, i) => ['Haus', 'Garten', 'Rechnung', 'Weg'][(i + random(4)) % 4]).join(' ');
+    const block = (depth: number): Block => {
+      switch (random(depth > 1 ? 9 : 12)) {
+        case 0:
+          return heading(1 + random(2) as 1 | 2, [words(2 + random(4))]);
+        case 1:
+          return spacer(random(4) === 0 ? 400 : random(60));
+        case 2:
+          return pageBreak();
+        case 3:
+          return line();
+        case 4:
+          return checkbox({ checked: random(2) === 0, label: [words(3)] });
+        case 5:
+          return box([p(words(5 + random(15)))], { inset: 4 });
+        case 6:
+          return p(words(1 + random(40)));
+        case 7:
+          return p(words(3 + random(10)));
+        case 8: {
+          const rows = Array.from({ length: 1 + random(25) }, () => [p(words(1 + random(6))), p(words(1 + random(3)))]);
+          return table({ columns: [{ fr: 1 }, { auto: true }], header: random(2) ? [[p('Name'), p('Wert')]] : [], rows, keepLastRows: random(4), rules: true });
+        }
+        case 9:
+          return group(Array.from({ length: 1 + random(4) }, () => block(depth + 1)), { keepTogether: random(2) === 0, keepWithNext: random(2) === 0 });
+        case 10:
+          return section(Array.from({ length: 1 + random(4) }, () => block(depth + 1)));
+        default:
+          return group([p(words(4))], { keepWithNext: true });
+      }
+    };
+    const outcome = (content: Block[], layoutAllFirst: boolean): unknown => {
+      const doc = validateDocument(documentOf(content));
+      try {
+        return paginate(doc, createLayoutContext(doc, book), { layoutAllFirst });
+      } catch (error) {
+        return { code: (error as RenderError).code, details: (error as RenderError).details };
+      }
+    };
+    let laidOut = 0;
+    for (let n = 0; n < 30; n += 1) {
+      const content = Array.from({ length: 5 + random(25) }, () => block(1));
+      const eager = outcome(content, true);
+      expect(outcome(content, false)).toEqual(eager);
+      if ('pages' in (eager as object)) laidOut += 1;
+    }
+    // Most generated documents lay out; the rest fail the same way both ways.
+    expect(laidOut).toBeGreaterThan(15);
   });
 });
 
