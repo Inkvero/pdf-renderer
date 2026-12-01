@@ -22,4 +22,5 @@
 
 # Bundled third-party fonts are not counted as project code.
 **/fonts/*.ttf linguist-vendored
-**/fonts/LICENSE-* linguist-vendored
+**/fonts/*-LICENSE.txt linguist-vendored
+**/fonts/*-OFL.txt linguist-vendored

@@ -46,6 +46,7 @@
   },
   "scripts": {
     "build": "tsdown",
+    "prepack": "npm run build",
     "typecheck": "tsc -p tsconfig.json",
     "lint": "oxlint src test scripts examples",
     "test": "vitest run",
