@@ -70,10 +70,11 @@ export interface Limits {
    */
   maxPathSegments: number;
   /**
-   * Characters of text handed to the shaper (fontkit) while laying out, in all; text measured again in the
-   * same style is not shaped again and does not count. Default 4,000,000: a 192-page text document shapes
-   * about 1.1 million, so the default leaves more than three times that. A safety net against runaway
-   * work: shaping costs about 8 microseconds per character, so the default bounds it to about 35 seconds.
+   * The backstop for runaway text work: characters of text handed to the shaper (fontkit) while laying out,
+   * in all; text measured again in the same style is usually remembered and not counted again. Default
+   * 2,500,000. A 192-page text document shapes about 1.1 million, so the default leaves more than twice
+   * that; shaping costs about 8 microseconds per character, so it bounds that work to about 20 seconds.
+   * Callers that render untrusted input should also set `timeoutMs`.
    */
   maxShapedCharacters: number;
 }
