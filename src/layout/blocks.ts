@@ -470,8 +470,9 @@ function layoutQr(block: Extract<Block, { type: 'qr' }>, width: number, ctx: Lay
   }
   let code: ReturnType<typeof qrRects>;
   try {
-    code = qrRects(block.payload, block.ecc ?? 'M', block.quietZone ?? 4);
+    code = qrRects(block.payload, block.ecc ?? 'M', block.quietZone ?? 4, ctx.checkpoint);
   } catch (error) {
+    if (error instanceof RenderError) throw error;
     throw new RenderError('DOCUMENT_INVALID', `${ctx.path}: the QR code payload cannot be encoded: ${(error as Error).message.trim()}`, {
       path: ctx.path,
     });

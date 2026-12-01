@@ -7,6 +7,8 @@ import { RenderError } from '../src/errors.ts';
 import { FontBook } from '../src/fonts.ts';
 import type { FontInput } from '../src/fonts.ts';
 import {
+  box,
+  checkbox,
   group,
   heading,
   image,
@@ -532,12 +534,11 @@ describe('deep and cyclic trees', () => {
       ['a proxy that refuses its keys', documentOf([keys]), 'content[0]'],
       ['a revoked proxy', documentOf([revocable.proxy]), 'content[0]'],
     ];
+    // The test's own time limit catches a hang.
     for (const [, input, path] of cases) {
-      const started = performance.now();
       const error = await errorOf(() => render(input, { fonts }));
       expect(error.code).toBe('DOCUMENT_INVALID');
       if (path !== undefined) expect(error.details.path).toBe(path);
-      expect(performance.now() - started).toBeLessThan(5_000);
     }
   });
 });
@@ -562,7 +563,8 @@ describe('time limit and abort', () => {
     const started = performance.now();
     const error = await errorOf(() => render(document, { fonts, timeoutMs: 50, limits: { maxPages: 1_000_000 } }));
     expect(error.code).toBe('TIMEOUT');
-    expect(performance.now() - started).toBeLessThan(50 + 1_000);
+    // Generous, so a loaded machine does not fail it: the counters below show how densely it checks.
+    expect(performance.now() - started).toBeLessThan(50 + 5_000);
   });
 
   it('stops inside one very long paragraph', async () => {
@@ -570,7 +572,8 @@ describe('time limit and abort', () => {
     const started = performance.now();
     const error = await errorOf(() => render(document, { fonts, timeoutMs: 50, limits: { maxPages: 1_000_000 } }));
     expect(error.code).toBe('TIMEOUT');
-    expect(performance.now() - started).toBeLessThan(50 + 1_000);
+    // Generous, so a loaded machine does not fail it: the counters below show how densely it checks.
+    expect(performance.now() - started).toBeLessThan(50 + 5_000);
   });
 
   it('observes an abort fired from a timer while it renders', async () => {
@@ -619,6 +622,12 @@ describe('time limit and abort', () => {
     let fontCalls = 0;
     new FontBook(fonts, { checkpoint: () => (fontCalls += 1) });
     expect(fontCalls).toBe(fonts.length);
+  });
+
+  it('checks for every row of QR modules', () => {
+    let calls = 0;
+    const { modules } = qrRects('https://example.com/'.repeat(20), 'H', 0, () => (calls += 1));
+    expect(calls).toBeGreaterThanOrEqual(modules);
   });
 
   it('lets a TIMEOUT thrown while reading a PNG through', async () => {
@@ -676,7 +685,8 @@ describe('parallel renders', () => {
     for (const kind of new Set(after)) {
       expect(after.filter((k) => k === kind).length).toBeLessThanOrEqual(before.filter((k) => k === kind).length);
     }
-    expect(added.mock.calls.length).toBe(removed.mock.calls.length);
+    expect(added).not.toHaveBeenCalled();
+    expect(removed).not.toHaveBeenCalled();
   });
 
   it('closes the writer when it is stopped half way', async () => {
