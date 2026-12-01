@@ -903,8 +903,8 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
     size = { width: parseLength(w), height: parseLength(h) };
   }
   if (!(size.width > 0 && size.height > 0)) refuse('the SVG size must be positive');
-  // Placed into an image block of at most 14,400 points, a drawing in this range keeps every number of the
-  // placement within what the PDF can hold.
+  // Placed into an image block of at most 14,400 points, a drawing in this range is scaled by at most
+  // 1,440,000; what that scale makes of its transforms is checked where it is placed (`layoutImage`).
   const inSize = (n: number): boolean => n >= MIN_SIZE && n <= MAX_SIZE;
   if (!inSize(size.width) || !inSize(size.height)) refuse(`the SVG width and height must each be from ${MIN_SIZE} to ${MAX_SIZE}`);
 

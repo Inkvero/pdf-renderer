@@ -552,9 +552,38 @@ function figureRef(ctx: LayoutContext, alt: string | undefined, decorative: bool
 }
 
 /**
+ * The largest magnitude a number of a placed SVG drawing may have once the placement is composed with the
+ * drawing's own transforms: every entry of an item's transform and of the matrix of each gradient it paints
+ * with.
+ *
+ * PDF/A-2 (ISO 19005-2, 6.1.13) allows integers from -2,147,483,648 to 2,147,483,647 and reals up to about
+ * 3.403e38 in magnitude, none closer to zero than about 1.175e-38 but 0. pdfkit rounds every number it
+ * writes to six decimals and writes a whole number without a decimal point, so a large value can come out
+ * as an integer token, which veraPDF holds to the integer range; past about 9e9 almost every value does.
+ * Rounding also means no number between 0 and 1e-6 is ever written, so only the upper end matters. The
+ * transform becomes the `cm` operands, and the gradient matrix the pattern's `/Matrix` after the page's own
+ * transform and position, which add at most a few times 14,400. 1e9 leaves more than twice that room
+ * below 2,147,483,647 and is far above anything an ordinary drawing needs: a group moved by 5,000 units in a
+ * drawing 100 units wide, placed 14,400 points wide, gives 720,000.
+ *
+ * Every other number of a drawing is in its own coordinates and does not change with the placement: the
+ * reader keeps path data, clip paths, gradient coordinates and stroke widths within 10,000,000 (shape
+ * outlines up to twice that).
+ */
+const MAX_PLACED_NUMBER = 1e9;
+
+const placedNumberInRange = (m: readonly number[]): boolean => m.every((v) => Number.isFinite(v) && Math.abs(v) <= MAX_PLACED_NUMBER);
+
+/** The reason a placement is refused; the same drawing can be fine in a smaller box. */
+const PLACEMENT_REASON = 'the drawing is too large or too small for the place it is drawn';
+
+/**
  * One unbreakable fragment: the image scaled to fit its box and the available width, keeping its aspect
  * ratio (a small image is enlarged), aligned in the available width. A PNG is one item; an SVG drawing
- * gives its paths with the placement composed into their transforms.
+ * gives its paths with the placement composed into their transforms. A drawing whose composed numbers pass
+ * `MAX_PLACED_NUMBER` is `ASSET_INVALID`, naming the asset and the block: the cause is in the file, whose
+ * transforms reach millions of times its own size, and a caller that leaves out a refused asset can do so
+ * here too.
  */
 function layoutImage(block: ImageBlock, width: number, ctx: LayoutContext): Fragment[] {
   const asset = assetOf(block, ctx);
@@ -570,9 +599,20 @@ function layoutImage(block: ImageBlock, width: number, ctx: LayoutContext): Frag
     const placement = [size.scale, 0, 0, size.scale, x, 0];
     // Every placement copies the drawing's shapes: charged before they are copied.
     ctx.charge(asset.drawing.items.length, asset.drawing.segments);
+    const refuse = (): RenderError =>
+      new RenderError('ASSET_INVALID', `asset "${block.asset}" at ${ctx.path}: ${PLACEMENT_REASON}`, {
+        asset: block.asset,
+        reason: PLACEMENT_REASON,
+        path: ctx.path,
+      });
     items = asset.drawing.items.map((item): Item => {
       ctx.checkpoint();
-      const path: Record<string, unknown> = { ...item, transform: multiply(placement, item.transform) };
+      const transform = multiply(placement, item.transform);
+      if (!placedNumberInRange(transform)) throw refuse();
+      for (const paint of [item.fill, item.stroke?.color]) {
+        if (typeof paint === 'object' && !placedNumberInRange(multiply(transform, paint.transform))) throw refuse();
+      }
+      const path: Record<string, unknown> = { ...item, transform };
       delete path.artifact;
       delete path.tag;
       return { ...path, ...ref } as Item;
