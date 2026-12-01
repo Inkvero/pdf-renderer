@@ -10,14 +10,14 @@ Every render runs within limits on its work and memory. Each has a default; pass
 const strict = await render(document, { fonts, limits: { maxPages: 20, maxInputBytes: 2_000_000 }, timeoutMs: 5_000 });
 ```
 
-Each limit is a whole number of at least 0. An unknown name, or a value that is not a whole number, is `DOCUMENT_INVALID` with the path `limits.<name>`. Past a limit, `render` rejects with `LIMIT_EXCEEDED` and `details` `{ limit, value }`: the name of the limit and the value in force. One limit is reported differently: a PNG over `maxImagePixels` is `ASSET_INVALID` naming the asset.
+Each limit is a whole number of at least 0. Misspelt names are not ignored: an unknown name, or a value that is not a whole number, is `DOCUMENT_INVALID` with the path `limits.<name>`. Past a limit, `render` rejects with `LIMIT_EXCEEDED` and `details` `{ limit, value }`: the name of the limit and the value in force. One limit is reported differently: a PNG over `maxImagePixels` is `ASSET_INVALID` naming the asset.
 
 | Limit | Default | What it counts |
 | --- | --- | --- |
 | `maxPages` | 200 | Pages of the document. Pagination stops as soon as content reaches the page after the last one allowed. |
 | `maxInputBytes` | 8,000,000 | The size of the input: the bytes of every font and asset, plus the document tree counted as 8 bytes for every value (object, array, string, number, boolean, null) and the UTF-8 length of every string and object key. Checked first, before the document is validated or any font or asset is read. |
-| `maxGradientStops` | 20,000 | Gradient stops in the PDF, for every gradient written. |
-| `maxGradients` | 3,000 | Gradients in the PDF: every SVG shape painted with a gradient is one. |
+| `maxGradientStops` | 20,000 | Gradient stops in the PDF, for every gradient written; a gradient drawn again on the same page with the same transform counts once. |
+| `maxGradients` | 3,000 | Gradients in the PDF: every SVG shape painted with a gradient is one, except that the same gradient drawn again on the same page with the same transform counts once. |
 | `maxImagePixels` | 4,194,304 | Pixels (width times height) of one PNG asset: a 2048 by 2048 image. Over it is `ASSET_INVALID`, found before the image data is read. |
 | `maxDocumentImagePixels` | 8,388,608 | Pixels of all PNG assets together: two images of 2048 by 2048. Every asset passed is counted, used or not, since each is decompressed to be checked; the same bytes under two names count once. |
 | `maxPathSegments` | 250,000 | Segments (move, line, curve, close) of the SVG paths and clip paths in the PDF, for every placement on every page. |
@@ -58,7 +58,7 @@ Long documents are slow (see the timings in the [README](../README.md#timings)).
 
 | Code | When | `details` |
 | --- | --- | --- |
-| `DOCUMENT_INVALID` | The document tree or the options are malformed; a font cannot be read, is a variable font or a collection, or is registered twice; no face is registered for a family, weight and style that the text uses; a QR payload cannot be encoded. | `path` for the tree and the options; `family` and `reason` for a font file; `family`, `weight` and `italic` for a missing face. |
+| `DOCUMENT_INVALID` | The document tree or the options are malformed, or the options have an unknown key; a font cannot be read, is a variable font or a collection, or is registered twice; no face is registered for a family, weight and style that the text uses; a QR payload cannot be encoded. | `path` for the tree and the options; `family` and `reason` for a font file; `family`, `weight` and `italic` for a missing face. |
 | `MISSING_GLYPH` | A character that is drawn is not in the font used for it. | `char` (for example `U+20AC`) and `font` (for example `Inter-400-normal`). |
 | `ASSET_INVALID` | An asset is malformed, outside the accepted PNG or SVG subset, over `maxImagePixels`, or named by an image but not passed. | `asset` and `reason`. |
 | `LIMIT_EXCEEDED` | A limit or a fixed bound is passed. | `limit` and `value`. |
@@ -84,9 +84,9 @@ Refused with `ASSET_INVALID`, `details.reason` being exactly:
 | transparency by colour key (`tRNS` in a greyscale or RGB image) | `transparency by colour key (tRNS) is not supported; use an alpha channel` |
 | palette transparency below 8 bits per pixel | `palette transparency needs 8 bits per pixel` |
 | a `tRNS` chunk that does not list all entries of a 256-colour palette | `palette transparency must list all 256 entries` |
-| a suggested palette (`PLTE`) in an RGB image | `a suggested palette (PLTE) in a truecolour PNG is not supported` |
+| a suggested palette (`PLTE`) in an RGB or RGBA image | `a suggested palette (PLTE) in a truecolour PNG is not supported` |
 
-A file that is not a well-formed PNG is refused as well, with reasons such as `not a PNG file`, `chunk CRC mismatch`, `truncated chunk`, `missing IHDR`, `missing IDAT`, `missing IEND`, `invalid PLTE`, `invalid tRNS`, `unknown critical chunk <type>` or `image data is damaged`.
+A file that is not a well-formed PNG is refused as well, with reasons such as `not a PNG file`, `chunk CRC mismatch`, `truncated chunk`, `missing IHDR`, `missing IDAT`, `missing IEND`, `invalid PLTE`, `invalid tRNS`, `unknown critical chunk` followed by the chunk type, or `image data is damaged`.
 
 ## SVG
 
@@ -104,26 +104,26 @@ Accepted:
 
 Other attributes, such as `stroke-dasharray` or `font-family`, are ignored. The drawing is scaled to the size of the image block; its own size only gives the aspect ratio.
 
-Refused with `ASSET_INVALID`, among others:
+Refused with `ASSET_INVALID`, among others. Where the reason names an element, attribute or value, the table shows the exact string for one example; angle brackets are part of the string only where shown (`element <script> is not supported`).
 
 | Case | `reason` |
 | --- | --- |
-| any other element, for example `script`, `image`, `use`, `text`, `style`, `filter`, `mask`, `pattern`, `marker`, `foreignObject` | `element <name> is not supported` |
+| any other element, for example `script`, `image`, `use`, `text`, `style`, `filter`, `mask`, `pattern`, `marker`, `foreignObject` | `element <script> is not supported` (the element name in angle brackets) |
 | a nested `svg` element | `nested <svg> is not supported` |
-| any `href` or `xlink:` attribute, any event attribute (`onload`, ...) | `attribute <name> is not supported` |
+| any `href` or `xlink:` attribute, any event attribute (`onload`, ...) | `attribute onload is not supported`, `attribute xlink:href is not supported` (the attribute name as written) |
 | `javascript:` or `data:` in any value | `javascript: is not supported`, `data: is not supported` |
 | a `url()` that is not a reference to an element of the same document | `only same-document references url(#id) are supported` |
-| a reference to an id that does not exist | `reference #<id> not found` |
+| a reference to an id that does not exist | `reference #sky not found` |
 | opacity other than full | `transparency is not supported` |
 | a DOCTYPE | `DOCTYPE is not supported` |
 | an entity declaration | `entity declarations are not supported` |
-| an entity reference other than the five predefined | `entity reference &<name>; is not supported` |
+| an entity reference other than the five predefined | `entity reference &nbsp; is not supported` |
 | a CDATA section | `CDATA sections are not supported` |
 | a processing instruction | `processing instructions are not supported` |
-| `spreadMethod` other than `pad` | `spreadMethod <value> is not supported` |
-| `clipPathUnits` other than `userSpaceOnUse` | `clipPathUnits <value> is not supported` |
-| a unit other than `px` (or `%` where allowed) | `the unit in "<value>" is not supported` |
-| a colour outside the list above | `colour "<value>" is not supported` |
+| `spreadMethod` other than `pad` | `spreadMethod reflect is not supported` |
+| `clipPathUnits` other than `userSpaceOnUse` | `clipPathUnits objectBoundingBox is not supported` |
+| a unit other than `px` (or `%` where allowed) | `the unit in "2mm" is not supported` |
+| a colour outside the list above | `colour "hsl(0, 0%, 0%)" is not supported` |
 | a number larger than 10,000,000, also after transforms | `a number is out of range` |
 | more than 512 KB | `larger than 512 KB` |
 | more than 20,000 elements | `more than 20000 elements` |
@@ -135,7 +135,11 @@ Refused with `ASSET_INVALID`, among others:
 
 ## Determinism
 
-The same document, options, fonts and assets give the same bytes with the same version of the library, on every supported Node version and operating system, whether the render runs alone or next to others. The renderer reads no clock for the output (the dates come from `meta.creationDate`), uses no random numbers and reads no environment. CI renders the fixtures and the examples on Node 22 and Node 26 and compares their SHA-256.
+The same document, options, fonts and assets give the same bytes with the same version of the library, on any supported Node version, whether the render runs alone or next to others. The renderer reads no clock for the output (the dates come from `meta.creationDate`), uses no random numbers and reads no environment.
+
+What is tested: CI renders the fixtures and the examples on Node 22 and Node 26 on Linux and requires the same SHA-256 from both, and the same bytes were observed on macOS (arm64) and on Linux (arm64 and x86-64). Other operating systems and processors are expected to give the same bytes, but are not tested.
+
+Text you format yourself is part of the input: `Intl` output for numbers and dates can differ between Node versions, because their locale data does. Format such values in your own code where the bytes must match.
 
 The bytes are not promised to stay the same across versions of the library: the version is written into the file as the producer, and layout fixes change positions.
 
@@ -144,7 +148,7 @@ The bytes are not promised to stay the same across versions of the library: the 
 - Text is always text. Nothing in the document tree or in an asset is evaluated, interpreted as markup or used as a file name or address.
 - Assets cannot reach files or the network. The renderer opens no files and makes no requests; SVG references must point inside the same file, and DOCTYPEs and entity declarations are refused.
 - The document tree, the options, the fonts and the assets are read once, at the start of a render, into a private copy; font and asset bytes are copied. Changing them afterwards, while the render runs, has no effect.
-- The renderer writes no JavaScript, actions, embedded files or form fields; the tests check every written file for them.
+- The tests scan every PDF they validate for the name tokens `/JavaScript`, `/JS`, `/Launch`, `/EmbeddedFile`, `/SubmitForm`, `/ImportData`, `/RichMedia` and `/XFA`, and fail if one occurs.
 - The limits and the time limit bound the work and memory of one render.
 
 What the renderer does not protect against: the caller's own JavaScript. The input is expected to be plain data. Getters, proxies and other objects with code of their own run that code when the renderer reads them, before the renderer can check anything; whatever they throw becomes `DOCUMENT_INVALID`, but the code has run. Build the document from data you parsed yourself (for example with `JSON.parse`), not from objects handed to you by code you do not trust. The renderer also does not check what a document says: it lays out the text it is given.

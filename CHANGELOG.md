@@ -8,4 +8,4 @@
   
   - The same input and library version give the same bytes on every supported Node version and operating system. No clock, no network, no file access; fonts and images are passed as bytes.
   - Headers and footers with page numbers, widow and orphan control, keeps, table header rows repeated on every page, hyphenation for German, English, Turkish and Bosnian.
-  - Limits on pages, input size, images, gradients, paths and text work, a time limit and an abort signal; every problem is reported as a `RenderError` with a code and details.
+  - Limits on pages, input size, images, gradients, paths and text work, a time limit and an abort signal; every problem with the input is reported as a `RenderError` with a code and details.

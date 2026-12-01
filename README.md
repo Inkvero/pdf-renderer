@@ -38,6 +38,18 @@ console.log(pageCount, sha256);
 
 `render(document, options)` returns `{ pdf, sha256, pageCount, renderer, templateVersion }`: the file as a `Uint8Array`, its SHA-256, the number of pages, the name and version of the renderer (`inkvero-pdf-renderer 0.1.0 a-2a`, also written into the file) and the `templateVersion` from the document's metadata, if it has one.
 
+## Options
+
+| Option | Description |
+| --- | --- |
+| `fonts` | Required. The font faces, each `{ family, weight, style, data }` with `weight` 400, 600 or 700, `style` `'normal'` or `'italic'` and `data` the bytes of a static TrueType or OpenType file. At most 64. |
+| `assets` | The images that `image` blocks name, as `{ name: { type: 'png' \| 'svg', data } }` with `data` the file's bytes. At most 256. |
+| `limits` | Changes to the default limits, for example `{ maxPages: 20 }`. |
+| `timeoutMs` | A time limit in milliseconds; past it the render rejects with `TIMEOUT`. |
+| `signal` | An `AbortSignal`; aborting it stops the render with `ABORTED`. |
+
+Any other key is refused, so a misspelt option cannot be ignored silently. [docs/render.md](docs/render.md) describes the options and the result in full, with an example of passing images, and the other exports (`validateDocument`, `version`, `A4`, `mm`).
+
 ## What it does
 
 - **Blocks:** headings (two levels), paragraphs, tables, grids, boxes, lines, checkboxes, PNG and SVG images, QR codes, placed blocks at a fixed position, groups, sections, page breaks and spacers.
@@ -45,7 +57,7 @@ console.log(pageCount, sha256);
 - **Pages:** any page size and margins, headers and footers (a different one on the first page if you like), widow and orphan control, keeps, table header rows repeated on every page and the last rows of a table kept together.
 - **Accessibility:** a tag tree that follows the content, alt text for images and QR codes, the language of the document and of sections in other languages.
 
-Every node and option is described in [docs/document-tree.md](docs/document-tree.md).
+Every node of the document tree is described in [docs/document-tree.md](docs/document-tree.md).
 
 ## What it does not do
 
@@ -60,12 +72,12 @@ Every node and option is described in [docs/document-tree.md](docs/document-tree
 ## Output
 
 - **PDF/A-2a.** Tagged, with every font embedded and subset and an sRGB output intent. The test suite validates the files it writes with [veraPDF](https://verapdf.org/).
-- **Deterministic.** The same input and the same library version give the same bytes, on every supported Node version and operating system. CI checks this on Node 22 and 26. The bytes are not promised to stay the same across library versions.
+- **Deterministic.** The same input and the same library version give the same bytes on any supported Node version. Tested on Linux, where CI compares the bytes between Node 22 and 26; the same bytes were observed on macOS (arm64) and on Linux (arm64 and x86-64). The bytes are not promised to stay the same across library versions.
 - **Self-contained.** No clock (dates come from `meta.creationDate`), no network, no file access. Fonts and images are passed as bytes.
 
 ## Errors
 
-`render` rejects with a `RenderError` for every problem with the input. It has a `code`, a `message` and `details`. The codes are `DOCUMENT_INVALID` (a malformed tree or options, an unusable font, a missing font face), `MISSING_GLYPH` (a character not in its font), `ASSET_INVALID` (a PNG or SVG outside the accepted subset), `LIMIT_EXCEEDED`, `TIMEOUT`, `ABORTED` and `LAYOUT_IMPOSSIBLE` (content that cannot be placed, such as a table row taller than a page). `details` names the place: `path` in the document, `asset`, `limit`, `char` and `font`. See [docs/limits.md](docs/limits.md#errors).
+`render` rejects with a `RenderError` for every problem with the input. It has a `code`, a `message` and `details`. The codes are `DOCUMENT_INVALID` (a malformed tree or options, an unknown option, an unusable font, a missing font face), `MISSING_GLYPH` (a character not in its font), `ASSET_INVALID` (a PNG or SVG outside the accepted subset), `LIMIT_EXCEEDED`, `TIMEOUT`, `ABORTED` and `LAYOUT_IMPOSSIBLE` (content that cannot be placed, such as a table row taller than a page). `details` names the place: `path` in the document, `asset`, `limit`, `char` and `font`. See [docs/limits.md](docs/limits.md#errors).
 
 ## Limits
 

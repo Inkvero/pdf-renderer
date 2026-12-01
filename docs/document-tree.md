@@ -1,6 +1,6 @@
 # The document tree
 
-A document is a plain object: the metadata, the page setup, a default style and a list of blocks. You can write the objects by hand or build them with the helper functions the package exports (`heading`, `paragraph`, `table`, ...); a helper only fills in the `type` field and returns a plain object. The TypeScript types are exported as well (`DocumentNode`, `Block`, `Inline`, `PageSetup`, `Band`, `ParagraphStyle`, `TextStyle`, `Column`, `Size`).
+A document is a plain object: the metadata, the page setup, a default style and a list of blocks. You can write the objects by hand or build them with the helper functions the package exports (`heading`, `paragraph`, `table`, ...); a helper only fills in the `type` field and returns a plain object. The TypeScript types are exported as well (`DocumentNode`, `Block`, `Inline`, `PageSetup`, `Band`, `ParagraphStyle`, `TextStyle`, `Column`, `Size`). How to call `render`, its options and its result are described in [render.md](render.md).
 
 The samples on this page import from the package:
 
@@ -75,7 +75,7 @@ const setup: PageSetup = { ...A4, margins: { top: mm(25), right: mm(20), bottom:
 
 ## Style
 
-`style` on the document sets the default for all text; `font` is required. Paragraphs and headings take the same fields to change their own style, and text runs take the text fields (all but `align`, `spaceAfter` and `hyphenate`).
+`style` on the document sets the default for all text; `font` is required. Paragraphs and headings take the same fields to change their own style, and text runs take the text fields: all but `lineHeight`, `align`, `spaceAfter` and `hyphenate`, which belong to the whole block and are refused on a text run.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -84,7 +84,7 @@ const setup: PageSetup = { ...A4, margins: { top: mm(25), right: mm(20), bottom:
 | `weight` | `400`, `600` or `700` | `400` | A face with this weight must be registered. |
 | `italic` | boolean | `false` | A face with this style must be registered. |
 | `color` | `#rrggbb` | `#000000` | Text colour. |
-| `lineHeight` | `Size`, greater than 0 | `{ em: 1.4 }` | Height of each line; `{ em }` is relative to the largest font size on the line. Taken from the paragraph or heading; on a text run it has no effect. |
+| `lineHeight` | `Size`, greater than 0 | `{ em: 1.4 }` | Height of each line; `{ em }` is relative to the largest font size on the line. Not allowed on a text run. |
 | `features` | string[] | `[]` | Extra OpenType features, for example `['tnum']` for tabular figures. Kerning and standard ligatures are always on. |
 | `lang` | string | `meta.lang` | Language of the text, used for hyphenation. On a paragraph or heading it is also written into the tag tree when it differs from the language around it. |
 | `align` | `left`, `right` or `center` | `left` | Alignment of the lines. |
@@ -98,7 +98,7 @@ A style is resolved in this order, each step overriding the one before:
 3. the `lang` of an enclosing `section`, and the `align` of a table or grid column for the text in its cells;
 4. for headings, the heading size (1.4 times the size for level 1, 1.15 times for level 2) and weight (700 for level 1, 600 for level 2);
 5. the fields set on the paragraph or heading;
-6. the fields set on a text run.
+6. the text fields set on a text run.
 
 Blocks that are not text (tables, grids, boxes, lines, checkboxes, images and QR codes) are followed by the document's `spaceAfter`.
 
@@ -115,7 +115,7 @@ The `content` of a paragraph or heading, and the `label` of a checkbox, is a lis
 | `{ pageNumber: true }` | `pageNumber()` | The number of the page it is drawn on. |
 | `{ pageCount: true }` | `pageCount()` | The number of pages of the document. |
 
-A newline (`\n`) in a text starts a new line. A tab becomes a space, and other control characters are removed. A soft hyphen (U+00AD) is a place where a word may break, with a hyphen drawn when it does; a no-break space (U+00A0) joins two words. Every character must be in the font used for it, or the render fails with `MISSING_GLYPH`.
+A newline (`\n`) in a text starts a new line. A tab becomes a space, and the other control characters below U+0020 are removed. DEL (U+007F) and the C1 control characters (U+0080 to U+009F) are not removed; fonts usually have no glyph for them, so they give `MISSING_GLYPH`. A soft hyphen (U+00AD) is a place where a word may break, with a hyphen drawn when it does; a no-break space (U+00A0) joins two words. Every character must be in the font used for it, or the render fails with `MISSING_GLYPH`.
 
 Page numbers and counts are measured with a placeholder of three digits while lines are broken, and drawn with the real numbers once the page count is known. They work in the page body as well as in headers and footers.
 
@@ -191,7 +191,7 @@ const prices = table({
 
 ### grid
 
-`grid({ columns, cells, gutter? })`. Lays blocks out side by side, like a table without rules, padding, header or tags: the content of each cell is tagged as if it stood on its own. Columns work as for tables; `gutter` (default `0`) is the space between columns. A row of `cells` may have fewer blocks than there are columns. A grid never splits across pages; one taller than the page body is `LAYOUT_IMPOSSIBLE`. Cells may not hold tables, sections, page breaks or placed blocks.
+`grid({ columns, cells, gutter? })`. Lays blocks out side by side, like a table without rules, padding, header or tags: the content of each cell is tagged as if it stood on its own. Columns work as for tables; `gutter` (default `0`) is the space between columns. A row of `cells` may have fewer blocks than there are columns. Cells are aligned at the top, and there is no gap between rows: for space between rows, put a spacer into a cell's group, or use one grid per row (the space after a block then separates them). A grid never splits across pages; one taller than the page body is `LAYOUT_IMPOSSIBLE`. Cells may not hold tables, sections, page breaks or placed blocks.
 
 ```ts
 const signatures = grid({
@@ -246,11 +246,12 @@ const link = qr({ payload: 'https://example.org/statement/2026', size: mm(28), a
 
 ### placed
 
-`placed({ x, y, width, height, pages?, content })`. Blocks at a fixed position, measured from the top left corner of the page: for example the address field for a window envelope. The content is laid out in `width`; content taller than `height` is `LAYOUT_IMPOSSIBLE`. `pages` is `first` (default: on the first page, wherever the block stands in the content) or `all` (on every page). A placed block takes no space in the flow and never changes the page count: the text of the page flows under it as if it were not there, so leave room for it (with the margins, or with a block of the same height in the flow). It is tagged where it stands in the content, on the first page; on the other pages it is drawn as decoration.
+`placed({ x, y, width, height, pages?, content })`. Blocks at a fixed position, measured from the top left corner of the page: for example the address field for a window envelope. The content is laid out in `width`; content taller than `height` is `LAYOUT_IMPOSSIBLE`. `pages` is `first` (default: on the first page, wherever the block stands in the content) or `all` (on every page). A placed block takes no space in the flow and never changes the page count: the text of the page flows under it as if it were not there. Leave room for it with the margins, or, on the first page only, with a kept spacer of the same height: `spacer(height, { keep: true })`. An ordinary spacer does not work there, because a spacer at the top of a page is dropped. A placed block is tagged where it stands in the content, on the first page; on the other pages it is drawn as decoration.
 
 A placed block may not appear inside a table or grid cell, a box, another placed block, a header or a footer.
 
 ```ts
+// With a top margin of 25 mm: the address field for a window envelope, and the space it needs in the flow.
 const address = placed({
   x: mm(25),
   y: mm(47),
@@ -258,19 +259,24 @@ const address = placed({
   height: mm(40),
   content: [paragraph(['Ms Jane Doe\n12 Example Street\n9999 Sampletown'])],
 });
+const belowAddress = spacer(mm(65), { keep: true });
 ```
 
 ### group
 
-`group(content, { keepTogether?, keepWithNext? })`. Several blocks as one, for a table or grid cell or to keep them together. `keepTogether: true` puts all of the content on one page; `keepWithNext: true` keeps the end of the group on the same page as what follows. A group adds no tag. Content kept together that is taller than the page body is `LAYOUT_IMPOSSIBLE`, except that spacers in it are dropped first.
+`group(content, { keepTogether?, keepWithNext? })`. Several blocks as one, for a table or grid cell or to keep them together. `keepTogether: true` puts all of the content on one page; `keepWithNext: true` keeps the end of the group on the same page as what follows. A group adds no tag. Content kept together that is taller than the page body is `LAYOUT_IMPOSSIBLE`, except that ordinary spacers in it (not kept ones) are dropped first.
+
+A group with `keepWithNext` around a table keeps the table's last row with what follows, for example the totals below an invoice table; with `keepLastRows` on the table, those rows come along.
 
 ```ts
 const closing = group([paragraph(['Kind regards'], { spaceAfter: mm(8) }), paragraph(['Jane Doe'])], { keepTogether: true });
+const items = group([table({ columns: [{ fr: 1 }, { auto: true }], rows: [[paragraph(['Inspection']), paragraph(['45.00'])]], keepLastRows: 3 })], { keepWithNext: true });
+const total = paragraph(['Total: 45.00'], { weight: 700 });
 ```
 
 ### section
 
-`section(content, { lang? })`. A part of the document that starts on a new page, tagged `Sect`. `lang` sets the language of its content, written into the tag tree when it differs from the document's. A section may not appear inside a table or grid cell, a header or a footer.
+`section(content, { lang? })`. A part of the document that starts on a new page, tagged `Sect`. `lang` sets the language of its content, written into the tag tree when it differs from the document's. A section may not appear inside a table or grid cell, a box, a placed block, a header or a footer.
 
 ```ts
 const summary = section([heading(2, ['Zusammenfassung']), paragraph(['Die wichtigsten Punkte in Kürze.'])], { lang: 'de' });
@@ -278,7 +284,7 @@ const summary = section([heading(2, ['Zusammenfassung']), paragraph(['Die wichti
 
 ### pageBreak
 
-`pageBreak()`. The content after it starts on a new page. A page break never makes an empty page: at the top of a page it does nothing. Not allowed inside a table or grid cell, a header or a footer.
+`pageBreak()`. The content after it starts on a new page. A page break never makes an empty page: at the top of a page it does nothing. Not allowed inside a table or grid cell, a box, a placed block, a header or a footer: none of these is ever split over pages.
 
 ```ts
 const next = pageBreak();
@@ -286,10 +292,17 @@ const next = pageBreak();
 
 ### spacer
 
-`spacer(height)`. Empty space, `height` points high. In the flow of the page, a spacer that would be the first thing on a page is dropped, and a spacer never causes an error because of its height. Inside a cell, a box, a placed block or a band it always keeps its height, and counts towards the height of what holds it.
+`spacer(height, { keep? })`. Empty space, `height` points high.
+
+An ordinary spacer gives way: in the flow of the page, a spacer that would be the first thing on a page is dropped, it is dropped from a run kept together that would not fit on a page with it, and it never causes an error because of its height.
+
+With `keep: true` (default `false`) the spacer is never dropped. It behaves like an empty block of that height: at the top of a page it stays, so it can hold the text of the first page below a placed block; and one taller than the page body is `LAYOUT_IMPOSSIBLE`, like any other block.
+
+Inside a cell, a box, a placed block or a band every spacer keeps its height, and counts towards the height of what holds it.
 
 ```ts
 const gap = spacer(mm(10));
+const reserved = spacer(mm(60), { keep: true });
 ```
 
 ## Pagination
@@ -298,7 +311,7 @@ Blocks are placed from top to bottom. When the next piece does not fit, the page
 
 - **Keeps.** A heading is kept with what follows it, so it is never the last thing on a page. `group.keepTogether` and `group.keepWithNext` keep content together; `table.keepLastRows` keeps the last rows of a table together; the header rows of a table stay with its first row.
 - **Widows and orphans.** Always on, for every paragraph (see paragraph).
-- **Space.** `spaceAfter` is dropped when the next piece starts a page. A spacer at the top of a page is dropped.
+- **Space.** `spaceAfter` is dropped when the next piece starts a page. A spacer at the top of a page is dropped, unless it has `keep: true`.
 - **Errors.** A piece taller than the page body, or content kept together that is taller than the page body, is `LAYOUT_IMPOSSIBLE` with the path of the block. With more than one problem in a document, the one layout reaches first is reported.
 - **Pages.** A document always has at least one page. More pages than `limits.maxPages` (default 200) is `LIMIT_EXCEEDED`.
 
@@ -313,6 +326,6 @@ Blocks may be nested at most 64 levels deep, and a block may not contain itself.
 | Block | Not allowed in |
 | --- | --- |
 | `table` | table or grid cells, headers and footers |
-| `section` | table or grid cells, headers and footers |
-| `pageBreak` | table or grid cells, headers and footers |
+| `section` | table or grid cells, boxes, placed blocks, headers and footers |
+| `pageBreak` | table or grid cells, boxes, placed blocks, headers and footers |
 | `placed` | table or grid cells, boxes, placed blocks, headers and footers |
