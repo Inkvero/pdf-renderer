@@ -6,7 +6,7 @@ import type { FontBook } from '../fonts.ts';
 import type { Band, DocumentNode } from '../tree.ts';
 import { avoidBreak, layoutBlocks } from './blocks.ts';
 import type { Fragment, LayoutContext } from './blocks.ts';
-import { translate } from './items.ts';
+import { asLayoutArtifact, translate } from './items.ts';
 import type { Item, LaidOut, Page, TokenLine } from './items.ts';
 
 /** Rounding slack when comparing lengths. */
@@ -61,7 +61,11 @@ export function paginate(doc: DocumentNode, ctx: LayoutContext): LaidOut {
     const body = placed.flatMap(({ fragment, y }) =>
       fragment.items.map((item) => translate(item, margins.left, margins.top + y)),
     );
-    const items = [...(header ?? []), ...body, ...(footer ?? [])];
+    // A block placed on every page is drawn tagged on the first one and as artifacts on the others.
+    const drawings = ctx.placed.flatMap(({ pages, items: drawn }) =>
+      index === 0 ? drawn : pages === 'all' ? drawn.map(asLayoutArtifact) : [],
+    );
+    const items = [...(header ?? []), ...body, ...drawings, ...(footer ?? [])];
     return {
       width: pageWidth,
       height: pageHeight,

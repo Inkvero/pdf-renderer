@@ -4,9 +4,9 @@
 import { RenderError } from '../errors.ts';
 import type { FontBook } from '../fonts.ts';
 import type { Block, Column } from '../tree.ts';
-import { avoidBreak, layoutBlock, naturalWidth } from './blocks.ts';
+import { avoidBreak, layoutBlock, naturalWidth, stack } from './blocks.ts';
 import type { Fragment, LayoutContext, TagParent } from './blocks.ts';
-import { translate } from './items.ts';
+import { asLayoutArtifact, translate } from './items.ts';
 import type { Item } from './items.ts';
 import { spaceAfterOf } from './style.ts';
 
@@ -101,21 +101,14 @@ function rightEdge(item: Item, book: FontBook): number {
 /** A cell's block laid out in `inner` width, its fragments stacked: items relative to the content box. */
 function layoutCell(block: Block, inner: number, ctx: LayoutContext): { items: Item[]; height: number } {
   // A cell is never split: breaks and keeps inside it do not apply.
-  const fragments = layoutBlock(block, inner, ctx);
-  const items: Item[] = [];
-  let y = 0;
-  fragments.forEach((fragment, index) => {
-    if (index > 0) y += fragments[index - 1]!.spaceAfter;
-    for (const item of fragment.items) {
-      // A glyph wider than a narrow column would be drawn across its edge.
-      if (rightEdge(item, ctx.book) > inner + EPSILON) {
-        throw new RenderError('LAYOUT_IMPOSSIBLE', 'the content of a cell is wider than its column', { path: ctx.path });
-      }
-      items.push(translate(item, 0, y));
+  const { items, height } = stack(layoutBlock(block, inner, ctx));
+  for (const item of items) {
+    // A glyph wider than a narrow column would be drawn across its edge.
+    if (rightEdge(item, ctx.book) > inner + EPSILON) {
+      throw new RenderError('LAYOUT_IMPOSSIBLE', 'the content of a cell is wider than its column', { path: ctx.path });
     }
-    y += fragment.height;
-  });
-  return { items, height: y };
+  }
+  return { items, height };
 }
 
 /**
@@ -145,14 +138,6 @@ function layoutRow(
   });
   return { items, height: height + 2 * inset };
 }
-
-/** The item as a layout artifact, for header rows drawn again on a continuation page. */
-const asLayoutArtifact = (item: Item): Item => {
-  if (!('tag' in item)) return item;
-  const copy: Record<string, unknown> = { ...item, artifact: 'layout' };
-  delete copy.tag;
-  return copy as Item;
-};
 
 /**
  * One unbreakable fragment per header row and per body row, tagged `Table` > `TR` > `TH` or `TD`. The

@@ -111,3 +111,11 @@ export function translate(item: Item, dx: number, dy: number): Item {
     }
   }
 }
+
+/** The item as a layout artifact, without its tag: for a drawing repeated on another page. */
+export const asLayoutArtifact = (item: Item): Item => {
+  if (!('tag' in item)) return item;
+  const copy: Record<string, unknown> = { ...item, artifact: 'layout' };
+  delete copy.tag;
+  return copy as Item;
+};

@@ -6,6 +6,8 @@ import type { FontBook } from '../fonts.ts';
 import { breakLines } from '../text/lines.ts';
 import type { Run } from '../text/lines.ts';
 import type { Block, DocumentNode } from '../tree.ts';
+import { mm } from '../units.ts';
+import { translate } from './items.ts';
 import type { Item, ResolvedAssets, TagNode, TagRef, TagType, TokenLine } from './items.ts';
 import { documentStyle, resolveStyle, spaceAfterOf } from './style.ts';
 import type { ResolvedStyle } from './style.ts';
@@ -40,6 +42,12 @@ export interface Fragment {
   keepPath?: string;
 }
 
+/** What a `placed` block draws: items in page coordinates, on the first page or on every page. */
+export interface PlacedDrawing {
+  pages: 'first' | 'all';
+  items: Item[];
+}
+
 /** The structure element new tags go under. Created on first use, so an empty section leaves no tag. */
 export interface TagParent {
   /** The language in effect for the element: tags in another language carry their own `lang`. */
@@ -61,6 +69,8 @@ export interface LayoutContext {
   parent: TagParent;
   /** Path of the block being laid out, named in errors. */
   path: string;
+  /** Filled while the content is laid out, in document order; pagination draws these on the pages. */
+  placed: PlacedDrawing[];
   /** Set for headers and footers: items become pagination artifacts and no tags are made. */
   artifact?: 'pagination';
 }
@@ -91,6 +101,7 @@ export function createLayoutContext(
     tags,
     parent: { lang: doc.meta.lang, id: () => 0 },
     path: '',
+    placed: [],
   };
 }
 
@@ -118,6 +129,15 @@ export function layoutBlock(block: Block, width: number, ctx: LayoutContext): Fr
       return layoutTable(block, width, ctx);
     case 'grid':
       return layoutGrid(block, width, ctx);
+    case 'box':
+      return layoutBox(block, width, ctx);
+    case 'line':
+      return layoutLine(block, width, ctx);
+    case 'checkbox':
+      return layoutCheckbox(block, width, ctx);
+    case 'placed':
+      layoutPlaced(block, ctx);
+      return [];
     default:
       throw new RenderError('DOCUMENT_INVALID', 'block type not supported yet', { path: ctx.path });
   }
@@ -147,6 +167,15 @@ export function naturalWidth(block: Block, ctx: LayoutContext): number {
       return Math.max(0, ...block.content.map((child) => naturalWidth(child, ctx)));
     case 'grid':
       return gridNaturalWidth(block, ctx);
+    case 'box':
+      return Math.max(0, ...block.content.map((child) => naturalWidth(child, ctx))) + 2 * (block.inset ?? 0);
+    case 'line':
+      return block.width ?? 0;
+    case 'checkbox': {
+      const size = block.size ?? CHECKBOX_SIZE;
+      const label = block.label ? naturalWidth({ type: 'paragraph', content: block.label }, ctx) : 0;
+      return label > 0 ? size + size * CHECKBOX_GAP + label : size;
+    }
     default:
       return 0;
   }
@@ -275,4 +304,105 @@ function layoutSection(block: Extract<Block, { type: 'section' }>, width: number
     delete first.soft;
   }
   return fragments;
+}
+
+/** Rounding slack when comparing lengths. */
+const EPSILON = 1e-6;
+const CHECKBOX_SIZE = mm(4);
+/** The gap between a checkbox and its label, relative to the size of the checkbox. */
+const CHECKBOX_GAP = 0.5;
+const DRAWING = { width: 0.5, color: '#000000' };
+
+/** The artifact kind of an item drawn by a layout, which is a pagination artifact in a header or footer. */
+const artifactOf = (ctx: LayoutContext): { artifact: 'layout' | 'pagination' } => ({ artifact: ctx.artifact ?? 'layout' });
+
+/** Fragments stacked top to bottom, with the gap after each one but the last: items relative to the top. */
+export function stack(fragments: Fragment[]): { items: Item[]; height: number } {
+  const items: Item[] = [];
+  let y = 0;
+  fragments.forEach((fragment, index) => {
+    if (index > 0) y += fragments[index - 1]!.spaceAfter;
+    for (const item of fragment.items) items.push(translate(item, 0, y));
+    y += fragment.height;
+  });
+  return { items, height: y };
+}
+
+/** One unbreakable fragment: an optional frame, then the content inside the inset. */
+function layoutBox(block: Extract<Block, { type: 'box' }>, width: number, ctx: LayoutContext): Fragment[] {
+  const inset = block.inset ?? 0;
+  const inner = layoutBlocks(block.content, Math.max(0, width - 2 * inset), ctx, `${ctx.path}.content`);
+  const content = stack(inner);
+  const height = content.height + 2 * inset;
+  const items: Item[] = [];
+  if (block.stroke) {
+    items.push({
+      kind: 'rect',
+      x: 0,
+      y: 0,
+      width,
+      height,
+      ...(block.radius !== undefined ? { radius: block.radius } : {}),
+      stroke: block.stroke,
+      ...artifactOf(ctx),
+    });
+  }
+  for (const item of content.items) items.push(translate(item, inset, inset));
+  return [{ height, items, breakBefore: 'allowed', spaceAfter: spaceAfterOf(ctx.style), path: ctx.path }];
+}
+
+/** A horizontal line from the left edge, drawn in the middle of its thickness. */
+function layoutLine(block: Extract<Block, { type: 'line' }>, width: number, ctx: LayoutContext): Fragment[] {
+  const length = block.width ?? width;
+  if (length > width + EPSILON) {
+    throw new RenderError('LAYOUT_IMPOSSIBLE', 'a line is wider than the space available', { path: ctx.path });
+  }
+  const thickness = block.thickness ?? 0.5;
+  const y = thickness / 2;
+  const item: Item = { kind: 'line', x1: 0, y1: y, x2: length, y2: y, thickness, color: block.color ?? '#000000', ...artifactOf(ctx) };
+  return [{ height: thickness, items: [item], breakBefore: 'allowed', spaceAfter: spaceAfterOf(ctx.style), path: ctx.path }];
+}
+
+/**
+ * A stroked square, with two diagonals when checked, and an optional label to its right. The first baseline
+ * of the label sits on the bottom edge of the square: the square moves down when the label's first line
+ * needs more room above its baseline than the square is tall, otherwise the label moves down.
+ */
+function layoutCheckbox(block: Extract<Block, { type: 'checkbox' }>, width: number, ctx: LayoutContext): Fragment[] {
+  const size = block.size ?? CHECKBOX_SIZE;
+  const gap = size * CHECKBOX_GAP;
+  let label: { items: Item[]; height: number } | undefined;
+  if (block.label) {
+    const room = width - size - gap;
+    if (room <= 0) throw new RenderError('LAYOUT_IMPOSSIBLE', 'a checkbox label has no room next to its square', { path: ctx.path });
+    const stacked = stack(layoutText({ type: 'paragraph', content: block.label }, room, ctx));
+    if (stacked.items.length > 0) label = stacked;
+  }
+  const first = label?.items.find((item): item is Extract<Item, { kind: 'text' }> => item.kind === 'text');
+  const baseline = first?.baseline ?? 0;
+  const squareY = Math.max(0, baseline - size);
+  const labelY = Math.max(0, size - baseline);
+
+  const mark = { thickness: DRAWING.width, color: DRAWING.color, ...artifactOf(ctx) };
+  const items: Item[] = [{ kind: 'rect', x: 0, y: squareY, width: size, height: size, stroke: DRAWING, ...artifactOf(ctx) }];
+  if (block.checked) {
+    const [near, far] = [squareY + 0.2 * size, squareY + 0.8 * size];
+    items.push({ kind: 'line', x1: 0.2 * size, y1: near, x2: 0.8 * size, y2: far, ...mark });
+    items.push({ kind: 'line', x1: 0.8 * size, y1: near, x2: 0.2 * size, y2: far, ...mark });
+  }
+  if (label) for (const item of label.items) items.push(translate(item, size + gap, labelY));
+  const height = Math.max(squareY + size, label ? labelY + label.height : 0);
+  return [{ height, items, breakBefore: 'allowed', spaceAfter: spaceAfterOf(ctx.style), path: ctx.path }];
+}
+
+/**
+ * Lays the content out in the block's own width and records its items, moved to the page position, for
+ * pagination. It makes no fragment, so it takes no space. Content that does not fit the height is an error.
+ */
+function layoutPlaced(block: Extract<Block, { type: 'placed' }>, ctx: LayoutContext): void {
+  const content = stack(layoutBlocks(block.content, block.width, ctx, `${ctx.path}.content`));
+  if (content.height > block.height + EPSILON) {
+    throw new RenderError('LAYOUT_IMPOSSIBLE', 'the content of a placed block is taller than its height', { path: ctx.path });
+  }
+  ctx.placed.push({ pages: block.pages ?? 'first', items: content.items.map((item) => translate(item, block.x, block.y)) });
 }
