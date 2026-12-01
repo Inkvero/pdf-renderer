@@ -208,6 +208,38 @@ describe('paginate, flow', () => {
     expect(lay([paragraph(['Vorher']), spacer(500)]).pages.map(linesOf)).toEqual([['Vorher']]);
   });
 
+  it('never fails on the height of a spacer that follows a heading', () => {
+    const tall = heading(2, ['Titel'], { lineHeight: 14 });
+    expect(lay([tall, spacer(500), paragraph(['Absatz'])]).pages.map(linesOf)).toEqual([['Titel', 'Absatz']]);
+    expect(lay([tall, spacer(500)]).pages.map(linesOf)).toEqual([['Titel']]);
+    // The heading still goes with the block after the spacer when that one is pushed to the next page.
+    const laidOut = lay([...fillers(10), tall, spacer(500), paragraph(['Absatz']), paragraph(['Ende'])]);
+    expect(laidOut.pages.map(linesOf)).toEqual([fillers(10).map((_, i) => `Zeile ${i + 1}`), ['Titel', 'Absatz', 'Ende']]);
+  });
+
+  it('drops the spacers of a kept run that is too tall only because of them', () => {
+    const tall = heading(2, ['Titel'], { lineHeight: 14 });
+    const together = [['Titel', 'Absatz']];
+    expect(lay([tall, spacer(150), paragraph(['Absatz'])]).pages.map(linesOf)).toEqual(together);
+    expect(lay([tall, spacer(159), paragraph(['Absatz'])]).pages.map(linesOf)).toEqual(together);
+    expect(lay([tall, spacer(100), spacer(100), paragraph(['Absatz'])]).pages.map(linesOf)).toEqual(together);
+    expect(lay([group([paragraph(['Eins']), spacer(150), paragraph(['Zwei'])], { keepTogether: true })]).pages.map(linesOf)).toEqual([['Eins', 'Zwei']]);
+    // After other content the run moves to the next page first, and gives up its spacer there.
+    const laidOut = lay([...fillers(5), tall, spacer(150), paragraph(['Absatz'])]);
+    expect(laidOut.pages.map(linesOf)).toEqual([fillers(5).map((_, i) => `Zeile ${i + 1}`), ['Titel', 'Absatz']]);
+  });
+
+  it('keeps a spacer that fits on an empty page with its run, and still fails when the run is too tall without it', () => {
+    const tall = heading(2, ['Titel'], { lineHeight: 14 });
+    // The run fits on an empty page: it moves whole and keeps its spacer.
+    const laidOut = lay([...fillers(5), tall, spacer(100), paragraph(['Absatz'])]);
+    expect(laidOut.pages.map(linesOf)).toEqual([fillers(5).map((_, i) => `Zeile ${i + 1}`), ['Titel', 'Absatz']]);
+    expect(laidOut.pages[1]!.items.find((i) => i.kind === 'text' && i.text === 'Absatz')).toMatchObject({ baseline: expect.closeTo(20 + 14 + 100 + 10.64, 0) });
+    const error = layoutError(() => lay([group([lines('A', 6), spacer(50), lines('B', 6)], { keepTogether: true })]));
+    expect(error.code).toBe('LAYOUT_IMPOSSIBLE');
+    expect(error.details.path).toBe('content[0].content[0]');
+  });
+
   it('starts a new page at a pageBreak, and never adds an empty page for one', () => {
     const laidOut = lay([pageBreak(), paragraph(['Eins']), pageBreak(), pageBreak(), paragraph(['Zwei']), pageBreak()]);
     expect(laidOut.pages.map(linesOf)).toEqual([['Eins'], ['Zwei']]);

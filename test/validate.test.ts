@@ -130,6 +130,23 @@ describe('validateDocument', () => {
     expect(pathOf(doc)).toBe('content[0].cells[0]');
   });
 
+  it('refuses a page break or a section inside a table or grid cell, nested or not', () => {
+    const para = { type: 'paragraph', content: ['x'] };
+    const doc = base();
+    doc.content = [{ type: 'table', columns: [{ fr: 1 }], rows: [[{ type: 'pageBreak' }]] }];
+    expect(pathOf(doc)).toBe('content[0].rows[0][0]');
+    doc.content = [{ type: 'grid', columns: [{ fr: 1 }], cells: [[{ type: 'section', content: [para] }]] }];
+    expect(pathOf(doc)).toBe('content[0].cells[0][0]');
+    doc.content = [{ type: 'grid', columns: [{ fr: 1 }], cells: [[{ type: 'group', content: [para, { type: 'pageBreak' }] }]] }];
+    expect(pathOf(doc)).toBe('content[0].cells[0][0].content[1]');
+    doc.content = [
+      { type: 'table', columns: [{ fr: 1 }], header: [[{ type: 'box', content: [{ type: 'group', content: [{ type: 'section', content: [] }] }] }]], rows: [] },
+    ];
+    expect(pathOf(doc)).toBe('content[0].header[0][0].content[0].content[0]');
+    doc.content = [{ type: 'section', content: [para, { type: 'pageBreak' }] }, { type: 'group', content: [{ type: 'pageBreak' }] }];
+    expect(() => validateDocument(doc)).not.toThrow();
+  });
+
   it('rejects sparse arrays', () => {
     const doc = base();
     doc.content = new Array(3);

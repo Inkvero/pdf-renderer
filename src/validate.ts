@@ -154,9 +154,10 @@ function columns(value: unknown, path: string): void {
   });
 }
 
-function blocks(value: unknown, path: string, inCell: boolean): void {
+/** `noPlaced` names the container that refuses a `placed` block, when there is one. */
+function blocks(value: unknown, path: string, inCell: boolean, noPlaced?: string): void {
   array(value, path).forEach((block, i) => {
-    block_(block, `${path}[${i}]`, inCell);
+    block_(block, `${path}[${i}]`, inCell, noPlaced);
   });
 }
 
@@ -167,11 +168,11 @@ function rowOfCells(value: unknown, path: string, columnCount: number, allowShor
     fail(path, `must have ${allowShort ? '1 to ' : ''}${columnCount} cells, one per column`);
   }
   row.forEach((cell, i) => {
-    block_(cell, `${path}[${i}]`, true);
+    block_(cell, `${path}[${i}]`, true, 'a table or grid cell');
   });
 }
 
-function block_(value: unknown, path: string, inCell: boolean): void {
+function block_(value: unknown, path: string, inCell: boolean, noPlaced?: string): void {
   if (!isObject(value)) fail(path, 'must be an object');
   if (!Object.hasOwn(value, 'type')) fail(join(path, 'type'), 'is required');
   const type = value.type;
@@ -220,7 +221,7 @@ function block_(value: unknown, path: string, inCell: boolean): void {
     }
     case 'box': {
       const o = object(value, path, ['type', 'content', 'stroke', 'radius', 'inset']);
-      blocks(required(o, 'content', path), join(path, 'content'), inCell);
+      blocks(required(o, 'content', path), join(path, 'content'), inCell, noPlaced ?? 'a box');
       optional(o, 'stroke', path, (v, p) => {
         const s = object(v, p, ['width', 'color']);
         num(required(s, 'width', p), join(p, 'width'), 0);
@@ -273,24 +274,27 @@ function block_(value: unknown, path: string, inCell: boolean): void {
       num(required(o, 'width', path), join(path, 'width'), 0);
       num(required(o, 'height', path), join(path, 'height'), 0);
       optional(o, 'pages', path, (v, p) => oneOf(v, p, ['first', 'all']));
-      blocks(required(o, 'content', path), join(path, 'content'), inCell);
+      if (noPlaced !== undefined) fail(path, `a placed block may not appear inside ${noPlaced}`);
+      blocks(required(o, 'content', path), join(path, 'content'), inCell, 'a placed block');
       return;
     }
     case 'group': {
       const o = object(value, path, ['type', 'content', 'keepTogether', 'keepWithNext']);
-      blocks(required(o, 'content', path), join(path, 'content'), inCell);
+      blocks(required(o, 'content', path), join(path, 'content'), inCell, noPlaced);
       optional(o, 'keepTogether', path, bool);
       optional(o, 'keepWithNext', path, bool);
       return;
     }
     case 'section': {
       const o = object(value, path, ['type', 'lang', 'content']);
+      if (inCell) fail(path, 'a section may not appear inside a table or grid cell');
       optional(o, 'lang', path, (v, p) => str(v, p));
-      blocks(required(o, 'content', path), join(path, 'content'), inCell);
+      blocks(required(o, 'content', path), join(path, 'content'), inCell, noPlaced);
       return;
     }
     case 'pageBreak':
       object(value, path, ['type']);
+      if (inCell) fail(path, 'a page break may not appear inside a table or grid cell');
       return;
     case 'spacer': {
       const o = object(value, path, ['type', 'height']);
