@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { RenderError } from '../src/errors.ts';
 import { FontBook } from '../src/fonts.ts';
 import {
+  grid,
   group,
   heading,
   pageBreak,
@@ -15,6 +16,7 @@ import {
   render,
   section,
   spacer,
+  table,
 } from '../src/index.ts';
 import { createLayoutContext } from '../src/layout/blocks.ts';
 import type { Item, LaidOut, Page } from '../src/layout/items.ts';
@@ -201,6 +203,11 @@ describe('paginate, flow', () => {
     expect(laidOut.pages.map(linesOf)).toEqual([['Titel', 'Absatz 1', 'Absatz 2'], ['Absatz 3']]);
   });
 
+  it('drops a spacer taller than the page body after content instead of failing', () => {
+    expect(lay([paragraph(['Vorher']), spacer(500), paragraph(['Nachher'])]).pages.map(linesOf)).toEqual([['Vorher'], ['Nachher']]);
+    expect(lay([paragraph(['Vorher']), spacer(500)]).pages.map(linesOf)).toEqual([['Vorher']]);
+  });
+
   it('starts a new page at a pageBreak, and never adds an empty page for one', () => {
     const laidOut = lay([pageBreak(), paragraph(['Eins']), pageBreak(), pageBreak(), paragraph(['Zwei']), pageBreak()]);
     expect(laidOut.pages.map(linesOf)).toEqual([['Eins'], ['Zwei']]);
@@ -378,6 +385,14 @@ describe('validateDocument, bands', () => {
     expect(invalidPath({ footer: { content: [group([pageBreak()])] } })).toBe('page.footer.content[0].content[0]');
     const placedBlock = { type: 'placed', x: 0, y: 0, width: 10, height: 10, content: [] };
     expect(invalidPath({ firstFooter: { content: [placedBlock] } })).toBe('page.firstFooter.content[0]');
+  });
+
+  it('accepts a grid inside a band and refuses a table there, also nested', () => {
+    const cells = [[paragraph(['Kopf'])]];
+    expect(() => validateDocument(documentOf([], { header: { content: [grid({ columns: [{ fr: 1 }], cells })] } }))).not.toThrow();
+    const tableBlock = table({ columns: [{ fr: 1 }], rows: [] });
+    expect(invalidPath({ header: { content: [tableBlock] } })).toBe('page.header.content[0]');
+    expect(invalidPath({ footer: { content: [group([tableBlock])] } })).toBe('page.footer.content[0].content[0]');
   });
 });
 

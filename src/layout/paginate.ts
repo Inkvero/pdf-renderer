@@ -25,6 +25,8 @@ interface Placed {
   y: number;
   /** 0 for a fragment dropped at the top of a page. */
   height: number;
+  /** Repeated header rows and the row below them: the page never breaks before them. */
+  glued?: true;
 }
 
 const impossible = (message: string, path: string): RenderError =>
@@ -108,6 +110,8 @@ function applyKeepWithNext(fragments: Fragment[]): void {
  * Places fragments top to bottom and returns the fragments of each page. When a fragment does not fit, the
  * page breaks before it, or before the nearest earlier fragment on the page that allows a break. Each new
  * page starts at a later fragment than the one before, so the loop ends after at most one page per fragment.
+ * A table row that starts a page after an earlier row of its table gets the table's header placed above it
+ * first; the row is placed on that page or the layout fails, so the repeat never stands alone or loops.
  */
 function flow(fragments: Fragment[], bodyHeight: number, ctx: LayoutContext): Placed[][] {
   let page: Placed[] = [];
@@ -130,6 +134,11 @@ function flow(fragments: Fragment[], bodyHeight: number, ctx: LayoutContext): Pl
       i += 1;
       continue;
     }
+    if (!last && fragment.repeat && fragments[i - 1]?.repeat === fragment.repeat) {
+      placeWithRepeat(page, fragment, i, bodyHeight);
+      i += 1;
+      continue;
+    }
     // Nothing is added at the top of a page: the gap counts only after content.
     const y = last ? last.y + last.height + last.fragment.spaceAfter : 0;
     if (y + fragment.height <= bodyHeight + EPSILON) {
@@ -137,13 +146,18 @@ function flow(fragments: Fragment[], bodyHeight: number, ctx: LayoutContext): Pl
       i += 1;
       continue;
     }
-    if (!last) throw impossible('a part of the content is taller than the page body', fragment.path);
+    // Too tall for any page: named by its own path, whatever it is kept with. A spacer is dropped at the top
+    // of the next page instead. This also covers every fragment that does not fit on an empty page.
+    if (!fragment.discardable && fragment.height > bodyHeight + EPSILON) {
+      throw impossible('a part of the content is taller than the page body', fragment.path);
+    }
 
     // When no break is allowed, a paragraph gives up its own widow or orphan mark on the line that does not
     // fit and breaks right there. A hard `avoid` from a keep is never given up.
     const at = breakIndex(page, fragment) ?? (fragment.soft ? page.length : undefined);
     if (at === undefined) {
-      throw impossible('content kept together is taller than the page body', content[0]!.fragment.path);
+      const first = content[0]!.fragment;
+      throw impossible('content kept together is taller than the page body', first.keepPath ?? first.path);
     }
     if (at < page.length) {
       i = page[at]!.index;
@@ -158,6 +172,25 @@ function flow(fragments: Fragment[], bodyHeight: number, ctx: LayoutContext): Pl
 }
 
 /**
+ * Starts a page with the rows a table repeats (its header) and then `fragment`, the row the table continues
+ * with, all glued together so the header never stands alone. Both have to fit on the empty page.
+ */
+function placeWithRepeat(page: Placed[], fragment: Fragment, index: number, bodyHeight: number): void {
+  if (fragment.height > bodyHeight + EPSILON) {
+    throw impossible('a part of the content is taller than the page body', fragment.path);
+  }
+  let y = 0;
+  for (const repeated of fragment.repeat!) {
+    page.push({ fragment: repeated, index, y, height: repeated.height, glued: true });
+    y += repeated.height + repeated.spaceAfter;
+  }
+  if (y + fragment.height > bodyHeight + EPSILON) {
+    throw impossible('the header rows and a row of a table are taller than the page body', fragment.repeat![0]!.path);
+  }
+  page.push({ fragment, index, y, height: fragment.height, glued: true });
+}
+
+/**
  * Where the page breaks when `fragment` does not fit: `page.length` to break right before it, or the
  * position of a placed fragment to move it and everything after it to the next page. Only positions with
  * content before them on the page count, so the next page always starts later.
@@ -165,7 +198,8 @@ function flow(fragments: Fragment[], bodyHeight: number, ctx: LayoutContext): Pl
 function breakIndex(page: Placed[], fragment: Fragment): number | undefined {
   if (fragment.breakBefore !== 'avoid') return page.length;
   for (let at = page.length - 1; at > 0; at -= 1) {
-    if (page[at]!.fragment.breakBefore !== 'avoid' && page.slice(0, at).some(isContent)) return at;
+    const placed = page[at]!;
+    if (!placed.glued && placed.fragment.breakBefore !== 'avoid' && page.slice(0, at).some(isContent)) return at;
   }
   return undefined;
 }

@@ -302,8 +302,8 @@ function block_(value: unknown, path: string, inCell: boolean): void {
   }
 }
 
-/** Block types that only make sense in the page flow, never in a header or footer. */
-const FLOW_ONLY = ['section', 'pageBreak', 'placed'];
+/** Block types that only make sense in the page flow, never in a header or footer: a table may span pages. */
+const FLOW_ONLY = ['section', 'pageBreak', 'placed', 'table'];
 
 /** Refuses flow-only blocks anywhere inside already validated band content. */
 function bandBlocks(list: unknown[], path: string): void {
