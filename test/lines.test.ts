@@ -1,7 +1,9 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { FontBook } from '../src/fonts.ts';
 import type { Face } from '../src/fonts.ts';
@@ -301,5 +303,31 @@ describe('hyphenationPoints', () => {
 
   it('gives offsets into the word as passed, punctuation included', () => {
     expect(hyphenationPoints('(Betriebskosten),', 'de')).toEqual([3, 9, 12]);
+  });
+});
+
+describe('hyphenation memory', () => {
+  const script = fileURLToPath(new URL('./support/hyphen-memory.ts', import.meta.url));
+  const flags = process.features.typescript ? ['--no-warnings'] : ['--no-warnings', '--experimental-strip-types'];
+
+  it('keeps less than 4 MB after hyphenating 200,000 distinct words in each language', { timeout: 120_000 }, async () => {
+    const output = await new Promise<string>((resolve, reject) => {
+      execFile(process.execPath, [...flags, '--expose-gc', script], { encoding: 'utf8' }, (error, stdout, stderr) => {
+        if (error) reject(new Error(`${error.message}\n${stderr}`));
+        else resolve(stdout);
+      });
+    });
+    const { retained } = JSON.parse(output) as { retained: number };
+    expect(retained).toBeLessThan(4_000_000);
+  });
+
+  it('finds the same points after it has made its hyphenators anew', () => {
+    const words = ['Betriebskostenabrechnung', 'Hyphenation', 'İstanbul', 'KİTAPLIK', 'prijateljstvo', '(Betriebskosten),'];
+    const langs = ['de', 'en', 'tr', 'tr', 'bs', 'de'];
+    const first = words.map((w, i) => hyphenationPoints(w, langs[i]!));
+    // Far more text than a hyphenator is given before it is made anew.
+    for (let n = 0; n < 30_000; n += 1) for (const lang of ['de', 'en', 'tr', 'bs']) hyphenationPoints(`wort${n.toString(36)}ung`, lang);
+    expect(words.map((w, i) => hyphenationPoints(w, langs[i]!))).toEqual(first);
+    expect(first).toEqual([[2, 8, 11, 14, 16, 20], [2, 6], [2, 5], [2, 5], [3, 5, 9], [3, 9, 12]]);
   });
 });
