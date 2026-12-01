@@ -251,6 +251,14 @@ export class PdfkitWriter implements Writer {
       },
     });
 
+    // pdfkit writes the creation date to the XMP packet but not the modification date, which /Info
+    // has: PDF/A wants the two to agree, so the packet gets the same date.
+    doc.appendXML(`
+        <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/">
+            <xmp:ModifyDate>${date.toISOString().split('.')[0]}Z</xmp:ModifyDate>
+        </rdf:Description>
+        `);
+
     const chunks: Uint8Array[] = [];
     const done = new Promise<Uint8Array>((resolve, reject) => {
       doc.on('data', (chunk) => chunks.push(chunk));
@@ -277,7 +285,8 @@ export class PdfkitWriter implements Writer {
     // one element may collect pieces from several pages.
     const elements = new Map<number, { type: string; element: PDFStructureElement }>();
     for (const tag of laidOut.tags) {
-      const options = { ...(tag.lang ? { lang: tag.lang } : {}), ...(tag.alt ? { alt: tag.alt } : {}) };
+      // The root's language is the catalog's `/Lang`: repeating it on the Document element adds nothing.
+      const options = { ...(tag.lang && tag.parent !== null ? { lang: tag.lang } : {}), ...(tag.alt ? { alt: tag.alt } : {}) };
       const element = doc.struct(tag.type, options);
       elements.set(tag.id, { type: tag.type, element });
       if (tag.parent === null) doc.addStructure(element);

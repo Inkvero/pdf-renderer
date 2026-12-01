@@ -56,6 +56,8 @@ declare module 'pdfkit' {
     on(event: 'error', listener: (error: Error) => void): this;
     addPage(options?: { size?: [number, number]; margin?: number }): this;
     registerFont(name: string, src: Uint8Array): this;
+    /** Adds XML to the XMP packet, as further `rdf:Description` elements. */
+    appendXML(xml: string, newline?: boolean): void;
     font(name: string): this;
     fontSize(size: number): this;
     fillColor(color: string): this;
