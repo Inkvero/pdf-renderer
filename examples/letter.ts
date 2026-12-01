@@ -41,7 +41,7 @@ export function letter(): Example {
   const document: DocumentNode = {
     meta: {
       title: `Betriebskostenabrechnung 2026, ${REFERENCE}`,
-      author: 'Nordlicht Hausverwaltung',
+      author: 'Beispiel Hausverwaltung',
       lang: 'de-AT',
       creationDate: '2026-12-01',
     },
@@ -55,7 +55,7 @@ export function letter(): Example {
             columns: [{ fr: 1 }, { auto: true }],
             cells: [
               [
-                paragraph([text('Nordlicht Hausverwaltung', { weight: 700, size: 12 }), '\nMusterplatz 3 · 9999 Musterort'], {
+                paragraph([text('Beispiel Hausverwaltung', { weight: 700, size: 12 }), '\nMusterplatz 3 · 9999 Musterort'], {
                   size: 8,
                   color: '#0b2e4a',
                 }),
@@ -89,7 +89,7 @@ export function letter(): Example {
         width: mm(80),
         height: mm(40),
         content: [
-          paragraph(['Nordlicht Hausverwaltung · Musterplatz 3 · 9999 Musterort'], { size: 7, spaceAfter: 6 }),
+          paragraph(['Beispiel Hausverwaltung · Musterplatz 3 · 9999 Musterort'], { size: 7, spaceAfter: 6 }),
           paragraph(['Frau\nJohanna Beispiel\nBeispielgasse 12/7\n9999 Musterort'], { size: 10, lineHeight: 13 }),
         ],
       }),
@@ -146,7 +146,7 @@ export function letter(): Example {
               ' ein.',
             ]),
             group([
-              qr({ payload: `https://example.org/nordlicht/abrechnung/${REFERENCE}`, size: mm(28), alt: 'QR-Code: Abrechnung online ansehen' }),
+              qr({ payload: `https://example.org/beispiel/abrechnung/${REFERENCE}`, size: mm(28), alt: 'QR-Code: Abrechnung online ansehen' }),
               paragraph(['Abrechnung online'], { size: 7, align: 'center' }),
             ]),
           ],
@@ -156,7 +156,7 @@ export function letter(): Example {
       group(
         [
           paragraph(['Mit freundlichen Grüßen'], { spaceAfter: mm(8) }),
-          paragraph(['Erika Musterfrau\nNordlicht Hausverwaltung']),
+          paragraph(['Erika Musterfrau\nBeispiel Hausverwaltung']),
         ],
         { keepTogether: true },
       ),
@@ -179,5 +179,5 @@ export function letter(): Example {
     ],
   };
 
-  return { document, assets: { logo: { type: 'svg', data: readAsset('nordlicht.svg') } } };
+  return { document, assets: { logo: { type: 'svg', data: readAsset('logo.svg') } } };
 }

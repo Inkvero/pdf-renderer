@@ -55,12 +55,12 @@ export function invoice(): Example {
   const total = net + vat;
 
   // The EPC QR code ("GiroCode") for a SEPA credit transfer: one field per line, the BIC left empty.
-  const payment = ['BCD', '002', '1', 'SCT', '', 'Nordlicht Hausverwaltung', IBAN.replace(/ /g, ''), `EUR${(total / 100).toFixed(2)}`, '', '', `Rechnung ${NUMBER}`].join('\n');
+  const payment = ['BCD', '002', '1', 'SCT', '', 'Beispiel Hausverwaltung', IBAN.replace(/ /g, ''), `EUR${(total / 100).toFixed(2)}`, '', '', `Rechnung ${NUMBER}`].join('\n');
 
   const detail = (label: string, value: Block): Block[] => [paragraph([label], { color: '#555555' }), value];
 
   const document: DocumentNode = {
-    meta: { title: `Rechnung ${NUMBER}`, author: 'Nordlicht Hausverwaltung', lang: 'de-AT', creationDate: '2026-12-31' },
+    meta: { title: `Rechnung ${NUMBER}`, author: 'Beispiel Hausverwaltung', lang: 'de-AT', creationDate: '2026-12-31' },
     page: {
       ...A4,
       margins: { top: mm(30), right: mm(20), bottom: mm(25), left: mm(25) },
@@ -71,7 +71,7 @@ export function invoice(): Example {
             columns: [{ fr: 1 }, { auto: true }],
             cells: [
               [
-                paragraph([text('Nordlicht Hausverwaltung', { weight: 700, size: 12 }), '\nMusterplatz 3 · 9999 Musterort'], {
+                paragraph([text('Beispiel Hausverwaltung', { weight: 700, size: 12 }), '\nMusterplatz 3 · 9999 Musterort'], {
                   size: 8,
                   color: '#0b2e4a',
                 }),
@@ -81,7 +81,7 @@ export function invoice(): Example {
           }),
         ],
       },
-      header: { content: [paragraph([`Nordlicht Hausverwaltung · Rechnung ${NUMBER}`], { size: 8, color: '#555555' })] },
+      header: { content: [paragraph([`Beispiel Hausverwaltung · Rechnung ${NUMBER}`], { size: 8, color: '#555555' })] },
       footer: {
         content: [
           grid({
@@ -139,6 +139,8 @@ export function invoice(): Example {
               paragraph([euros(item.quantity * item.price)], figures),
             ]),
             rules: true,
+            // Space between the columns, so that neighbouring figures and labels stay apart.
+            gutter: mm(5),
             keepLastRows: 3,
           }),
         ],
@@ -176,7 +178,7 @@ export function invoice(): Example {
                     columns: [{ auto: true }, { fr: 1 }],
                     gutter: mm(4),
                     cells: [
-                      detail('Empfänger', paragraph(['Nordlicht Hausverwaltung'])),
+                      detail('Empfänger', paragraph(['Beispiel Hausverwaltung'])),
                       detail('IBAN', paragraph([IBAN], { font: 'DejaVu Sans Mono', size: 9 })),
                       detail('Bank', paragraph(['Musterbank'])),
                       detail('Betrag', paragraph([`${euros(total)} €`], figures)),
@@ -194,5 +196,5 @@ export function invoice(): Example {
     ],
   };
 
-  return { document, assets: { logo: { type: 'svg', data: readAsset('nordlicht.svg') } } };
+  return { document, assets: { logo: { type: 'svg', data: readAsset('logo.svg') } } };
 }
