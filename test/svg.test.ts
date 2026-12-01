@@ -248,14 +248,23 @@ describe('readSvg: refused input', () => {
     expect(read(svg(`<linearGradient id="g">${stops(256)}</linearGradient><rect width="1" height="1" fill="url(#g)"/>`))).toHaveLength(1);
   });
 
-  it('charges every use of a gradient to the complexity budget', () => {
-    const stops = Array.from({ length: 256 }, (_, i) => `<stop offset="${i / 255}" stop-color="#0000${i.toString(16).padStart(2, '0')}"/>`).join('');
-    const uses = (n: number): string => svg(`<linearGradient id="g">${stops}</linearGradient>${'<rect width="10" height="10" fill="url(#g)"/>'.repeat(n)}`);
-    // Each shape costs its 5 segments, the 5 of the view box clip and its 256 stops: 266, so 1,879 fit in 500,000.
-    const items = read(uses(1_879));
-    expect(items).toHaveLength(1_879);
-    expect(items.reduce((n, item) => n + (typeof item.fill === 'object' ? item.fill.stops.length : 0), 0)).toBe(1_879 * 256);
-    expect(refusal(uses(1_880))).toBe('the drawing is too complex');
+  it('refuses a drawing that uses more than 2000 gradient stops, counting every fill and stroke', () => {
+    // 256 stops strictly inside (0, 1): with the two end stops added, each use carries 258.
+    const stops = Array.from({ length: 256 }, (_, i) => `<stop offset="${(i + 1) / 257}" stop-color="#0000${i.toString(16).padStart(2, '0')}"/>`).join('');
+    const drawing = (shapes: string[]): string => svg(`<linearGradient id="g">${stops}</linearGradient>${shapes.join('')}`);
+    const filled = (n: number): string[] => Array.from({ length: n }, (_, i) => `<rect x="${i}" width="10" height="10" fill="url(#g)"/>`);
+    const both = (n: number): string[] =>
+      Array.from({ length: n }, (_, i) => `<rect x="${i}" width="10" height="10" fill="url(#g)" stroke="url(#g)"/>`);
+    // 7 uses: 1,806 stops.
+    const items = read(drawing(filled(7)));
+    expect(items).toHaveLength(7);
+    expect(items.reduce((n, item) => n + (typeof item.fill === 'object' ? item.fill.stops.length : 0), 0)).toBe(7 * 258);
+    expect(refusal(drawing(filled(8)))).toBe('the drawing uses too many gradient stops');
+    // Fill and stroke both count: 3 shapes are 6 uses, 4 shapes are 8.
+    expect(read(drawing(both(3)))).toHaveLength(3);
+    expect(refusal(drawing(both(4)))).toBe('the drawing uses too many gradient stops');
+    // The review's worst case of 950 shapes is far beyond it.
+    expect(refusal(drawing(both(950)))).toBe('the drawing uses too many gradient stops');
   });
 
   it('keeps refusing a drawing that is too complex after clip paths are copied into every shape', () => {

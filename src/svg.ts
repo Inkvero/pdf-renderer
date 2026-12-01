@@ -24,6 +24,8 @@ const MAX_NUMBER = 1e7;
 const MAX_SEGMENTS = 500_000;
 /** Stops a gradient may have; each use of a gradient also charges its stops to the segment budget. */
 const MAX_STOPS = 256;
+/** Gradient stops a drawing may use in all, each stop counted once per fill or stroke that uses it. */
+const MAX_STOPS_USED = 2_000;
 /** 4/3 (sqrt 2 - 1): control point distance for a quarter circle drawn as one cubic curve. */
 const KAPPA = 0.5522847498307936;
 
@@ -936,12 +938,17 @@ function read(data: Uint8Array): SvgDrawing {
     return { commands: parts.flatMap((part) => part.commands), rule: 'nonzero' };
   };
 
+  let stopsUsed = 0;
   const paint = (spec: PaintSpec, outline: PathCommand[]): Paint | undefined => {
     if ('none' in spec) return undefined;
     if ('color' in spec) return spec.color;
     const result = gradientPaint(gradients.get(ids.get(spec.ref)!)!, outline);
     // Every use carries its own copy of the stops into the item and the PDF, so each use is charged.
-    if (typeof result === 'object') spend(result.stops.length);
+    if (typeof result === 'object') {
+      spend(result.stops.length);
+      stopsUsed += result.stops.length;
+      if (stopsUsed > MAX_STOPS_USED) refuse('the drawing uses too many gradient stops');
+    }
     return result;
   };
 
