@@ -37,6 +37,8 @@ export interface BreakOptions {
   book: FontBook;
   /** Metrics for a line with no runs. */
   fallback: { face: Face; size: number };
+  /** Called for every break opportunity tried and every line made; may throw to stop. */
+  checkpoint?: () => void;
 }
 
 /** What a token run is measured and drawn as until the real number is known. */
@@ -61,6 +63,7 @@ interface Piece {
 /** First-fit line breaking of styled runs into lines no wider than `maxWidth` where at all possible. */
 export function breakLines(runs: Run[], maxWidth: number, opts: BreakOptions): Line[] {
   const { book } = opts;
+  const checkpoint = opts.checkpoint ?? ((): void => {});
 
   // The text of all runs in one string, so break opportunities ignore run boundaries.
   let all = '';
@@ -78,6 +81,7 @@ export function breakLines(runs: Run[], maxWidth: number, opts: BreakOptions): L
   const breaks: { position: number; required: boolean }[] = [];
   const breaker = new LineBreaker(all);
   for (let b = breaker.nextBreak(); b; b = breaker.nextBreak()) {
+    checkpoint();
     if (!insideToken(b.position)) breaks.push({ position: b.position, required: b.required });
   }
 
@@ -140,6 +144,7 @@ export function breakLines(runs: Run[], maxWidth: number, opts: BreakOptions): L
     let first = -1;
     let best = -1;
     for (let cut = start + charLength(start); cut <= stop; cut += charLength(cut)) {
+      checkpoint();
       if (cut < stop && !canCutAt(cut)) continue;
       if (contentEnd(start, cut) === start) continue;
       if (first === -1) first = cut;
@@ -155,11 +160,13 @@ export function breakLines(runs: Run[], maxWidth: number, opts: BreakOptions): L
   let pos = 0;
   let next = 0;
   while (pos < all.length) {
+    checkpoint();
     while (breaks[next]!.position <= pos) next += 1;
     let end = -1;
     let hyphen = false;
     let k = next;
     for (; k < breaks.length; k += 1) {
+      checkpoint();
       const { position, required } = breaks[k]!;
       const soft = all[position - 1] === SOFT_HYPHEN;
       if (!fits(pos, position, soft)) break;

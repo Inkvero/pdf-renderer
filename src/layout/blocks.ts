@@ -62,7 +62,11 @@ export interface LayoutContext {
   assets: ResolvedAssets;
   /** The style blocks inherit: the document's, with the language of the enclosing section. */
   style: ResolvedStyle;
-  /** Called once per block laid out and once per page started. */
+  /**
+   * Called once per block laid out, once per page started and inside every loop whose length depends on
+   * the input (lines, break opportunities, rows, drawn shapes); throws to stop the layout on a time limit
+   * or an abort.
+   */
   checkpoint(): void;
   /** Adds a structure element to `tags` and returns its id. */
   newTag(type: TagType, parent: number, extra?: { lang?: string; alt?: string }): number;
@@ -163,6 +167,7 @@ export function naturalWidth(block: Block, ctx: LayoutContext): number {
         hyphenate: false,
         book: ctx.book,
         fallback: { face: faceOf(ctx.book, style), size: style.size },
+        checkpoint: ctx.checkpoint,
       });
       return Math.max(0, ...lines.map((line) => line.width));
     }
@@ -232,6 +237,7 @@ function layoutText(block: TextBlock, width: number, ctx: LayoutContext): Fragme
     hyphenate: style.hyphenate,
     book,
     fallback: { face: faceOf(book, style), size: style.size },
+    checkpoint: ctx.checkpoint,
   });
 
   let tag: number | undefined;
@@ -444,6 +450,7 @@ function layoutImage(block: ImageBlock, width: number, ctx: LayoutContext): Frag
   } else {
     const placement = [size.scale, 0, 0, size.scale, x, 0];
     items = asset.drawing.items.map((item): Item => {
+      ctx.checkpoint();
       const path: Record<string, unknown> = { ...item, transform: multiply(placement, item.transform) };
       delete path.artifact;
       delete path.tag;

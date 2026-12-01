@@ -91,5 +91,7 @@ declare module 'pdfkit' {
     markContent(tag: 'Artifact', options: { type: 'Layout' | 'Pagination' }): this;
     endMarkedContent(): this;
     end(): void;
+    /** Stops the stream and releases what it holds; nothing more is written. */
+    destroy(): this;
   }
 }

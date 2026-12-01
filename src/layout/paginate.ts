@@ -3,8 +3,9 @@
 
 import { RenderError } from '../errors.ts';
 import type { FontBook } from '../fonts.ts';
+import { runSteps } from '../guard.ts';
 import type { Band, DocumentNode } from '../tree.ts';
-import { avoidBreak, layoutBlocks } from './blocks.ts';
+import { avoidBreak, layoutBlock, layoutBlocks } from './blocks.ts';
 import type { Fragment, LayoutContext } from './blocks.ts';
 import { asLayoutArtifact, translate } from './items.ts';
 import type { Item, LaidOut, Page, TokenLine } from './items.ts';
@@ -35,11 +36,27 @@ const impossible = (message: string, path: string): RenderError =>
 /** Visible or space-taking: anything but page breaks and dropped spacers. */
 const isContent = (placed: Placed): boolean => placed.height > 0 || placed.fragment.items.length > 0;
 
+export interface PaginateOptions {
+  /** More pages than this is `LIMIT_EXCEEDED`, raised as soon as the page after the last one gets content. */
+  maxPages?: number;
+}
+
 /**
  * Lays out the document's content over pages, then each page's header and footer as pagination artifacts,
- * and resolves page tokens. Always yields at least one page.
+ * and resolves page tokens. Always makes at least one page.
  */
-export function paginate(doc: DocumentNode, ctx: LayoutContext): LaidOut {
+export function paginate(doc: DocumentNode, ctx: LayoutContext, options: PaginateOptions = {}): LaidOut {
+  return runSteps(paginateSteps(doc, ctx, options));
+}
+
+/**
+ * `paginate` in steps: the generator yields after each top-level block and each page, where a render
+ * may give way to the rest of the process. Everything between two steps is synchronous, so a single very
+ * large block (a table of many thousand rows) is laid out in one step; the checkpoints inside it still
+ * stop it on a time limit or an abort.
+ */
+export function* paginateSteps(doc: DocumentNode, ctx: LayoutContext, options: PaginateOptions = {}): Generator<void, LaidOut, void> {
+  const maxPages = options.maxPages ?? Infinity;
   const { width: pageWidth, height: pageHeight, margins } = doc.page;
   const bodyWidth = pageWidth - margins.left - margins.right;
   const bodyHeight = pageHeight - margins.top - margins.bottom;
@@ -48,13 +65,22 @@ export function paginate(doc: DocumentNode, ctx: LayoutContext): LaidOut {
   for (const key of ['header', 'footer', 'firstHeader', 'firstFooter'] as const) {
     const band = doc.page[key];
     if (band) bands[key] = layoutBand(doc, band, key, bodyWidth, ctx);
+    yield;
   }
 
-  const fragments = layoutBlocks(doc.content, bodyWidth, ctx, 'content');
+  // The top-level blocks one by one, as `layoutBlocks` would lay them out.
+  const fragments: Fragment[] = [];
+  for (const [index, block] of doc.content.entries()) {
+    for (const fragment of layoutBlock(block, bodyWidth, { ...ctx, path: `content[${index}]` })) fragments.push(fragment);
+    yield;
+  }
   applyKeepWithNext(fragments);
-  const bodies = flow(fragments, bodyHeight, ctx);
+  const bodies = yield* flow(fragments, bodyHeight, ctx, maxPages);
+  if (bodies.length > maxPages) throw tooManyPages(maxPages);
 
-  const pages = bodies.map((placed, index): Page => {
+  const pages: Page[] = [];
+  for (const [index, placed] of bodies.entries()) {
+    ctx.checkpoint();
     const first = index === 0;
     const header = first && doc.page.firstHeader ? bands.firstHeader : bands.header;
     const footer = first && doc.page.firstFooter ? bands.firstFooter : bands.footer;
@@ -66,14 +92,18 @@ export function paginate(doc: DocumentNode, ctx: LayoutContext): LaidOut {
       index === 0 ? drawn : pages === 'all' ? drawn.map(asLayoutArtifact) : [],
     );
     const items = [...(header ?? []), ...body, ...drawings, ...(footer ?? [])];
-    return {
+    pages.push({
       width: pageWidth,
       height: pageHeight,
       items: resolveTokens(items, index + 1, bodies.length, ctx.book),
-    };
-  });
+    });
+    yield;
+  }
   return { pages, tags: ctx.tags };
 }
+
+const tooManyPages = (maxPages: number): RenderError =>
+  new RenderError('LIMIT_EXCEEDED', `the document has more than ${maxPages} pages`, { limit: 'maxPages', value: maxPages });
 
 /** A header or footer laid out in page coordinates, its page tokens still placeholders. */
 function layoutBand(doc: DocumentNode, band: Band, key: BandKey, width: number, ctx: LayoutContext): Item[] {
@@ -116,8 +146,10 @@ function applyKeepWithNext(fragments: Fragment[]): void {
  * page starts at a later fragment than the one before, so the loop ends after at most one page per fragment.
  * A table row that starts a page after an earlier row of its table gets the table's header placed above it
  * first; the row is placed on that page or the layout fails, so the repeat never stands alone or loops.
+ * Content placed on page `maxPages + 1` is `LIMIT_EXCEEDED` at once: a page that ends up empty is dropped
+ * at the end, so only content makes a page count. Yields after each page.
  */
-function flow(fragments: Fragment[], bodyHeight: number, ctx: LayoutContext): Placed[][] {
+function* flow(fragments: Fragment[], bodyHeight: number, ctx: LayoutContext, maxPages: number): Generator<void, Placed[][], void> {
   let page: Placed[] = [];
   const pages: Placed[][] = [page];
   ctx.checkpoint();
@@ -126,34 +158,44 @@ function flow(fragments: Fragment[], bodyHeight: number, ctx: LayoutContext): Pl
     pages.push(page);
     ctx.checkpoint();
   };
+  const put = (placed: Placed): void => {
+    page.push(placed);
+    if (pages.length > maxPages && isContent(placed)) throw tooManyPages(maxPages);
+  };
 
   let i = 0;
+  let started = pages.length;
   while (i < fragments.length) {
+    if (pages.length !== started) {
+      started = pages.length;
+      yield;
+    }
+    ctx.checkpoint();
     const fragment = fragments[i]!;
     if (fragment.breakBefore === 'forced' && page.some(isContent)) newPage();
     const content = page.filter(isContent);
     const last = content[content.length - 1];
     if (!last && fragment.discardable) {
-      page.push({ fragment, index: i, y: 0, height: 0 });
+      put({ fragment, index: i, y: 0, height: 0 });
       i += 1;
       continue;
     }
     if (!last && fragment.repeat && fragments[i - 1]?.repeat === fragment.repeat) {
-      placeWithRepeat(page, fragment, i, bodyHeight);
+      placeWithRepeat(put, fragment, i, bodyHeight);
       i += 1;
       continue;
     }
     // A spacer taller than the page body that a keep ties to its neighbours cannot take a break: it is dropped
     // where it stands, so a keep never makes its height an error.
     if (fragment.discardable && fragment.breakBefore === 'avoid' && fragment.height > bodyHeight + EPSILON) {
-      page.push({ fragment, index: i, y: 0, height: 0 });
+      put({ fragment, index: i, y: 0, height: 0 });
       i += 1;
       continue;
     }
     // Nothing is added at the top of a page: the gap counts only after content.
     const y = last ? last.y + last.height + last.fragment.spaceAfter : 0;
     if (y + fragment.height <= bodyHeight + EPSILON) {
-      page.push({ fragment, index: i, y, height: fragment.height });
+      put({ fragment, index: i, y, height: fragment.height });
       i += 1;
       continue;
     }
@@ -202,19 +244,19 @@ function heightWithout(run: Fragment[]): number {
  * Starts a page with the rows a table repeats (its header) and then `fragment`, the row the table continues
  * with, all glued together so the header never stands alone. Both have to fit on the empty page.
  */
-function placeWithRepeat(page: Placed[], fragment: Fragment, index: number, bodyHeight: number): void {
+function placeWithRepeat(put: (placed: Placed) => void, fragment: Fragment, index: number, bodyHeight: number): void {
   if (fragment.height > bodyHeight + EPSILON) {
     throw impossible('a part of the content is taller than the page body', fragment.path);
   }
   let y = 0;
   for (const repeated of fragment.repeat!) {
-    page.push({ fragment: repeated, index, y, height: repeated.height, glued: true });
+    put({ fragment: repeated, index, y, height: repeated.height, glued: true });
     y += repeated.height + repeated.spaceAfter;
   }
   if (y + fragment.height > bodyHeight + EPSILON) {
     throw impossible('the header rows and a row of a table are taller than the page body', fragment.repeat![0]!.path);
   }
-  page.push({ fragment, index, y, height: fragment.height, glued: true });
+  put({ fragment, index, y, height: fragment.height, glued: true });
 }
 
 /**
