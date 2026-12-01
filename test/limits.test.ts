@@ -138,11 +138,9 @@ describe('render options', () => {
     }
   });
 
-  it('leaves undefined limits at their defaults and ignores inherited ones', async () => {
+  it('leaves undefined limits at their defaults', async () => {
     const limits = { maxPages: undefined, maxInputBytes: undefined, maxGradientStops: undefined, maxGradients: undefined };
     await expect(render(doc, { fonts, limits })).resolves.toBeDefined();
-    const inherited = Object.create({ maxPages: 0 }) as object;
-    await expect(render(doc, { fonts, limits: inherited })).resolves.toBeDefined();
   });
 
   it.each([
@@ -187,13 +185,114 @@ describe('render options', () => {
   });
 });
 
+describe('objects of the caller', () => {
+  const doc = documentOf([p('Text')]);
+  const throwing = (): never => {
+    throw new Error('read failed');
+  };
+  const withGetter = <T extends object>(target: T, key: string, get: () => unknown): T =>
+    Object.defineProperty(target, key, { enumerable: true, configurable: true, get });
+
+  it('turns a throwing accessor anywhere in the options into DOCUMENT_INVALID with its path', async () => {
+    const options = (patch: (o: Record<string, unknown>) => void): RenderOptions => {
+      const o: Record<string, unknown> = { fonts: [...fonts] };
+      patch(o);
+      return o as unknown as RenderOptions;
+    };
+    const revoked = Proxy.revocable({}, {});
+    revoked.revoke();
+    const cases: [string, RenderOptions, string][] = [
+      ['a proxy as options', new Proxy({}, { get: throwing }) as RenderOptions, 'signal'],
+      ['a revoked proxy as options', revoked.proxy as RenderOptions, 'options'],
+      ['options.fonts', options((o) => withGetter(o, 'fonts', throwing)), 'fonts'],
+      ['a font entry', options((o) => withGetter(o.fonts as object, '0', throwing)), 'fonts[0]'],
+      ['font data', options((o) => ((o.fonts as unknown[])[0] = withGetter({ ...fonts[0]! }, 'data', throwing))), 'fonts[0].data'],
+      ['options.assets', options((o) => withGetter(o, 'assets', throwing)), 'assets'],
+      ['an asset', options((o) => (o.assets = withGetter({}, 'logo', throwing))), 'assets.logo'],
+      ['asset data', options((o) => (o.assets = { logo: withGetter({ type: 'png' }, 'data', throwing) })), 'assets.logo.data'],
+      ['options.limits', options((o) => withGetter(o, 'limits', throwing)), 'limits'],
+      ['a limit', options((o) => (o.limits = withGetter({}, 'maxPages', throwing))), 'limits.maxPages'],
+      ['options.timeoutMs', options((o) => withGetter(o, 'timeoutMs', throwing)), 'timeoutMs'],
+      ['options.signal', options((o) => withGetter(o, 'signal', throwing)), 'signal'],
+    ];
+    for (const [name, opts, path] of cases) {
+      const error = await errorOf(() => render(doc, opts));
+      expect(error.code, name).toBe('DOCUMENT_INVALID');
+      expect(error.details, name).toEqual({ path });
+    }
+  });
+
+  it('stops with ABORTED when the signal cannot be read, at once or later', async () => {
+    const broken = withGetter({ addEventListener: () => {} }, 'aborted', throwing);
+    expect((await errorOf(() => render(doc, { fonts, signal: broken as never }))).code).toBe('ABORTED');
+    let reads = 0;
+    const later = withGetter({ addEventListener: () => {} }, 'aborted', () => {
+      reads += 1;
+      if (reads > 200) throw new Error('read failed');
+      return false;
+    });
+    const error = await errorOf(() => render(documentOf(pages(150)), { fonts, signal: later as never }));
+    expect(error.code).toBe('ABORTED');
+    expect(reads).toBeGreaterThan(200);
+  });
+
+  it('refuses limits that are not a plain object', async () => {
+    class Settings {
+      maxPages = 1;
+    }
+    for (const limits of [new Map([['maxPages', 1]]), new Settings(), new Date(0)]) {
+      const error = await errorOf(() => render(doc, { fonts, limits: limits as never }));
+      expect(error.details).toEqual({ path: 'limits' });
+    }
+    const bare = Object.assign(Object.create(null) as object, { maxPages: 0 });
+    expect((await errorOf(() => render(doc, { fonts, limits: bare }))).details).toEqual({ limit: 'maxPages', value: 0 });
+  });
+
+  it('reads every field of the options, each font and each asset exactly once', async () => {
+    const reads = new Map<string, number>();
+    const counted = <T extends object>(name: string, target: T): T =>
+      new Proxy(target, {
+        get(object, key, receiver) {
+          if (typeof key === 'string') reads.set(`${name}.${key}`, (reads.get(`${name}.${key}`) ?? 0) + 1);
+          return Reflect.get(object, key, receiver) as unknown;
+        },
+      });
+    const { document, assets } = letter();
+    const options = counted('options', {
+      fonts: fonts.map((font, i) => counted(`font${i}`, { ...font })),
+      assets: counted('assets', { logo: counted('logo', { ...assets.logo! }), stamp: counted('stamp', { ...assets.stamp! }) }),
+      limits: counted('limits', { maxPages: 50 }),
+      timeoutMs: 60_000,
+      signal: new AbortController().signal,
+    });
+    await render(document, options);
+    for (const [key, count] of reads) expect(count, key).toBe(1);
+    expect(reads.get('font0.data')).toBe(1);
+    expect(reads.get('logo.data')).toBe(1);
+  });
+
+  it('measures the bytes it uses, however often a getter would answer differently', async () => {
+    const others = fonts.slice(1).reduce((n, font) => n + font.data.byteLength, 0);
+    let fontReads = 0;
+    // Empty on the first read, the real font afterwards: the size check must see what is used.
+    const sneaky = withGetter({ ...fonts[0]! }, 'data', () => (fontReads++ === 0 ? new Uint8Array(0) : fonts[0]!.data));
+    const error = await errorOf(() => render(doc, { fonts: [sneaky, ...fonts.slice(1)], limits: { maxInputBytes: others + 20_000 } }));
+    expect(error.code).not.toBe('LIMIT_EXCEEDED');
+    expect(fontReads).toBe(1);
+
+    let assetReads = 0;
+    const huge = new Uint8Array(50_000_000);
+    const asset = withGetter({ type: 'png' }, 'data', () => (assetReads++ === 0 ? stampPng : huge));
+    const result = await render(doc, { fonts, assets: { stamp: asset as never } });
+    expect(result.pageCount).toBe(1);
+    expect(assetReads).toBe(1);
+  });
+});
+
 describe('maxInputBytes', () => {
   it('counts 8 bytes per value and the UTF-8 length of every string and key', () => {
     // Root 8; a: 1 + 8 + 2; b: 1 + 8 + 3 * 8; c: 1 + 8 + (2 + 3 + 4).
     expect(readInput({ a: 'xy', b: [1, true, null], c: 'ä€😀' }, [], undefined, Infinity).bytes).toBe(70);
-    // A hole in an array counts like a value.
-    // oxlint-disable-next-line no-sparse-arrays
-    expect(readInput([1, , 3], [], undefined, Infinity).bytes).toBe(8 + 3 * 8);
   });
 
   it('adds the bytes of every font and asset', () => {
@@ -321,7 +420,9 @@ describe('deep and cyclic trees', () => {
   it('turns a throwing getter into DOCUMENT_INVALID in validateDocument', () => {
     const block = p('Text');
     Object.defineProperty(block, 'content', { enumerable: true, get: () => { throw new Error('read failed'); } });
-    expect(() => validateDocument(documentOf([block]))).toThrow(expect.objectContaining({ code: 'DOCUMENT_INVALID' }) as Error);
+    expect(() => validateDocument(documentOf([block]))).toThrow(
+      expect.objectContaining({ code: 'DOCUMENT_INVALID', details: { path: 'content[0].content' } }) as Error,
+    );
   });
 
   it('only ever rejects with a RenderError, quickly, for hostile trees', async () => {

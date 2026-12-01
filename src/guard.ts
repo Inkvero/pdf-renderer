@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { RenderError } from './errors.ts';
+import { isAborted } from './options.ts';
 
 /** Checkpoints between two turns given to the event loop. */
 const YIELD_EVERY = 50;
@@ -37,7 +38,7 @@ export function createGuard(options: { signal?: AbortSignal; timeoutMs?: number;
   let lastTurn = 0;
   const checkpoint = (): void => {
     count += 1;
-    if (signal?.aborted) throw new RenderError('ABORTED', 'the render was aborted');
+    if (signal && isAborted(signal)) throw new RenderError('ABORTED', 'the render was aborted');
     if (timeoutMs !== undefined && performance.now() - started > timeoutMs) {
       throw new RenderError('TIMEOUT', `the render took longer than ${timeoutMs} ms`, { timeoutMs });
     }

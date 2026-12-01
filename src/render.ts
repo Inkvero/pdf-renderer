@@ -8,6 +8,7 @@ import { createGuard, drive } from './guard.ts';
 import type { Guard } from './guard.ts';
 import { sha256 } from './hash.ts';
 import { readInput } from './input.ts';
+import { readOptions } from './options.ts';
 import { createLayoutContext } from './layout/blocks.ts';
 import type { ResolvedAssets } from './layout/items.ts';
 import { paginateSteps } from './layout/paginate.ts';
@@ -67,71 +68,6 @@ export interface RenderResult {
   templateVersion?: string;
 }
 
-const DEFAULT_LIMITS: Limits = {
-  maxPages: 200,
-  maxInputBytes: 8_000_000,
-  maxGradientStops: 20_000,
-  maxGradients: 3_000,
-};
-
-const invalidOption = (path: string, message: string): RenderError =>
-  new RenderError('DOCUMENT_INVALID', `${path}: ${message}`, { path });
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
-/** `options.limits` with the defaults filled in: each limit a whole number of at least 0, no unknown key. */
-function readLimits(value: unknown): Limits {
-  if (value === undefined) return { ...DEFAULT_LIMITS };
-  if (!isRecord(value)) throw invalidOption('limits', 'must be an object');
-  for (const key of Object.keys(value)) {
-    if (!Object.hasOwn(DEFAULT_LIMITS, key)) throw invalidOption(`limits.${key}`, 'unknown limit');
-  }
-  const limits = { ...DEFAULT_LIMITS };
-  for (const key of Object.keys(DEFAULT_LIMITS) as (keyof Limits)[]) {
-    const limit = Object.hasOwn(value, key) ? value[key] : undefined;
-    if (limit === undefined) continue;
-    if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 0) {
-      throw invalidOption(`limits.${key}`, 'must be a whole number of at least 0');
-    }
-    limits[key] = limit;
-  }
-  return limits;
-}
-
-/** An `AbortSignal`, recognised by its shape so that one from another realm or library is accepted too. */
-function readSignal(value: unknown): AbortSignal | undefined {
-  if (value === undefined) return undefined;
-  const signal = value as { aborted?: unknown; addEventListener?: unknown } | null;
-  if (typeof signal !== 'object' || signal === null || typeof signal.aborted !== 'boolean' || typeof signal.addEventListener !== 'function') {
-    throw invalidOption('signal', 'must be an AbortSignal');
-  }
-  return value as AbortSignal;
-}
-
-function readTimeout(value: unknown): number | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
-    throw invalidOption('timeoutMs', 'must be a finite number greater than 0');
-  }
-  return value;
-}
-
-/** The shape of each font entry; its bytes are read later. */
-function checkFonts(fonts: unknown): FontInput[] {
-  if (!Array.isArray(fonts)) throw invalidOption('fonts', 'must be a list of fonts');
-  for (let i = 0; i < fonts.length; i += 1) {
-    const font: unknown = fonts[i];
-    const path = `fonts[${i}]`;
-    if (!isRecord(font)) throw invalidOption(path, 'must be { family, weight, style, data }');
-    if (typeof font.family !== 'string') throw invalidOption(`${path}.family`, 'must be a string');
-    if (font.weight !== 400 && font.weight !== 600 && font.weight !== 700) throw invalidOption(`${path}.weight`, 'must be 400, 600 or 700');
-    if (font.style !== 'normal' && font.style !== 'italic') throw invalidOption(`${path}.style`, 'must be "normal" or "italic"');
-    if (!(font.data instanceof Uint8Array)) throw invalidOption(`${path}.data`, 'must be a Uint8Array');
-  }
-  return fonts as FontInput[];
-}
-
 const ASSET_SHAPE = 'must be { type: "png" | "svg", data: Uint8Array }';
 
 /**
@@ -170,19 +106,15 @@ export async function resolveAssets(assets: RenderOptions['assets'], guard?: Gua
  */
 export async function render(document: unknown, options: RenderOptions): Promise<RenderResult> {
   const started = performance.now();
-  if (!isRecord(options)) throw invalidOption('options', 'must be an object');
-  const signal = readSignal(options.signal);
-  if (signal?.aborted) throw new RenderError('ABORTED', 'the render was aborted');
-  const timeoutMs = readTimeout(options.timeoutMs);
-  const limits = readLimits(options.limits);
-  const fonts = checkFonts(options.fonts);
+  // The caller's objects are read here, once; everything after works on this copy (except `signal.aborted`).
+  const { signal, timeoutMs, limits, fonts, assets: assetInput } = readOptions(options);
   const guard = createGuard({ signal, timeoutMs, started });
 
   // The size check bounds everything after it, so it runs before the tree is validated or anything is read.
-  const input = readInput(document, fonts, options.assets, limits.maxInputBytes, guard.checkpoint);
+  const input = readInput(document, fonts, assetInput, limits.maxInputBytes, guard.checkpoint);
   const doc = validateDocument(input.document, { checkpoint: guard.checkpoint });
   const book = new FontBook(fonts, { checkpoint: guard.checkpoint });
-  const assets = await resolveAssets(options.assets, guard);
+  const assets = await resolveAssets(assetInput as RenderOptions['assets'], guard);
   // Glyphs are checked as text is laid out, on exactly the text that is drawn.
   const ctx = createLayoutContext(doc, book, { assets, checkpoint: guard.checkpoint });
   const laidOut = await drive(paginateSteps(doc, ctx, { maxPages: limits.maxPages }), guard);

@@ -20,6 +20,9 @@ interface Enclosing {
   checkpoint: () => void;
 }
 
+/** The path last about to be read, named when reading it throws (a getter or a proxy in the tree). */
+let reading = '';
+
 function fail(path: string, message: string): never {
   throw new RenderError('DOCUMENT_INVALID', `${path}: ${message}`, { path });
 }
@@ -34,6 +37,7 @@ function isObject(value: unknown): value is Obj {
 
 /** Requires a plain object whose own keys are all in `allowed`. */
 function object(value: unknown, path: string, allowed: readonly string[]): Obj {
+  reading = path;
   if (!isObject(value)) fail(path === '' ? '(document)' : path, 'must be an object');
   for (const key of Object.keys(value)) {
     if (FORBIDDEN_KEYS.has(key)) fail(join(path, key), 'key is not allowed');
@@ -47,6 +51,7 @@ function has(o: Obj, key: string): boolean {
 }
 
 function required(o: Obj, key: string, path: string): unknown {
+  reading = join(path, key);
   if (!has(o, key)) fail(join(path, key), 'is required');
   return o[key];
 }
@@ -75,6 +80,7 @@ function oneOf(value: unknown, path: string, allowed: readonly (string | number)
 }
 
 function array(value: unknown, path: string): unknown[] {
+  reading = path;
   if (!Array.isArray(value)) fail(path, 'must be an array');
   for (let i = 0; i < value.length; i++) {
     if (!(i in value)) fail(`${path}[${i}]`, 'must not be missing');
@@ -104,6 +110,7 @@ function size(positive: boolean): (value: unknown, path: string) => void {
 
 /** Validates each optional field present on `o` with the given checker. */
 function optional(o: Obj, key: string, path: string, check: (value: unknown, path: string) => void): void {
+  reading = join(path, key);
   if (has(o, key)) check(o[key], join(path, key));
 }
 
@@ -374,12 +381,13 @@ function isCalendarDate(date: string): boolean {
  * `checkpoint` is called for every block, and may throw to stop.
  */
 export function validateDocument(input: unknown, options: { checkpoint?: () => void } = {}): DocumentNode {
+  reading = '';
   try {
     checkDocument(input, { blocks: new Set(), checkpoint: options.checkpoint ?? (() => {}) });
   } catch (error) {
     if (error instanceof RenderError) throw error;
-    // A getter or a proxy in the tree that throws.
-    fail('(document)', 'cannot be read');
+    // A getter or a proxy in the tree that throws: named where it was read, when that is known.
+    fail(reading === '' ? '(document)' : reading, 'cannot be read');
   }
   return input as DocumentNode;
 }
