@@ -1,0 +1,128 @@
+// Copyright 2026 The Inkvero Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// A small PNG encoder for test images: every colour type, bit depth and interlacing, so the tests can make
+// exactly the files they need instead of shipping binary images.
+
+import { crc32, deflateSync } from 'node:zlib';
+
+export const PNG_SIGNATURE = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
+
+/** Samples per pixel for each colour type. */
+const CHANNELS: Record<number, number> = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
+
+/** One chunk: length, type, data and CRC-32 over type and data. */
+export function chunk(type: string, data: Uint8Array = new Uint8Array(0)): Uint8Array {
+  const out = new Uint8Array(12 + data.length);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, data.length);
+  for (let i = 0; i < 4; i += 1) out[4 + i] = type.charCodeAt(i);
+  out.set(data, 8);
+  view.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)));
+  return out;
+}
+
+export const concat = (parts: Uint8Array[]): Uint8Array => {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+};
+
+export interface PngSpec {
+  width: number;
+  height: number;
+  /** 0 grey, 2 RGB, 3 palette, 4 grey and alpha, 6 RGB and alpha. */
+  colorType: 0 | 2 | 3 | 4 | 6;
+  bitDepth?: 1 | 2 | 4 | 8 | 16;
+  interlace?: boolean;
+  /** RGB triples, for colour type 3. */
+  palette?: [number, number, number][];
+  /** The raw `tRNS` chunk data. */
+  trns?: number[];
+  /** The samples of one pixel, each in the range of the bit depth. */
+  pixel: (x: number, y: number) => number[];
+}
+
+/** Adam7: start x, start y, step x, step y of each pass. */
+const PASSES = [
+  [0, 0, 8, 8],
+  [4, 0, 8, 8],
+  [0, 4, 4, 8],
+  [2, 0, 4, 4],
+  [0, 2, 2, 4],
+  [1, 0, 2, 2],
+  [0, 1, 1, 2],
+] as const;
+
+/** The scanlines of a (sub)image, each with filter type 0 in front. */
+function scanlines(spec: PngSpec, xs: number[], ys: number[]): number[] {
+  const depth = spec.bitDepth ?? 8;
+  const out: number[] = [];
+  for (const y of ys) {
+    out.push(0);
+    let acc = 0;
+    let bits = 0;
+    for (const x of xs) {
+      for (const sample of spec.pixel(x, y)) {
+        if (depth === 16) {
+          out.push(sample >> 8, sample & 0xff);
+        } else if (depth === 8) {
+          out.push(sample);
+        } else {
+          acc = (acc << depth) | sample;
+          bits += depth;
+          if (bits === 8) {
+            out.push(acc);
+            acc = 0;
+            bits = 0;
+          }
+        }
+      }
+    }
+    if (bits > 0) out.push(acc << (8 - bits));
+  }
+  return out;
+}
+
+const range = (start: number, end: number, step: number): number[] => {
+  const out: number[] = [];
+  for (let i = start; i < end; i += step) out.push(i);
+  return out;
+};
+
+/** The raw image data before compression. */
+function rawData(spec: PngSpec): Uint8Array {
+  if (!spec.interlace) return Uint8Array.from(scanlines(spec, range(0, spec.width, 1), range(0, spec.height, 1)));
+  const out: number[] = [];
+  for (const [x0, y0, dx, dy] of PASSES) {
+    const xs = range(x0, spec.width, dx);
+    const ys = range(y0, spec.height, dy);
+    if (xs.length === 0 || ys.length === 0) continue;
+    out.push(...scanlines(spec, xs, ys));
+  }
+  return Uint8Array.from(out);
+}
+
+/** The IHDR chunk data. */
+export function ihdr(width: number, height: number, bitDepth: number, colorType: number, interlace = 0): Uint8Array {
+  const data = new Uint8Array(13);
+  const view = new DataView(data.buffer);
+  view.setUint32(0, width);
+  view.setUint32(4, height);
+  data.set([bitDepth, colorType, 0, 0, interlace], 8);
+  return data;
+}
+
+/** A complete PNG file. */
+export function encodePng(spec: PngSpec): Uint8Array {
+  if (CHANNELS[spec.colorType] === undefined) throw new Error('unknown colour type');
+  const parts = [PNG_SIGNATURE, chunk('IHDR', ihdr(spec.width, spec.height, spec.bitDepth ?? 8, spec.colorType, spec.interlace ? 1 : 0))];
+  if (spec.palette) parts.push(chunk('PLTE', Uint8Array.from(spec.palette.flat())));
+  if (spec.trns) parts.push(chunk('tRNS', Uint8Array.from(spec.trns)));
+  parts.push(chunk('IDAT', deflateSync(rawData(spec))), chunk('IEND'));
+  return concat(parts);
+}
