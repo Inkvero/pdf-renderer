@@ -14,7 +14,7 @@ import type { ResolvedAssets } from './layout/items.ts';
 import { paginateSteps } from './layout/paginate.ts';
 import { readPng } from './png.ts';
 import { readSvg } from './svg.ts';
-import { validateDocument } from './validate.ts';
+import { checkTree } from './validate.ts';
 import { renderer } from './version.ts';
 import { PdfkitWriter } from './writer-pdfkit.ts';
 
@@ -173,7 +173,7 @@ export async function render(document: unknown, options: RenderOptions): Promise
 
   // The size check bounds everything after it, so it runs before the tree is validated or anything is read.
   const input = readInput(document, inputBytes, limits.maxInputBytes, guard.checkpoint);
-  const doc = validateDocument(input.document, { checkpoint: guard.checkpoint });
+  const doc = checkTree(input.document, { checkpoint: guard.checkpoint });
   const book = new FontBook(fonts, { checkpoint: guard.checkpoint, maxShapedCharacters: limits.maxShapedCharacters });
   const assets = await resolveAssets(assetInput, guard, limits);
   // Glyphs are checked as text is laid out, on exactly the text that is drawn.

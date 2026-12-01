@@ -248,6 +248,29 @@ describe('paginate, flow', () => {
     expect(textsOf(dropped.pages[1]!)[0]!.baseline).toBeLessThan(34);
   });
 
+  it('keeps a heading with the block after a kept spacer, as one run', () => {
+    const title = heading(1, ['Titel'], { size: 10 });
+    // 8 lines, the heading, a kept spacer of 30 pt: the first line of the paragraph would end at 170 pt of 160.
+    const moved = lay([...fillers(8), title, spacer(30, { keep: true }), lines('Absatz', 3)]);
+    expect(moved.pages.map(linesOf)).toEqual([fillers(8).map((_, i) => `Zeile ${i + 1}`), ['Titel', 'Absatz 1', 'Absatz 2', 'Absatz 3']]);
+    // Two kept spacers in between: the same.
+    const two = lay([...fillers(8), title, spacer(15, { keep: true }), spacer(15, { keep: true }), lines('Absatz', 3)]);
+    expect(two.pages.map(linesOf)).toEqual(moved.pages.map(linesOf));
+    // When it all fits, nothing moves.
+    expect(lay([...fillers(5), title, spacer(30, { keep: true }), lines('Absatz', 3)]).pages).toHaveLength(1);
+    // A run that cannot fit on an empty page fails; the kept spacer is not given up.
+    const error = layoutError(() => lay([title, spacer(150, { keep: true }), paragraph(['Absatz'])]));
+    expect(error.code).toBe('LAYOUT_IMPOSSIBLE');
+  });
+
+  it('leaves a heading in place when only kept spacers follow it', () => {
+    const title = heading(1, ['Titel'], { size: 10 });
+    // The spacer does not fit after the heading and nothing visible follows: it goes to a page of its own.
+    const laidOut = lay([...fillers(9), title, spacer(40, { keep: true })]);
+    expect(laidOut.pages.map(linesOf)).toEqual([[...fillers(9).map((_, i) => `Zeile ${i + 1}`), 'Titel'], []]);
+    expect(lay([...fillers(9), title, spacer(10, { keep: true })]).pages).toHaveLength(1);
+  });
+
   it('never drops a kept spacer, also not in a kept run or when it is taller than the page body', () => {
     const run = group([paragraph(['Eins']), spacer(150, { keep: true }), paragraph(['Zwei'])], { keepTogether: true });
     expect(layoutError(() => lay([run])).code).toBe('LAYOUT_IMPOSSIBLE');

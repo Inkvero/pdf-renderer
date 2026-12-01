@@ -133,6 +133,16 @@ describe('render options', () => {
     expect(error.details).toEqual({ path: `options.${key}` });
   });
 
+  it('refuses a symbol key and a non-enumerable key in the options as well', async () => {
+    const withSymbol = { fonts, [Symbol('limits')]: { maxPages: 0 } };
+    const symbolError = await errorOf(() => render(doc, withSymbol as never));
+    expect(symbolError.code).toBe('DOCUMENT_INVALID');
+    expect(symbolError.details).toEqual({ path: 'options.Symbol(limits)' });
+    const hidden = Object.defineProperty({ fonts }, 'timeoutMS', { value: 1, enumerable: false });
+    const hiddenError = await errorOf(() => render(doc, hidden as never));
+    expect(hiddenError.details).toEqual({ path: 'options.timeoutMS' });
+  });
+
   it('refuses an unknown limit instead of falling back to a default', async () => {
     const error = await errorOf(() => render(doc, { fonts, limits: { maxPagez: 3 } as never }));
     expect(error.code).toBe('DOCUMENT_INVALID');

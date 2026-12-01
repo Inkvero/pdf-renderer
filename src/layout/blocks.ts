@@ -36,6 +36,13 @@ export interface Fragment {
   keepWithNext?: true;
   /** Dropped (laid out with height 0) when it would be the first thing on a page, like a spacer. */
   discardable?: true;
+  /** A spacer with `keep`: never dropped, but passed over, like any spacer, by a keep with the next block. */
+  keptSpacer?: true;
+  /**
+   * Set on a kept spacer that avoids a break only because the block before it keeps with the next one: when
+   * no visible block follows, it gives that up, so a heading does not move for spacers alone.
+   */
+  carried?: true;
   /**
    * Shared, as the same array, by the rows of one table: its header rows as artifacts. When a row starts a
    * page and the fragment before it carries the same array, these are placed above it first.
@@ -155,7 +162,7 @@ export function layoutBlock(block: Block, width: number, ctx: LayoutContext): Fr
       return [{ height: 0, items: [], breakBefore: 'forced', spaceAfter: 0, path: ctx.path }];
     case 'spacer':
       // A kept spacer is an empty block of its height; an ordinary one is dropped where it would start a page.
-      return [{ height: block.height, items: [], breakBefore: 'allowed', spaceAfter: 0, path: ctx.path, ...(block.keep ? {} : { discardable: true as const }) }];
+      return [{ height: block.height, items: [], breakBefore: 'allowed', spaceAfter: 0, path: ctx.path, ...(block.keep ? { keptSpacer: true as const } : { discardable: true as const }) }];
     case 'table':
       return layoutTable(block, width, ctx);
     case 'grid':

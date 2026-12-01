@@ -1,12 +1,13 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { A4, mm, RenderError, validateDocument } from '../src/index.ts';
+import { A4, mm, render, RenderError, validateDocument } from '../src/index.ts';
 
 function base(): Record<string, any> {
   return {
     meta: { title: 'Report', author: 'Example Author', lang: 'en', creationDate: '2026-11-30' },
     page: { width: A4.width, height: A4.height, margins: { top: 50, right: 50, bottom: 50, left: 50 } },
+    style: { font: 'Inter' },
     content: [{ type: 'paragraph', content: ['Hello'] }],
   };
 }
@@ -161,6 +162,25 @@ describe('validateDocument', () => {
     expect(pathOf(doc)).toBe('content[0].content[0].content[0].content[0]');
     doc.content = [{ type: 'group', content: [{ type: 'section', content: [para, { type: 'pageBreak' }] }] }];
     expect(() => validateDocument(doc)).not.toThrow();
+  });
+
+  it('requires a style with a font that is not empty', () => {
+    const doc = base();
+    delete doc.style;
+    expect(pathOf(doc)).toBe('style');
+    doc.style = { size: 10 };
+    expect(pathOf(doc)).toBe('style.font');
+    doc.style = { font: '' };
+    expect(pathOf(doc)).toBe('style.font');
+  });
+
+  it('reports a missing style before it reads any font', async () => {
+    const doc = base();
+    delete doc.style;
+    const broken = [{ family: 'Broken', weight: 400 as const, style: 'normal' as const, data: Uint8Array.of(1, 2, 3) }];
+    const error = await render(doc, { fonts: broken }).then(() => undefined, (e: unknown) => e);
+    expect(error).toBeInstanceOf(RenderError);
+    expect((error as RenderError).details).toEqual({ path: 'style' });
   });
 
   it('checks the keep field of a spacer', () => {

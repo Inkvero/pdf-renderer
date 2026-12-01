@@ -183,11 +183,19 @@ function applyKeepWithNext(fragments: Fragment[]): void {
   for (let i = 1; i < fragments.length; i += 1) keepWithPrevious(fragments[i - 1], fragments[i]!);
 }
 
-/** Applies the `keepWithNext` of `previous` to `fragment`, which comes right after it. */
+/** A spacer, kept or not. */
+const isSpacer = (fragment: Fragment): boolean => fragment.discardable === true || fragment.keptSpacer === true;
+
+/**
+ * Applies the `keepWithNext` of `previous` to `fragment`, which comes right after it. A spacer passes the
+ * keep on to what follows it, so a heading stays with the first block after its spacers.
+ */
 function keepWithPrevious(previous: Fragment | undefined, fragment: Fragment): void {
   if (!previous?.keepWithNext) return;
+  const avoidedBefore = fragment.breakBefore === 'avoid';
   avoidBreak(fragment);
-  if (fragment.discardable && fragment.breakBefore === 'avoid') fragment.keepWithNext = true;
+  if (isSpacer(fragment) && fragment.breakBefore === 'avoid') fragment.keepWithNext = true;
+  if (fragment.keptSpacer && !avoidedBefore && fragment.breakBefore === 'avoid') fragment.carried = true;
 }
 
 /**
@@ -232,6 +240,14 @@ export function* flow(
     if (pages.length > maxPages && isContent(placed)) throw tooManyPages(maxPages);
   };
 
+  /** Whether a fragment that is not a spacer follows fragment `index`; lays out blocks as far as needed. */
+  function* visibleAfter(index: number): Generator<void, boolean, void> {
+    for (let k = index + 1; yield* reach(k); k += 1) {
+      if (!isSpacer(fragments[k]!)) return true;
+    }
+    return false;
+  }
+
   let i = 0;
   let started = pages.length;
   while (yield* reach(i)) {
@@ -273,9 +289,11 @@ export function* flow(
       throw impossible('a part of the content is taller than the page body', fragment.path);
     }
 
+    // A kept spacer held only by the keep of the block before it lets go when nothing visible follows it.
+    const free = fragment.carried === true && !(yield* visibleAfter(i));
     // When no break is allowed, a paragraph gives up its own widow or orphan mark on the line that does not
     // fit and breaks right there. A hard `avoid` from a keep is never given up.
-    const at = breakIndex(page, fragment, contentBefore) ?? (fragment.soft ? page.length : undefined);
+    const at = free ? page.length : (breakIndex(page, fragment, contentBefore) ?? (fragment.soft ? page.length : undefined));
     if (at === undefined) {
       // The kept run is too tall only because of its spacers: they give up their height and the page is
       // laid out again from its first fragment. Each pass empties at least one spacer, so this ends.

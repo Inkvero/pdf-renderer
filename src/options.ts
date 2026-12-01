@@ -250,8 +250,9 @@ export function readOptions(options: unknown): OptionsSnapshot {
   const ok = read('options', () => isPlain(options));
   if (!ok) throw invalid('options', 'must be a plain object');
   const o = options as Record<string, unknown>;
-  for (const key of read('options', () => Object.keys(o))) {
-    if (!OPTION_KEYS.includes(key)) throw invalid(`options.${key}`, 'unknown option');
+  // All own keys, symbols and non-enumerable ones included: none of them may stand for a misspelt option.
+  for (const key of read('options', () => Reflect.ownKeys(o))) {
+    if (typeof key === 'symbol' || !OPTION_KEYS.includes(key)) throw invalid(`options.${String(key)}`, 'unknown option');
   }
   const signal = readSignal(read('signal', () => o.signal));
   const timeoutMs = readTimeout(read('timeoutMs', () => o.timeoutMs));

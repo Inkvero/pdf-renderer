@@ -390,9 +390,16 @@ function isCalendarDate(date: string): boolean {
  * Checks that `input` is a well-formed document and returns it unchanged.
  * Throws `RenderError('DOCUMENT_INVALID', message, { path })` for the first problem found, also for blocks
  * nested deeper than 64 levels, a block that contains itself and a value that cannot be read.
- * `checkpoint` is called for every block, and may throw to stop.
  */
-export function validateDocument(input: unknown, options: { checkpoint?: () => void } = {}): DocumentNode {
+export function validateDocument(input: unknown): DocumentNode {
+  return checkTree(input);
+}
+
+/**
+ * `validateDocument` for the render, which passes its `checkpoint`: called for every block, and may throw
+ * to stop. Not part of the public entry.
+ */
+export function checkTree(input: unknown, options: { checkpoint?: () => void } = {}): DocumentNode {
   reading = '';
   try {
     checkDocument(input, { blocks: new Set(), checkpoint: options.checkpoint ?? (() => {}) });
@@ -428,10 +435,10 @@ function checkDocument(input: unknown, enclosing: Enclosing): void {
     optional(page, key, 'page', (v, p) => band(v, p, enclosing));
   }
 
-  if (has(doc, 'style')) {
-    const style = object(doc.style, 'style', PARAGRAPH_KEYS);
-    paragraphStyle(style, 'style');
-  }
+  // The document style, with a font: every text falls back to it.
+  const style = object(required(doc, 'style', ''), 'style', PARAGRAPH_KEYS);
+  str(required(style, 'font', 'style'), 'style.font', true);
+  paragraphStyle(style, 'style');
 
   blocks(required(doc, 'content', ''), 'content', enclosing, false);
 }

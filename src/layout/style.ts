@@ -1,7 +1,6 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { RenderError } from '../errors.ts';
 import type { DocumentNode, ParagraphStyle, Size, TextStyle } from '../tree.ts';
 
 /**
@@ -31,14 +30,10 @@ const apply = (to: ResolvedStyle, from: ParagraphStyle | undefined, keys: readon
   }
 };
 
-/** The document's style: defaults, then `doc.style`. Throws when no font is set. */
+/** The document's style: defaults, then `doc.style`, whose font validation has made sure of. */
 export function documentStyle(doc: DocumentNode): ResolvedStyle {
-  const font = doc.style?.font;
-  if (font === undefined) {
-    throw new RenderError('DOCUMENT_INVALID', 'style.font: is required', { path: 'style.font' });
-  }
   const style: ResolvedStyle = {
-    font,
+    font: doc.style.font,
     size: 10,
     weight: 400,
     italic: false,
