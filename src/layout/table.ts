@@ -5,7 +5,7 @@ import { RenderError } from '../errors.ts';
 import type { FontBook } from '../fonts.ts';
 import { pathBounds } from '../path.ts';
 import type { Block, Column } from '../tree.ts';
-import { avoidBreak, layoutBlock, naturalWidth, stack } from './blocks.ts';
+import { avoidBreak, layoutBlock, naturalWidth, onOnePage, stack } from './blocks.ts';
 import type { Fragment, LayoutContext, TagParent } from './blocks.ts';
 import { asLayoutArtifact, translate } from './items.ts';
 import type { Item } from './items.ts';
@@ -165,7 +165,7 @@ export function layoutTable(block: TableBlock, width: number, ctx: LayoutContext
       const id = ctx.newTag(cellType, row);
       return { lang: ctx.parent.lang, id: () => id };
     };
-    const { items, height } = layoutRow(cells, geometry, ctx, path, parentOf);
+    const { items, height } = layoutRow(cells, geometry, onOnePage(ctx, path), path, parentOf);
     if (rule) {
       const y = height - RULE.thickness / 2;
       items.push({ kind: 'line', x1: 0, y1: y, x2: geometry.total, y2: y, ...RULE, artifact: 'layout' });
@@ -198,11 +198,13 @@ export function layoutTable(block: TableBlock, width: number, ctx: LayoutContext
 export function layoutGrid(block: GridBlock, width: number, ctx: LayoutContext): Fragment[] {
   if (block.cells.length === 0) return [];
   const geometry = columnGeometry(block.columns, block.cells, width, 0, block.gutter ?? 0, ctx);
+  // The grid is one fragment: the whole of it must fit on a page.
+  const inner = onOnePage(ctx, ctx.path);
   const items: Item[] = [];
   let y = 0;
   block.cells.forEach((cells, r) => {
     ctx.checkpoint();
-    const row = layoutRow(cells, geometry, ctx, `${ctx.path}.cells[${r}]`, () => ctx.parent);
+    const row = layoutRow(cells, geometry, inner, `${ctx.path}.cells[${r}]`, () => ctx.parent);
     for (const item of row.items) items.push(translate(item, 0, y));
     y += row.height;
   });

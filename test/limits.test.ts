@@ -9,6 +9,7 @@ import type { FontInput } from '../src/fonts.ts';
 import {
   box,
   checkbox,
+  grid,
   group,
   heading,
   image,
@@ -546,6 +547,56 @@ describe('maxPages', () => {
     expect(error.details).toEqual({ limit: 'maxPages', value: 3 });
     const none = await errorOf(() => render(documentOf([]), { fonts, limits: { maxPages: 0 } }));
     expect(none.details).toEqual({ limit: 'maxPages', value: 0 });
+  });
+
+  /** Counts fontkit's text layout on every font (they share one class). */
+  const countLayouts = (): { count: number } => {
+    const counter = { count: 0 };
+    const proto = Object.getPrototypeOf(book.face('Inter', 400, false)._font) as { layout: (...args: unknown[]) => unknown };
+    const layout = proto.layout;
+    vi.spyOn(proto, 'layout').mockImplementation(function (this: unknown, ...args: unknown[]) {
+      counter.count += 1;
+      return layout.apply(this, args);
+    });
+    return counter;
+  };
+  // 30,000 different words: about 4,000 lines of 14 pt, hundreds of small pages, no two lines alike.
+  const huge = Array.from({ length: 30_000 }, (_, i) => `Wort${i}`).join(' ');
+
+  it('stops breaking a paragraph once its lines alone need more than maxPages pages', async () => {
+    const layouts = countLayouts();
+    const error = await errorOf(() => render(documentOf([p(huge)]), { fonts, limits: { maxPages: 3 } }));
+    expect(error.code).toBe('LIMIT_EXCEEDED');
+    expect(error.details).toEqual({ limit: 'maxPages', value: 3 });
+    // About 35 lines broken (three bodies of 11 lines), not 4,000.
+    expect(layouts.count).toBeLessThan(300);
+  });
+
+  it('renders a paragraph that needs exactly maxPages pages and refuses one more line', async () => {
+    // A body of 160 pt holds 11 lines of 14 pt.
+    const lines = (n: number): Block => p(Array.from({ length: n }, (_, i) => `Zeile ${i + 1}`).join('\n'));
+    expect((await render(documentOf([lines(22)]), { fonts, limits: { maxPages: 2 } })).pageCount).toBe(2);
+    const error = await errorOf(() => render(documentOf([lines(23)]), { fonts, limits: { maxPages: 2 } }));
+    expect(error.details).toEqual({ limit: 'maxPages', value: 2 });
+  });
+
+  it('stops breaking a paragraph in a table cell, a box, a grid or a placed block once it is too tall', async () => {
+    const cases: [Block, string, string][] = [
+      [table({ columns: [{ fr: 1 }], rows: [[p('kurz')], [p(huge)]] }), 'content[0].rows[1]', 'a part of the content is taller than the page body'],
+      [box([p('kurz'), p(huge)]), 'content[0]', 'a part of the content is taller than the page body'],
+      [box([table({ columns: [{ fr: 1 }], rows: [[p(huge)]] })]), 'content[0]', 'a part of the content is taller than the page body'],
+      [grid({ columns: [{ fr: 1 }, { fr: 1 }], cells: [[p('kurz'), p('kurz')], [p('kurz'), p(huge)]] }), 'content[0]', 'a part of the content is taller than the page body'],
+      [placed({ x: 20, y: 20, width: 200, height: 100, content: [p(huge)] }), 'content[0]', 'the content of a placed block is taller than its height'],
+    ];
+    for (const [block, path, message] of cases) {
+      const layouts = countLayouts();
+      const error = await errorOf(() => render(documentOf([block]), { fonts }));
+      expect(error.code).toBe('LAYOUT_IMPOSSIBLE');
+      expect(error.details).toEqual({ path });
+      expect(error.message).toBe(message);
+      expect(layouts.count).toBeLessThan(300);
+      vi.restoreAllMocks();
+    }
   });
 
   it('stops paginating as soon as the limit is passed', () => {

@@ -39,6 +39,19 @@ export interface BreakOptions {
   fallback: { face: Face; size: number };
   /** Called for every break opportunity tried and every line made; may throw to stop. */
   checkpoint?: () => void;
+  /**
+   * The most the lines may add up to in height: past it, line breaking stops at once with the error that
+   * `fail` makes, so a paragraph that cannot be placed is not broken whole first.
+   */
+  bound?: TextBound;
+}
+
+/** A height that the lines of one paragraph cannot pass without the paragraph failing anyway. */
+export interface TextBound {
+  height: number;
+  fail: () => Error;
+  /** Set inside an unbreakable block (a table row, box, grid, checkbox or placed block): it sets the bound. */
+  contained?: true;
 }
 
 /** What a token run is measured and drawn as until the real number is known. */
@@ -328,6 +341,8 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
 
   const lines: Line[] = [];
   const ends: LineTrace['ends'] = [];
+  /** Height of the lines so far, counted only against `opts.bound`. */
+  let height = 0;
   let pos = 0;
   let next = 0;
   while (pos < all.length) {
@@ -369,8 +384,13 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
         hyphen = false;
       }
     }
-    lines.push(makeLine(place(pos, end, hyphen), maxWidth, opts));
+    const line = makeLine(place(pos, end, hyphen), maxWidth, opts);
+    lines.push(line);
     ends.push({ start: pos, end, hyphen });
+    if (opts.bound) {
+      height += line.height;
+      if (height > opts.bound.height) throw opts.bound.fail();
+    }
     pos = end;
   }
   if (lines.length === 0 || all.endsWith('\n')) lines.push(makeLine({ pieces: [], width: 0 }, maxWidth, opts));

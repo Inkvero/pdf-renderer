@@ -82,10 +82,17 @@ export function* paginateSteps(doc: DocumentNode, ctx: LayoutContext, options: P
   // The top-level blocks one by one, as `layoutBlocks` would lay them out, each when it is needed.
   const fragments: Fragment[] = [];
   let nextBlock = 0;
+  // A paragraph whose lines alone fill more than `maxPages` page bodies needs more pages whatever comes
+  // before it: line breaking stops there instead of breaking the rest of its text.
+  const flowCtx: LayoutContext = {
+    ...ctx,
+    pageBody: bodyHeight,
+    ...(Number.isFinite(maxPages) ? { textBound: { height: maxPages * (bodyHeight + EPSILON), fail: () => tooManyPages(maxPages) } } : {}),
+  };
   const layOutNext = (): Fragment[] => {
     const index = nextBlock;
     nextBlock += 1;
-    return layoutBlock(doc.content[index]!, bodyWidth, { ...ctx, path: `content[${index}]` });
+    return layoutBlock(doc.content[index]!, bodyWidth, { ...flowCtx, path: `content[${index}]` });
   };
   if (options.layoutAllFirst) {
     while (nextBlock < doc.content.length) {

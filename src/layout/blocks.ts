@@ -6,6 +6,7 @@ import type { FontBook } from '../fonts.ts';
 import { multiply } from '../path.ts';
 import { qrRects } from '../qr.ts';
 import { breakLines } from '../text/lines.ts';
+import type { TextBound } from '../text/lines.ts';
 import type { Run } from '../text/lines.ts';
 import type { Block, DocumentNode } from '../tree.ts';
 import { mm } from '../units.ts';
@@ -79,7 +80,30 @@ export interface LayoutContext {
   placed: PlacedDrawing[];
   /** Set for headers and footers: items become pagination artifacts and no tags are made. */
   artifact?: 'pagination';
+  /**
+   * The height the lines of one paragraph cannot pass without the document failing anyway: in the flow,
+   * `maxPages` page bodies; inside an unbreakable block, what that block may be. Line breaking stops there.
+   */
+  textBound?: TextBound;
+  /** The height of the page body, while the content is laid out for pagination. */
+  pageBody?: number;
 }
+
+/**
+ * The context for the content of an unbreakable block that fails with `fail` when taller than `height`.
+ * The outermost such block decides: what fails first is the fragment the flow places.
+ */
+export const containedIn = (ctx: LayoutContext, height: number, fail: () => RenderError): LayoutContext =>
+  ctx.textBound?.contained ? ctx : { ...ctx, textBound: { height, fail, contained: true } };
+
+/**
+ * The context for the content of an unbreakable fragment with path `path`, which pagination refuses when it is
+ * taller than the page body.
+ */
+export const onOnePage = (ctx: LayoutContext, path: string): LayoutContext =>
+  ctx.pageBody === undefined
+    ? ctx
+    : containedIn(ctx, ctx.pageBody + EPSILON, () => new RenderError('LAYOUT_IMPOSSIBLE', 'a part of the content is taller than the page body', { path }));
 
 /** A context for laying out `doc`, with a structure tree that holds only the `Document` element. */
 export function createLayoutContext(
@@ -238,6 +262,7 @@ function layoutText(block: TextBlock, width: number, ctx: LayoutContext): Fragme
     book,
     fallback: { face: faceOf(book, style), size: style.size },
     checkpoint: ctx.checkpoint,
+    ...(ctx.textBound ? { bound: ctx.textBound } : {}),
   });
 
   let tag: number | undefined;
@@ -345,7 +370,7 @@ export function stack(fragments: Fragment[]): { items: Item[]; height: number } 
 /** One unbreakable fragment: an optional frame, then the content inside the inset. */
 function layoutBox(block: Extract<Block, { type: 'box' }>, width: number, ctx: LayoutContext): Fragment[] {
   const inset = block.inset ?? 0;
-  const inner = layoutBlocks(block.content, Math.max(0, width - 2 * inset), ctx, `${ctx.path}.content`);
+  const inner = layoutBlocks(block.content, Math.max(0, width - 2 * inset), onOnePage(ctx, ctx.path), `${ctx.path}.content`);
   const content = stack(inner);
   const height = content.height + 2 * inset;
   const items: Item[] = [];
@@ -389,7 +414,7 @@ function layoutCheckbox(block: Extract<Block, { type: 'checkbox' }>, width: numb
   if (block.label) {
     const room = width - size - gap;
     if (room <= 0) throw new RenderError('LAYOUT_IMPOSSIBLE', 'a checkbox label has no room next to its square', { path: ctx.path });
-    const stacked = stack(layoutText({ type: 'paragraph', content: block.label }, room, ctx));
+    const stacked = stack(layoutText({ type: 'paragraph', content: block.label }, room, onOnePage(ctx, ctx.path)));
     if (stacked.items.length > 0) label = stacked;
   }
   const first = label?.items.find((item): item is Extract<Item, { kind: 'text' }> => item.kind === 'text');
@@ -497,9 +522,11 @@ function layoutQr(block: Extract<Block, { type: 'qr' }>, width: number, ctx: Lay
  * pagination. It makes no fragment, so it takes no space. Content that does not fit the height is an error.
  */
 function layoutPlaced(block: Extract<Block, { type: 'placed' }>, ctx: LayoutContext): void {
-  const content = stack(layoutBlocks(block.content, block.width, ctx, `${ctx.path}.content`));
-  if (content.height > block.height + EPSILON) {
-    throw new RenderError('LAYOUT_IMPOSSIBLE', 'the content of a placed block is taller than its height', { path: ctx.path });
-  }
+  const tooTall = (): RenderError =>
+    new RenderError('LAYOUT_IMPOSSIBLE', 'the content of a placed block is taller than its height', { path: ctx.path });
+  // The content takes no space in the flow: only its own height bounds it.
+  const inner: LayoutContext = { ...ctx, textBound: { height: block.height + EPSILON, fail: tooTall, contained: true } };
+  const content = stack(layoutBlocks(block.content, block.width, inner, `${ctx.path}.content`));
+  if (content.height > block.height + EPSILON) throw tooTall();
   ctx.placed.push({ pages: block.pages ?? 'first', items: content.items.map((item) => translate(item, block.x, block.y)) });
 }
