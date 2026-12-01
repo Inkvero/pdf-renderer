@@ -285,12 +285,14 @@ function block_(value: unknown, path: string, inCell: boolean): void {
     }
     case 'section': {
       const o = object(value, path, ['type', 'lang', 'content']);
+      if (inCell) fail(path, 'a section may not appear inside a table or grid cell');
       optional(o, 'lang', path, (v, p) => str(v, p));
       blocks(required(o, 'content', path), join(path, 'content'), inCell);
       return;
     }
     case 'pageBreak':
       object(value, path, ['type']);
+      if (inCell) fail(path, 'a page break may not appear inside a table or grid cell');
       return;
     case 'spacer': {
       const o = object(value, path, ['type', 'height']);
