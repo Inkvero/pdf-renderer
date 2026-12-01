@@ -389,6 +389,30 @@ describe('writer, images', () => {
     expect(error.details).toEqual({ limit: 'maxGradientStops', value: 20_000 });
   });
 
+  it('allows 4000 gradients by default, however few stops each has', { timeout: 30_000 }, async () => {
+    // One 2-stop gradient on 1,000 shapes with different boxes: 1,000 gradients and 2,000 stops per placement.
+    const rects = Array.from({ length: 1_000 }, (_, i) => `<rect x="${i % 100}" y="${Math.floor(i / 100)}" width="${1 + (i % 7)}" height="1" fill="url(#g)"/>`).join('');
+    const logo = svgText(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 110 10"><linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient>${rects}</svg>`,
+    );
+    const logos = (n: number): Block[] => Array.from({ length: n }, () => image({ asset: 'logo', maxWidth: 110, maxHeight: 10, alt: 'Logo' }));
+    const accepted = await render(documentOf(logos(4)), { fonts, assets: { logo } });
+    expect(count(accepted.pdf, '/ShadingType 2')).toBe(4_000);
+    const error = await errorOf(() => render(documentOf(logos(5)), { fonts, assets: { logo } }));
+    expect(error.code).toBe('LIMIT_EXCEEDED');
+    expect(error.details).toEqual({ limit: 'maxGradients', value: 4_000 });
+  });
+
+  it('takes maxGradients from the caller', async () => {
+    const logo = svgText(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"><radialGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></radialGradient><rect width="40" height="20" fill="url(#g)"/></svg>',
+    );
+    const logos = (n: number): Block[] => Array.from({ length: n }, () => image({ asset: 'logo', maxWidth: 40, maxHeight: 20, alt: 'Logo' }));
+    await expect(render(documentOf(logos(2)), { fonts, assets: { logo }, limits: { maxGradients: 2 } })).resolves.toBeDefined();
+    const error = await errorOf(() => render(documentOf(logos(3)), { fonts, assets: { logo }, limits: { maxGradients: 2 } }));
+    expect(error.details).toEqual({ limit: 'maxGradients', value: 2 });
+  });
+
   it('gives the same bytes for the same input', async () => {
     const make = async (): Promise<Uint8Array> =>
       (await render(documentOf([image({ asset: 'logo', maxWidth: 100, maxHeight: 50, alt: 'Logo' }), image({ asset: 'bild', maxWidth: 40, maxHeight: 20, alt: 'Bild' }), qr({ payload: 'ABC', size: 40, alt: 'Code' })]), {

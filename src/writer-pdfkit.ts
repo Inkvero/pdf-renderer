@@ -74,7 +74,7 @@ const trace = (doc: PDFDocument, d: string): void => {
  * Gradients already made on the current page, by definition and item transform. pdfkit embeds a gradient
  * per page and per drawing matrix: a gradient object used again on a later page is not added to that
  * page's resources. So only a gradient used again on the same page with the same transform is shared;
- * `maxGradientStops` bounds all the others.
+ * `maxGradientStops` and `maxGradients` bound all the others.
  */
 type Gradients = Map<string, PDFGradient>;
 
@@ -84,15 +84,22 @@ const paintOf = (doc: PDFDocument, shared: Shared, paint: Paint, transform: numb
   const key = JSON.stringify([paint, transform]);
   const known = shared.gradients.get(key);
   if (known) return known;
-  // Every gradient made writes its stops into the PDF: the document's total is limited.
-  const { stops } = shared;
-  if (stops.used + paint.stops.length > stops.limit) {
-    throw new RenderError('LIMIT_EXCEEDED', `the document needs more than ${stops.limit} gradient stops`, {
-      limit: 'maxGradientStops',
-      value: stops.limit,
+  // Every gradient made writes its objects and stops into the PDF: the document's totals are limited.
+  const { budget } = shared;
+  if (budget.gradients + 1 > budget.maxGradients) {
+    throw new RenderError('LIMIT_EXCEEDED', `the document needs more than ${budget.maxGradients} gradients`, {
+      limit: 'maxGradients',
+      value: budget.maxGradients,
     });
   }
-  stops.used += paint.stops.length;
+  if (budget.stops + paint.stops.length > budget.maxStops) {
+    throw new RenderError('LIMIT_EXCEEDED', `the document needs more than ${budget.maxStops} gradient stops`, {
+      limit: 'maxGradientStops',
+      value: budget.maxStops,
+    });
+  }
+  budget.gradients += 1;
+  budget.stops += paint.stops.length;
   const [a = 0, b = 0, c = 0, d = 0, e = 0, f = 0] = paint.coords;
   const gradient = paint.gradient === 'linear' ? doc.linearGradient(a, b, c, d) : doc.radialGradient(a, b, c, d, e, f);
   const [m11 = 1, m12 = 0, m21 = 0, m22 = 1, dx = 0, dy = 0] = paint.transform;
@@ -131,14 +138,22 @@ const drawPath = (doc: PDFDocument, shared: Shared, item: Extract<Item, { kind: 
 const isPlainFill = (item: Item): item is Extract<Item, { kind: 'rect' }> & { fill: string } =>
   item.kind === 'rect' && item.fill !== undefined && !item.stroke && !item.radius;
 
+/** Gradients and their stops made so far in the document, and the limits on both. */
+interface GradientBudget {
+  gradients: number;
+  stops: number;
+  maxGradients: number;
+  maxStops: number;
+}
+
 /**
- * What the items of one page share: images and the gradient stop count for the whole document, gradients
+ * What the items of one page share: images and the gradient budget for the whole document, gradients
  * for the page.
  */
 interface Shared {
   images: Images;
   gradients: Gradients;
-  stops: { used: number; limit: number };
+  budget: GradientBudget;
 }
 
 const draw = (doc: PDFDocument, shared: Shared, item: Item): void => {
@@ -205,10 +220,15 @@ const drawAll = (doc: PDFDocument, shared: Shared, items: Item[]): void => {
 /** Writes tagged PDF/A-2a through pdfkit. */
 export class PdfkitWriter implements Writer {
   private readonly maxGradientStops: number;
+  private readonly maxGradients: number;
 
-  /** `maxGradientStops`: the gradient stops the PDF may hold in all; past it, `LIMIT_EXCEEDED`. */
-  constructor(options: { maxGradientStops?: number } = {}) {
+  /**
+   * `maxGradientStops` and `maxGradients`: the gradient stops and the gradients the PDF may hold in all;
+   * past either, `LIMIT_EXCEEDED`.
+   */
+  constructor(options: { maxGradientStops?: number; maxGradients?: number } = {}) {
     this.maxGradientStops = options.maxGradientStops ?? Infinity;
+    this.maxGradients = options.maxGradients ?? Infinity;
   }
 
   async write(laidOut: LaidOut, meta: WriterMeta): Promise<Uint8Array> {
@@ -265,10 +285,10 @@ export class PdfkitWriter implements Writer {
     }
 
     const images = new Images(doc);
-    const stops = { used: 0, limit: this.maxGradientStops };
+    const budget: GradientBudget = { gradients: 0, stops: 0, maxGradients: this.maxGradients, maxStops: this.maxGradientStops };
     for (const page of laidOut.pages) {
       doc.addPage({ size: [page.width, page.height], margin: 0 });
-      const shared: Shared = { images, gradients: new Map(), stops };
+      const shared: Shared = { images, gradients: new Map(), budget };
       for (const group of groupByRef(page.items)) {
         const ref = group[0]!;
         if ('tag' in ref) {

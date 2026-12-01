@@ -18,10 +18,18 @@ export interface Limits {
   maxPages: number;
   maxInputBytes: number;
   /**
-   * Gradient stops the PDF may hold, counted for every gradient the writer makes (a gradient drawn again
-   * on the same page with the same transform counts once). Default 20,000.
+   * Gradient stops the PDF may hold, counted for every gradient the writer makes; a gradient drawn again on
+   * the same page with the same transform counts once. Default 20,000. Gradients are written once per
+   * page, so a logo with gradients repeated on every page (a header or footer, or a placed block with
+   * `pages: 'all'`) counts once per page.
    */
   maxGradientStops: number;
+  /**
+   * Gradients the PDF may hold, counted like `maxGradientStops`: every SVG shape painted with a gradient
+   * is one, unless the same one is drawn again on the same page with the same transform. Default 4,000. A
+   * logo with gradients repeated on every page counts once per page.
+   */
+  maxGradients: number;
 }
 
 export interface RenderOptions {
@@ -44,6 +52,7 @@ export interface RenderResult {
 }
 
 const DEFAULT_MAX_GRADIENT_STOPS = 20_000;
+const DEFAULT_MAX_GRADIENTS = 4_000;
 
 const ASSET_SHAPE = 'must be { type: "png" | "svg", data: Uint8Array }';
 
@@ -70,12 +79,17 @@ export async function resolveAssets(assets: RenderOptions['assets']): Promise<Re
 /** Lays out a document description and writes it as tagged PDF/A-2a. The same input gives the same bytes. */
 export async function render(document: unknown, options: RenderOptions): Promise<RenderResult> {
   const doc = validateDocument(document);
+  const gradientLimits = {
+    maxGradientStops: options.limits?.maxGradientStops ?? DEFAULT_MAX_GRADIENT_STOPS,
+    maxGradients: options.limits?.maxGradients ?? DEFAULT_MAX_GRADIENTS,
+  };
   const book = new FontBook(options.fonts);
   const assets = await resolveAssets(options.assets);
   // Glyphs are checked as text is laid out, on exactly the text that is drawn.
   const ctx = createLayoutContext(doc, book, { assets, checkpoint: () => {} });
   const laidOut = paginate(doc, ctx);
-  const pdf = await new PdfkitWriter({ maxGradientStops: options.limits?.maxGradientStops ?? DEFAULT_MAX_GRADIENT_STOPS }).write(laidOut, {
+  const writer = new PdfkitWriter(gradientLimits);
+  const pdf = await writer.write(laidOut, {
     title: doc.meta.title,
     author: doc.meta.author,
     lang: doc.meta.lang,
