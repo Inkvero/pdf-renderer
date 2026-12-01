@@ -56,8 +56,10 @@
   "devDependencies": {
     "@changesets/cli": "3.1.0",
     "@types/node": "26.6.11",
+    "jsqr": "1.4.0",
     "oxlint": "1.95.0",
     "pdf-lib": "1.17.1",
+    "pngjs": "7.0.0",
     "tsdown": "0.23.7",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
@@ -66,6 +68,7 @@
     "fontkit": "3.0.0",
     "hyphen": "1.14.1",
     "linebreak": "2.1.0",
-    "pdfkit": "0.21.0"
+    "pdfkit": "0.21.0",
+    "qrcode": "1.5.4"
   }
 }

@@ -143,8 +143,8 @@ describe('render, layout and tags', () => {
     await expectRenderError(render(document, { fonts }), 'MISSING_GLYPH', { char: 'U+65E5' });
   });
 
-  it('refuses block types that are not supported yet', async () => {
+  it('refuses an image whose asset is not provided', async () => {
     const { document, fonts } = variant((d) => d.content.push({ type: 'image', asset: 'logo', maxWidth: 10, maxHeight: 10, alt: 'Logo' }));
-    await expectRenderError(render(document, { fonts }), 'DOCUMENT_INVALID', { path: 'content[4]' });
+    await expectRenderError(render(document, { fonts }), 'ASSET_INVALID', { asset: 'logo', reason: 'not provided' });
   });
 });

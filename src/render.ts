@@ -1,10 +1,10 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { RenderError } from './errors.ts';
 import { FontBook } from './fonts.ts';
 import type { FontInput } from './fonts.ts';
 import { sha256 } from './hash.ts';
-import { RenderError } from './errors.ts';
 import { createLayoutContext } from './layout/blocks.ts';
 import type { ResolvedAssets } from './layout/items.ts';
 import { paginate } from './layout/paginate.ts';

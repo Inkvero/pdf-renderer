@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { execFile } from 'node:child_process';
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PDFDocument } from 'pdf-lib';
@@ -158,6 +158,18 @@ export async function wordBoxes(pdf: Uint8Array): Promise<WordBox[] | null> {
     }),
   );
   return boxes;
+}
+
+/** The first page rasterised by `pdftoppm` at `dpi` as PNG bytes, or `null` when poppler is missing outside CI. */
+export async function rasterize(pdf: Uint8Array, dpi: number): Promise<Uint8Array | null> {
+  let png: Uint8Array | null = null;
+  await withPdfFile(pdf, (dir, file) =>
+    withTool('pdftoppm', async () => {
+      await run('pdftoppm', ['-r', String(dpi), '-png', '-singlefile', '-f', '1', '-l', '1', file, join(dir, 'page')]);
+      png = new Uint8Array(await readFile(join(dir, 'page.png')));
+    }),
+  );
+  return png;
 }
 
 const unescape = (s: string): string =>

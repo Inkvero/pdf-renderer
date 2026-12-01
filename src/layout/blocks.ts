@@ -3,6 +3,8 @@
 
 import { RenderError } from '../errors.ts';
 import type { FontBook } from '../fonts.ts';
+import { multiply } from '../path.ts';
+import { qrRects } from '../qr.ts';
 import { breakLines } from '../text/lines.ts';
 import type { Run } from '../text/lines.ts';
 import type { Block, DocumentNode } from '../tree.ts';
@@ -135,11 +137,13 @@ export function layoutBlock(block: Block, width: number, ctx: LayoutContext): Fr
       return layoutLine(block, width, ctx);
     case 'checkbox':
       return layoutCheckbox(block, width, ctx);
+    case 'image':
+      return layoutImage(block, width, ctx);
+    case 'qr':
+      return layoutQr(block, width, ctx);
     case 'placed':
       layoutPlaced(block, ctx);
       return [];
-    default:
-      throw new RenderError('DOCUMENT_INVALID', 'block type not supported yet', { path: ctx.path });
   }
 }
 
@@ -176,6 +180,10 @@ export function naturalWidth(block: Block, ctx: LayoutContext): number {
       const label = block.label ? naturalWidth({ type: 'paragraph', content: block.label }, ctx) : 0;
       return label > 0 ? size + size * CHECKBOX_GAP + label : size;
     }
+    case 'image':
+      return imageSize(block, assetOf(block, ctx), block.maxWidth).width;
+    case 'qr':
+      return block.size;
     default:
       return 0;
   }
@@ -393,6 +401,87 @@ function layoutCheckbox(block: Extract<Block, { type: 'checkbox' }>, width: numb
   if (label) for (const item of label.items) items.push(translate(item, size + gap, labelY));
   const height = Math.max(squareY + size, label ? labelY + label.height : 0);
   return [{ height, items, breakBefore: 'allowed', spaceAfter: spaceAfterOf(ctx.style), path: ctx.path }];
+}
+
+type ImageBlock = Extract<Block, { type: 'image' }>;
+type Asset = ResolvedAssets[string];
+
+/** The resolved asset an image names. Assets are checked before layout; here only a missing one can fail. */
+function assetOf(block: ImageBlock, ctx: LayoutContext): Asset {
+  if (!Object.hasOwn(ctx.assets, block.asset)) {
+    throw new RenderError('ASSET_INVALID', `asset "${block.asset}" is not provided`, { asset: block.asset, reason: 'not provided' });
+  }
+  return ctx.assets[block.asset]!;
+}
+
+/** The largest size with the asset's aspect ratio that fits `maxWidth` (or less) by `maxHeight`. */
+function imageSize(block: ImageBlock, asset: Asset, maxWidth: number): { width: number; height: number; scale: number } {
+  const natural = asset.type === 'png' ? asset : asset.drawing;
+  const scale = Math.min(Math.min(block.maxWidth, maxWidth) / natural.width, block.maxHeight / natural.height);
+  return { width: natural.width * scale, height: natural.height * scale, scale };
+}
+
+/** The tag of a block drawn as a figure: `Figure` with its alt text, or an artifact. */
+function figureRef(ctx: LayoutContext, alt: string | undefined, decorative: boolean): TagRef {
+  if (ctx.artifact || decorative) return artifactOf(ctx);
+  return { tag: ctx.newTag('Figure', ctx.parent.id(), { alt: alt ?? '' }) };
+}
+
+/**
+ * One unbreakable fragment: the image scaled to fit its box and the available width, keeping its aspect
+ * ratio (a small image is enlarged), aligned in the available width. A PNG is one item; an SVG drawing
+ * gives its paths with the placement composed into their transforms.
+ */
+function layoutImage(block: ImageBlock, width: number, ctx: LayoutContext): Fragment[] {
+  const asset = assetOf(block, ctx);
+  const size = imageSize(block, asset, width);
+  const align = block.align ?? 'left';
+  const x = align === 'right' ? width - size.width : align === 'center' ? (width - size.width) / 2 : 0;
+  const ref = figureRef(ctx, block.alt, block.decorative === true);
+  let items: Item[];
+  if (asset.type === 'png') {
+    items = [{ kind: 'png', x, y: 0, width: size.width, height: size.height, data: asset.data, asset: block.asset, ...ref }];
+  } else {
+    const placement = [size.scale, 0, 0, size.scale, x, 0];
+    items = asset.drawing.items.map((item): Item => {
+      const path: Record<string, unknown> = { ...item, transform: multiply(placement, item.transform) };
+      delete path.artifact;
+      delete path.tag;
+      return { ...path, ...ref } as Item;
+    });
+  }
+  return [{ height: size.height, items, breakBefore: 'allowed', spaceAfter: spaceAfterOf(ctx.style), path: ctx.path }];
+}
+
+/**
+ * One unbreakable fragment `size` high: the dark modules as black rectangles, quiet zone included in the
+ * size. Rows are placed on one grid, so the edges of neighbouring rows are the same numbers.
+ */
+function layoutQr(block: Extract<Block, { type: 'qr' }>, width: number, ctx: LayoutContext): Fragment[] {
+  if (block.size > width + EPSILON) {
+    throw new RenderError('LAYOUT_IMPOSSIBLE', 'a QR code is wider than the space available', { path: ctx.path });
+  }
+  let code: ReturnType<typeof qrRects>;
+  try {
+    code = qrRects(block.payload, block.ecc ?? 'M', block.quietZone ?? 4);
+  } catch (error) {
+    throw new RenderError('DOCUMENT_INVALID', `${ctx.path}: the QR code payload cannot be encoded: ${(error as Error).message.trim()}`, {
+      path: ctx.path,
+    });
+  }
+  const unit = block.size / code.modules;
+  const at = (modules: number): number => modules * unit;
+  const ref = figureRef(ctx, block.alt, false);
+  const items: Item[] = code.rects.map((r) => ({
+    kind: 'rect',
+    x: at(r.x),
+    y: at(r.y),
+    width: at(r.x + r.w) - at(r.x),
+    height: at(r.y + r.h) - at(r.y),
+    fill: '#000000',
+    ...ref,
+  }));
+  return [{ height: block.size, items, breakBefore: 'allowed', spaceAfter: spaceAfterOf(ctx.style), path: ctx.path }];
 }
 
 /**
