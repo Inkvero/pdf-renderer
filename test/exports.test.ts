@@ -81,6 +81,10 @@ describe('the public entry', () => {
     );
   });
 
+  it('publishes render taking a DocumentNode', () => {
+    expect(dts).toContain('declare function render(document: DocumentNode, options: RenderOptions): Promise<RenderResult>;');
+  });
+
   it('publishes validateDocument with one argument', () => {
     expect(dts).toContain('export declare function validateDocument(input: unknown): DocumentNode;');
   });
@@ -96,6 +100,10 @@ describe('the public entry', () => {
     const run = entry.text('x', { lineHeight: 12 });
     // @ts-expect-error validateDocument takes the document only
     const checked = () => entry.validateDocument(noStyle, { checkpoint: () => {} });
-    expect([noStyle, noFont, run, checked]).toHaveLength(4);
+    const parsed: unknown = JSON.parse('{}');
+    // @ts-expect-error render takes a DocumentNode: parsed JSON goes through validateDocument first
+    const unchecked = () => entry.render(parsed, { fonts: [] });
+    const checkedFirst = () => entry.render(entry.validateDocument(parsed), { fonts: [] });
+    expect([noStyle, noFont, run, checked, unchecked, checkedFirst]).toHaveLength(6);
   });
 });

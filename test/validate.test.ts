@@ -182,7 +182,7 @@ describe('validateDocument', () => {
     const doc = base();
     delete doc.style;
     const broken = [{ family: 'Broken', weight: 400 as const, style: 'normal' as const, data: Uint8Array.of(1, 2, 3) }];
-    const error = await render(doc, { fonts: broken }).then(() => undefined, (e: unknown) => e);
+    const error = await render(doc as DocumentNode, { fonts: broken }).then(() => undefined, (e: unknown) => e);
     expect(error).toBeInstanceOf(RenderError);
     expect((error as RenderError).details).toEqual({ path: 'style' });
   });

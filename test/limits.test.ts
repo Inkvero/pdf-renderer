@@ -27,7 +27,7 @@ import {
   table,
   validateDocument,
 } from '../src/index.ts';
-import type { RenderOptions } from '../src/index.ts';
+import type { DocumentNode, RenderOptions } from '../src/index.ts';
 import { readInput } from '../src/input.ts';
 import { DEFAULT_LIMITS, readOptions } from '../src/options.ts';
 import { createLayoutContext } from '../src/layout/blocks.ts';
@@ -52,11 +52,11 @@ const STYLE = { font: 'Inter', size: 10, lineHeight: 14, spaceAfter: 0 };
 /** A small page with a body of 260 by 160 pt. */
 const SMALL: PageSetup = { width: 300, height: 200, margins: { top: 20, right: 20, bottom: 20, left: 20 } };
 
-const documentOf = (content: unknown[], page: Partial<PageSetup> = {}): Record<string, unknown> => ({
+const documentOf = (content: unknown[], page: Partial<PageSetup> = {}): DocumentNode => ({
   meta: { title: 'Grenzen', author: 'Example Author', lang: 'de', creationDate: '2026-12-01' },
   page: { ...SMALL, ...page },
   style: STYLE,
-  content,
+  content: content as Block[],
 });
 
 const p = (text: string): Block => paragraph([text]);
@@ -80,7 +80,7 @@ const gradientSvg = new TextEncoder().encode(
 const stampPng = encodePng({ width: 20, height: 10, colorType: 6, pixel: (x, y) => [200, 20, 20, x < 10 ? 255 : (x * 9 + y * 5) % 256] });
 
 /** A three-page letter with a logo, a stamp, a table, a QR code and page numbers in the footer. */
-const letter = (): { document: Record<string, unknown>; assets: Assets } => {
+const letter = (): { document: DocumentNode; assets: Assets } => {
   const rows = Array.from({ length: 60 }, (_, i) => [p(`Posten ${i + 1}`), p(`${(i * 7.5).toFixed(2)} EUR`)]);
   return {
     document: {
@@ -122,7 +122,7 @@ describe('render options', () => {
   ])('refuses %s as limits', async (_name, limits) => {
     const error = await errorOf(() => render(doc, { fonts, limits: limits as never }));
     expect(error.code).toBe('DOCUMENT_INVALID');
-    expect(error.details).toEqual({ path: 'limits' });
+    expect(error.details).toEqual({ path: 'options.limits' });
   });
 
   it.each([
@@ -148,7 +148,7 @@ describe('render options', () => {
   it('refuses an unknown limit instead of falling back to a default', async () => {
     const error = await errorOf(() => render(doc, { fonts, limits: { maxPagez: 3 } as never }));
     expect(error.code).toBe('DOCUMENT_INVALID');
-    expect(error.details).toEqual({ path: 'limits.maxPagez' });
+    expect(error.details).toEqual({ path: 'options.limits.maxPagez' });
   });
 
   it.each([
@@ -165,7 +165,7 @@ describe('render options', () => {
     for (const key of ['maxPages', 'maxInputBytes', 'maxGradientStops', 'maxGradients', 'maxImagePixels', 'maxDocumentImagePixels', 'maxPathSegments', 'maxShapedCharacters']) {
       const error = await errorOf(() => render(doc, { fonts, limits: { [key]: value } as never }));
       expect(error.code).toBe('DOCUMENT_INVALID');
-      expect(error.details).toEqual({ path: `limits.${key}` });
+      expect(error.details).toEqual({ path: `options.limits.${key}` });
     }
   });
 
@@ -193,7 +193,7 @@ describe('render options', () => {
   ])('refuses %s as timeoutMs', async (_name, timeoutMs) => {
     const error = await errorOf(() => render(doc, { fonts, timeoutMs: timeoutMs as never }));
     expect(error.code).toBe('DOCUMENT_INVALID');
-    expect(error.details).toEqual({ path: 'timeoutMs' });
+    expect(error.details).toEqual({ path: 'options.timeoutMs' });
   });
 
   it('accepts a fractional timeoutMs', async () => {
@@ -209,19 +209,19 @@ describe('render options', () => {
   ])('refuses %s as signal', async (_name, signal) => {
     const error = await errorOf(() => render(doc, { fonts, signal: signal as never }));
     expect(error.code).toBe('DOCUMENT_INVALID');
-    expect(error.details).toEqual({ path: 'signal' });
+    expect(error.details).toEqual({ path: 'options.signal' });
   });
 
   it('refuses options that are not an object, fonts that are not a list and malformed font entries', async () => {
     expect((await errorOf(() => render(doc, undefined as never))).details).toEqual({ path: 'options' });
-    expect((await errorOf(() => render(doc, { fonts: 'Inter' as never }))).details).toEqual({ path: 'fonts' });
+    expect((await errorOf(() => render(doc, { fonts: 'Inter' as never }))).details).toEqual({ path: 'options.fonts' });
     // oxlint-disable-next-line no-sparse-arrays
     const holes = [fonts[0], , fonts[1]] as FontInput[];
-    expect((await errorOf(() => render(doc, { fonts: holes }))).details).toEqual({ path: 'fonts[1]' });
+    expect((await errorOf(() => render(doc, { fonts: holes }))).details).toEqual({ path: 'options.fonts[1]' });
     const noData = [{ ...fonts[0]!, data: 'bytes' }] as never;
-    expect((await errorOf(() => render(doc, { fonts: noData }))).details).toEqual({ path: 'fonts[0].data' });
+    expect((await errorOf(() => render(doc, { fonts: noData }))).details).toEqual({ path: 'options.fonts[0].data' });
     const badWeight = [{ ...fonts[0]!, weight: 500 }] as never;
-    expect((await errorOf(() => render(doc, { fonts: badWeight }))).details).toEqual({ path: 'fonts[0].weight' });
+    expect((await errorOf(() => render(doc, { fonts: badWeight }))).details).toEqual({ path: 'options.fonts[0].weight' });
   });
 });
 
@@ -301,18 +301,18 @@ describe('objects of the caller', () => {
     const revoked = Proxy.revocable({}, {});
     revoked.revoke();
     const cases: [string, RenderOptions, string][] = [
-      ['a proxy as options', new Proxy({}, { get: throwing }) as RenderOptions, 'signal'],
+      ['a proxy as options', new Proxy({}, { get: throwing }) as RenderOptions, 'options.signal'],
       ['a revoked proxy as options', revoked.proxy as RenderOptions, 'options'],
-      ['options.fonts', options((o) => withGetter(o, 'fonts', throwing)), 'fonts'],
-      ['a font entry', options((o) => withGetter(o.fonts as object, '0', throwing)), 'fonts[0]'],
-      ['font data', options((o) => ((o.fonts as unknown[])[0] = withGetter({ ...fonts[0]! }, 'data', throwing))), 'fonts[0].data'],
-      ['options.assets', options((o) => withGetter(o, 'assets', throwing)), 'assets'],
-      ['an asset', options((o) => (o.assets = withGetter({}, 'logo', throwing))), 'assets.logo'],
-      ['asset data', options((o) => (o.assets = { logo: withGetter({ type: 'png' }, 'data', throwing) })), 'assets.logo.data'],
-      ['options.limits', options((o) => withGetter(o, 'limits', throwing)), 'limits'],
-      ['a limit', options((o) => (o.limits = withGetter({}, 'maxPages', throwing))), 'limits.maxPages'],
-      ['options.timeoutMs', options((o) => withGetter(o, 'timeoutMs', throwing)), 'timeoutMs'],
-      ['options.signal', options((o) => withGetter(o, 'signal', throwing)), 'signal'],
+      ['options.fonts', options((o) => withGetter(o, 'fonts', throwing)), 'options.fonts'],
+      ['a font entry', options((o) => withGetter(o.fonts as object, '0', throwing)), 'options.fonts[0]'],
+      ['font data', options((o) => ((o.fonts as unknown[])[0] = withGetter({ ...fonts[0]! }, 'data', throwing))), 'options.fonts[0].data'],
+      ['options.assets', options((o) => withGetter(o, 'assets', throwing)), 'options.assets'],
+      ['an asset', options((o) => (o.assets = withGetter({}, 'logo', throwing))), 'options.assets.logo'],
+      ['asset data', options((o) => (o.assets = { logo: withGetter({ type: 'png' }, 'data', throwing) })), 'options.assets.logo.data'],
+      ['options.limits', options((o) => withGetter(o, 'limits', throwing)), 'options.limits'],
+      ['a limit', options((o) => (o.limits = withGetter({}, 'maxPages', throwing))), 'options.limits.maxPages'],
+      ['options.timeoutMs', options((o) => withGetter(o, 'timeoutMs', throwing)), 'options.timeoutMs'],
+      ['options.signal', options((o) => withGetter(o, 'signal', throwing)), 'options.signal'],
     ];
     for (const [name, opts, path] of cases) {
       const error = await errorOf(() => render(doc, opts));
@@ -341,7 +341,7 @@ describe('objects of the caller', () => {
     }
     for (const limits of [new Map([['maxPages', 1]]), new Settings(), new Date(0)]) {
       const error = await errorOf(() => render(doc, { fonts, limits: limits as never }));
-      expect(error.details).toEqual({ path: 'limits' });
+      expect(error.details).toEqual({ path: 'options.limits' });
     }
     const bare = Object.assign(Object.create(null) as object, { maxPages: 0 });
     expect((await errorOf(() => render(doc, { fonts, limits: bare }))).details).toEqual({ limit: 'maxPages', value: 0 });
@@ -413,7 +413,7 @@ describe('objects of the caller', () => {
     ];
     for (const [name, data] of fakes) {
       const font = await errorOf(() => render(doc, { fonts: withData(data) }));
-      expect(font.details, name).toEqual({ path: 'fonts[0].data' });
+      expect(font.details, name).toEqual({ path: 'options.fonts[0].data' });
       const asset = await errorOf(() => render(doc, { fonts, assets: stamp(data) }));
       expect(asset.code, name).toBe('ASSET_INVALID');
       expect(asset.details.asset, name).toBe('stamp');
@@ -425,11 +425,11 @@ describe('objects of the caller', () => {
     const arrayEntry = Object.assign([], { type: 'png' });
     withGetter(arrayEntry, 'data', () => (dataReads++ === 0 ? new Uint8Array(0) : stampPng));
     const cases: [string, unknown, string][] = [
-      ['an array as an asset', { stamp: arrayEntry }, 'assets.stamp'],
-      ['a proxy over an array as an asset', { stamp: new Proxy([], { get: throwing }) }, 'assets.stamp'],
-      ['a proxy over an array as assets', new Proxy([], { ownKeys: throwing }), 'assets'],
-      ['an array as assets', [], 'assets'],
-      ['a Map as assets', new Map(), 'assets'],
+      ['an array as an asset', { stamp: arrayEntry }, 'options.assets.stamp'],
+      ['a proxy over an array as an asset', { stamp: new Proxy([], { get: throwing }) }, 'options.assets.stamp'],
+      ['a proxy over an array as assets', new Proxy([], { ownKeys: throwing }), 'options.assets'],
+      ['an array as assets', [], 'options.assets'],
+      ['a Map as assets', new Map(), 'options.assets'],
     ];
     for (const [name, assets, path] of cases) {
       const error = await errorOf(() => render(doc, { fonts, assets: assets as never }));
@@ -463,7 +463,7 @@ describe('objects of the caller', () => {
     }
     expect(entries).toBe(0);
     for (const length of [-1, 2.5, Number.NaN]) {
-      expect((await errorOf(() => render(doc, { fonts: listOf(length) }))).details).toEqual({ path: 'fonts' });
+      expect((await errorOf(() => render(doc, { fonts: listOf(length) }))).details).toEqual({ path: 'options.fonts' });
     }
     const many = Object.fromEntries(Array.from({ length: 257 }, (_, i) => [`a${i}`, { type: 'png', data: stampPng }]));
     expect((await errorOf(() => render(doc, { fonts, assets: many as Assets }))).details).toEqual({ limit: 'maxAssets', value: 256 });
@@ -565,7 +565,7 @@ describe('maxInputBytes', () => {
       ['a hole', documentOf(sparse), 'content[1]'],
     ];
     for (const [name, input, path] of cases) {
-      const error = await errorOf(() => render(input, { fonts }));
+      const error = await errorOf(() => render(input as DocumentNode, { fonts }));
       expect(error.code, name).toBe('DOCUMENT_INVALID');
       expect(error.details, name).toEqual({ path });
     }
@@ -593,7 +593,7 @@ describe('maxInputBytes', () => {
 
   it('is checked before the document is validated and before fonts are read', async () => {
     const huge = { meta: 'not an object', content: Array.from({ length: 1_100_000 }, () => 'x') };
-    expect((await errorOf(() => render(huge, { fonts }))).code).toBe('LIMIT_EXCEEDED');
+    expect((await errorOf(() => render(huge as never, { fonts }))).code).toBe('LIMIT_EXCEEDED');
     const garbage = [{ family: 'Inter', weight: 400, style: 'normal', data: new Uint8Array(8_000_001) }] as FontInput[];
     const error = await errorOf(() => render(documentOf([p('Text')]), { fonts: garbage }));
     expect(error.details).toEqual({ limit: 'maxInputBytes', value: 8_000_000 });
@@ -988,7 +988,7 @@ describe('deep and cyclic trees', () => {
     ];
     // The test's own time limit catches a hang.
     for (const [, input, path] of cases) {
-      const error = await errorOf(() => render(input, { fonts }));
+      const error = await errorOf(() => render(input as DocumentNode, { fonts }));
       expect(error.code).toBe('DOCUMENT_INVALID');
       if (path !== undefined) expect(error.details.path).toBe(path);
     }
@@ -999,7 +999,7 @@ describe('time limit and abort', () => {
   it('rejects with ABORTED before any work when the signal is already aborted', async () => {
     // Neither the document, nor the fonts, nor the limits are looked at.
     const options = { fonts: 'none', limits: { unknown: 1 }, signal: AbortSignal.abort() } as never;
-    const error = await errorOf(() => render('not a document', options));
+    const error = await errorOf(() => render('not a document' as never, options));
     expect(error.code).toBe('ABORTED');
   });
 

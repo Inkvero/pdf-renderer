@@ -24,7 +24,7 @@ import {
 import { createLayoutContext } from '../src/layout/blocks.ts';
 import type { Item, LaidOut, Page } from '../src/layout/items.ts';
 import { paginate } from '../src/layout/paginate.ts';
-import type { Block, PageSetup } from '../src/tree.ts';
+import type { Block, DocumentNode, PageSetup } from '../src/tree.ts';
 import { validateDocument } from '../src/validate.ts';
 import { checkPdf, wordBoxes } from './support/checks.ts';
 import { basicFixture } from './support/fixtures.ts';
@@ -41,10 +41,10 @@ const STYLE = { font: 'Inter', size: 10, lineHeight: 14, spaceAfter: 0 };
 /** A small page with a body of 260 by 160 pt: 11 lines of 14 pt. */
 const SMALL: PageSetup = { width: 300, height: 200, margins: { top: 20, right: 20, bottom: 20, left: 20 } };
 
-const documentOf = (content: Block[], page: Partial<PageSetup> = {}, style: object = STYLE): Record<string, unknown> => ({
+const documentOf = (content: Block[], page: Partial<PageSetup> = {}, style: object = STYLE): DocumentNode => ({
   meta: { title: 'Formen', author: 'Example Author', lang: 'de', creationDate: '2026-11-30' },
   page: { ...SMALL, ...page },
-  style,
+  style: style as DocumentNode['style'],
   content,
 });
 

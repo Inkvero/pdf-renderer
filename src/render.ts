@@ -6,6 +6,7 @@ import { FontBook } from './fonts.ts';
 import type { FontInput } from './fonts.ts';
 import { createGuard, drive } from './guard.ts';
 import type { Guard } from './guard.ts';
+import type { DocumentNode } from './tree.ts';
 import { sha256 } from './hash.ts';
 import { readInput } from './input.ts';
 import { DEFAULT_LIMITS, readOptions } from './options.ts';
@@ -199,10 +200,13 @@ function typed(thrown: unknown): RenderError {
  * abort from a timer is seen; one very large block is laid out without giving way, but still stops on
  * the time limit. A failed render leaves nothing running and no listener on the signal.
  *
+ * `document` is checked at run time exactly as `validateDocument` checks it, whatever its type says: a tree
+ * parsed from JSON can be passed through `validateDocument` first, which returns it as a `DocumentNode`.
+ *
  * It rejects only with a `RenderError`. Anything else thrown inside it, by the renderer or a dependency, is
  * a defect and becomes `RenderError('INTERNAL', ..., { cause })`, `cause` being the original message.
  */
-export async function render(document: unknown, options: RenderOptions): Promise<RenderResult> {
+export async function render(document: DocumentNode, options: RenderOptions): Promise<RenderResult> {
   try {
     return await renderDocument(document, options);
   } catch (error) {

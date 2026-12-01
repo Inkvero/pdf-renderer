@@ -8,7 +8,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import {
   box, checkbox, grid, group, heading, image, line, pageBreak, pageCount, pageNumber, paragraph, placed, qr, render, section, spacer, table,
 } from '../src/index.ts';
-import type { RenderResult } from '../src/index.ts';
+import type { DocumentNode, RenderResult } from '../src/index.ts';
 import { checkPdf } from './support/checks.ts';
 import { basicFixture } from './support/fixtures.ts';
 import { encodePng } from './support/png.ts';
@@ -24,7 +24,7 @@ const QR_ALT = 'Link zur Terminbuchung';
 const words = (n: number): string => Array.from({ length: n }, (_, i) => `wort${i}`).join(' ');
 
 /** A small page, so that the table and the last paragraph run over page breaks. */
-const documentOf = (): Record<string, unknown> => ({
+const documentOf = (): DocumentNode => ({
   meta: META,
   page: {
     width: 300,

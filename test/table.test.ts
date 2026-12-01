@@ -8,7 +8,7 @@ import { grid, group, pageCount, pageNumber, paragraph, render, section, table }
 import { createLayoutContext, naturalWidth } from '../src/layout/blocks.ts';
 import type { Item, LaidOut, Page } from '../src/layout/items.ts';
 import { paginate } from '../src/layout/paginate.ts';
-import type { Block, Column, PageSetup } from '../src/tree.ts';
+import type { Block, Column, DocumentNode, PageSetup } from '../src/tree.ts';
 import { validateDocument } from '../src/validate.ts';
 import { checkPdf } from './support/checks.ts';
 import { basicFixture } from './support/fixtures.ts';
@@ -25,10 +25,10 @@ const STYLE = { font: 'Inter', size: 10, lineHeight: 14, spaceAfter: 0 };
 const SMALL: PageSetup = { width: 300, height: 200, margins: { top: 20, right: 20, bottom: 20, left: 20 } };
 const A4: PageSetup = { width: 595.28, height: 841.89, margins: { top: 50, right: 50, bottom: 50, left: 50 } };
 
-const documentOf = (content: Block[], page: Partial<PageSetup> = {}, style: object = STYLE): Record<string, unknown> => ({
+const documentOf = (content: Block[], page: Partial<PageSetup> = {}, style: object = STYLE): DocumentNode => ({
   meta: { title: 'Tabellen', author: 'Example Author', lang: 'de', creationDate: '2026-11-30' },
   page: { ...SMALL, ...page },
-  style,
+  style: style as DocumentNode['style'],
   content,
 });
 

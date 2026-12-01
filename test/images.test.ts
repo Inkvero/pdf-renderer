@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { RenderError } from '../src/errors.ts';
 import { FontBook } from '../src/fonts.ts';
 import { box, grid, group, image, mm, pageBreak as pageBreakBlock, paragraph, placed, qr, render, table } from '../src/index.ts';
-import type { RenderOptions } from '../src/index.ts';
+import type { DocumentNode, RenderOptions } from '../src/index.ts';
 import { createLayoutContext } from '../src/layout/blocks.ts';
 import type { Item, LaidOut, Page } from '../src/layout/items.ts';
 import { paginate } from '../src/layout/paginate.ts';
@@ -37,10 +37,10 @@ const STYLE = { font: 'Inter', size: 10, lineHeight: 14, spaceAfter: 0 };
 /** A small page with a body of 260 by 160 pt. */
 const SMALL: PageSetup = { width: 300, height: 200, margins: { top: 20, right: 20, bottom: 20, left: 20 } };
 
-const documentOf = (content: Block[], page: Partial<PageSetup> = {}, style: object = STYLE): Record<string, unknown> => ({
+const documentOf = (content: Block[], page: Partial<PageSetup> = {}, style: object = STYLE): DocumentNode => ({
   meta: { title: 'Bilder', author: 'Example Author', lang: 'de', creationDate: '2026-12-01' },
   page: { ...SMALL, ...page },
-  style,
+  style: style as DocumentNode['style'],
   content,
 });
 
@@ -426,7 +426,7 @@ describe('writer, images', () => {
     for (const key of ['maxGradientStops', 'maxGradients']) {
       const error = await errorOf(() => render(documentOf([p('Text')]), { fonts, limits: { [key]: value } as never }));
       expect(error.code).toBe('DOCUMENT_INVALID');
-      expect(error.details).toEqual({ path: `limits.${key}` });
+      expect(error.details).toEqual({ path: `options.limits.${key}` });
     }
   });
 

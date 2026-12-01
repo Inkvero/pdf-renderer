@@ -5,7 +5,7 @@ import { deflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { RenderError } from '../src/errors.ts';
 import { paragraph, render } from '../src/index.ts';
-import type { RenderOptions } from '../src/index.ts';
+import type { DocumentNode, RenderOptions } from '../src/index.ts';
 import { readPng } from '../src/png.ts';
 import { resolveAssets } from '../src/render.ts';
 import { basicFixture } from './support/fixtures.ts';
@@ -16,7 +16,7 @@ type Assets = NonNullable<RenderOptions['assets']>;
 
 const { fonts } = basicFixture();
 
-const documentOf = (text: string): Record<string, unknown> => ({
+const documentOf = (text: string): DocumentNode => ({
   meta: { title: 'Bilder', author: 'Example Author', lang: 'de', creationDate: '2026-12-01' },
   page: { width: 300, height: 200, margins: { top: 20, right: 20, bottom: 20, left: 20 } },
   style: { font: 'Inter', size: 10 },

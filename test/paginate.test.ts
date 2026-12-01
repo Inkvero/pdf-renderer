@@ -22,7 +22,7 @@ import {
 import { createLayoutContext } from '../src/layout/blocks.ts';
 import type { Item, LaidOut, Page } from '../src/layout/items.ts';
 import { paginate } from '../src/layout/paginate.ts';
-import type { Block, PageSetup } from '../src/tree.ts';
+import type { Block, DocumentNode, PageSetup } from '../src/tree.ts';
 import { validateDocument } from '../src/validate.ts';
 import { checkPdf, withPdfFile } from './support/checks.ts';
 import { basicFixture } from './support/fixtures.ts';
@@ -37,10 +37,10 @@ const STYLE = { font: 'Inter', size: 10, lineHeight: 14, spaceAfter: 0 };
 /** A small page whose body holds exactly 11 lines of 14 pt (160 pt). */
 const SMALL: PageSetup = { width: 300, height: 200, margins: { top: 20, right: 20, bottom: 20, left: 20 } };
 
-const documentOf = (content: Block[], page: Partial<PageSetup> = {}, style: object = STYLE): Record<string, unknown> => ({
+const documentOf = (content: Block[], page: Partial<PageSetup> = {}, style: object = STYLE): DocumentNode => ({
   meta: { title: 'Pagination', author: 'Example Author', lang: 'de', creationDate: '2026-11-30' },
   page: { ...SMALL, ...page },
-  style,
+  style: style as DocumentNode['style'],
   content,
 });
 
@@ -462,7 +462,7 @@ describe('paginate, headers and footers', () => {
   });
 
   it('reports a missing glyph inside a group and inside a footer', async () => {
-    const missing = (doc: Record<string, unknown>) =>
+    const missing = (doc: DocumentNode) =>
       render(doc, { fonts }).then(
         () => null,
         (e: unknown) => e,
