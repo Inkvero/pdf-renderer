@@ -13,6 +13,18 @@ declare module 'pdfkit' {
     end(): void;
   }
 
+  /** A shading made by `linearGradient` or `radialGradient`, used as a fill or stroke colour. */
+  export interface PDFGradient {
+    stop(offset: number, color: string): this;
+    setTransform(m11: number, m12: number, m21: number, m22: number, dx: number, dy: number): this;
+  }
+
+  /** An image opened once and drawn any number of times. */
+  export interface PDFImage {
+    readonly width: number;
+    readonly height: number;
+  }
+
   export interface DocumentOptions {
     autoFirstPage?: boolean;
     pdfVersion?: '1.7';
@@ -54,9 +66,21 @@ declare module 'pdfkit' {
     roundedRect(x: number, y: number, width: number, height: number, radius: number): this;
     moveTo(x: number, y: number): this;
     lineTo(x: number, y: number): this;
-    fill(color?: string): this;
-    stroke(color?: string): this;
-    fillAndStroke(fill: string, stroke: string): this;
+    bezierCurveTo(cp1x: number, cp1y: number, cp2x: number, cp2y: number, x: number, y: number): this;
+    closePath(): this;
+    fill(color?: string | PDFGradient, rule?: 'nonzero' | 'evenodd'): this;
+    stroke(color?: string | PDFGradient): this;
+    fillAndStroke(fill: string | PDFGradient, stroke: string | PDFGradient, rule?: 'nonzero' | 'evenodd'): this;
+    clip(rule?: 'nonzero' | 'evenodd'): this;
+    transform(m11: number, m12: number, m21: number, m22: number, dx: number, dy: number): this;
+    lineCap(cap: 'butt' | 'round' | 'square'): this;
+    lineJoin(join: 'miter' | 'round' | 'bevel'): this;
+    miterLimit(limit: number): this;
+    linearGradient(x1: number, y1: number, x2: number, y2: number): PDFGradient;
+    radialGradient(x1: number, y1: number, r1: number, x2: number, y2: number, r2: number): PDFGradient;
+    /** Only ever given bytes: a string would be read as a file name. */
+    openImage(data: Uint8Array): PDFImage;
+    image(image: PDFImage, x: number, y: number, options: { width: number; height: number }): this;
     save(): this;
     restore(): this;
     struct(type: string, options?: { lang?: string; alt?: string }): PDFStructureElement;

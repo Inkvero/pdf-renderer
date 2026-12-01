@@ -1,0 +1,157 @@
+// Copyright 2026 The Inkvero Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// Checks a PNG before it reaches the writer: structure, checksums, size, and the kinds of PNG that the
+// writer (pdfkit 0.21 with png-js) draws correctly. The rest is refused with a reason:
+// - interlaced files: drawn wrong for several colour types (pixels scrambled or colour keys ignored);
+// - transparency by colour key (`tRNS` in a greyscale or RGB file): the key is read wrongly, so the
+//   wrong pixels become transparent;
+// - palette transparency below 8 bits per pixel: the alpha values are taken from the wrong pixels;
+// - palette transparency that does not list all entries of a 256-colour palette: entry 255 turns
+//   transparent;
+// - a suggested palette (`PLTE`) in a truecolour file: the image is drawn through the palette as if indexed.
+
+import { RenderError } from './errors.ts';
+
+const MAX_BYTES = 8 * 1024 * 1024;
+const MAX_SIDE = 4096;
+const SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+/** The bit depths each colour type allows, and its samples per pixel. */
+const COLOUR_TYPES: Record<number, { depths: number[]; channels: number }> = {
+  0: { depths: [1, 2, 4, 8, 16], channels: 1 },
+  2: { depths: [8, 16], channels: 3 },
+  3: { depths: [1, 2, 4, 8], channels: 1 },
+  4: { depths: [8, 16], channels: 2 },
+  6: { depths: [8, 16], channels: 4 },
+};
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+/** CRC-32 as PNG uses it (ISO 3309). */
+export function crc32(bytes: Uint8Array): number {
+  let c = 0xffffffff;
+  for (const byte of bytes) c = CRC_TABLE[(c ^ byte) & 0xff]! ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+interface Header {
+  width: number;
+  height: number;
+  depth: number;
+  colourType: number;
+}
+
+/** Decompresses zlib data and checks that it holds exactly the scanlines of the header, each with a valid filter type. */
+async function checkImageData(chunks: Uint8Array[], header: Header): Promise<boolean> {
+  const rowBytes = Math.ceil((header.width * COLOUR_TYPES[header.colourType]!.channels * header.depth) / 8);
+  const expected = header.height * (rowBytes + 1);
+  const stream = new Blob(chunks as Uint8Array<ArrayBuffer>[]).stream().pipeThrough(new DecompressionStream('deflate'));
+  const reader = stream.getReader();
+  let total = 0;
+  /** Where the next scanline starts: its first byte is the filter type, 0 to 4. */
+  let row = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      for (; row < total + value.length; row += rowBytes + 1) if (value[row - total]! > 4) return false;
+      total += value.length;
+      if (total > expected) return false;
+    }
+  } catch {
+    return false;
+  } finally {
+    reader.cancel().catch(() => {});
+  }
+  return total === expected;
+}
+
+/** Checks a PNG file and returns its size in pixels. Throws `ASSET_INVALID` with `{ asset, reason }`. */
+export async function readPng(data: Uint8Array, asset: string): Promise<{ width: number; height: number }> {
+  const refuse = (reason: string): never => {
+    throw new RenderError('ASSET_INVALID', `asset "${asset}": ${reason}`, { asset, reason });
+  };
+  if (data.length > MAX_BYTES) refuse('larger than 8 MB');
+  if (data.length < 8 || SIGNATURE.some((b, i) => data[i] !== b)) refuse('not a PNG file');
+
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  let header: Header | undefined;
+  let paletteEntries = 0;
+  let transparency: Uint8Array | undefined;
+  const imageData: Uint8Array[] = [];
+  let ended = false;
+  let at = 8;
+  while (at < data.length) {
+    if (ended) refuse('data after IEND');
+    if (at + 12 > data.length) refuse('truncated chunk');
+    const length = view.getUint32(at);
+    if (length > data.length - at - 12) refuse('truncated chunk');
+    const type = String.fromCharCode(...data.subarray(at + 4, at + 8));
+    if (!/^[A-Za-z]{4}$/.test(type)) refuse('invalid chunk type');
+    const body = data.subarray(at + 8, at + 8 + length);
+    if (crc32(data.subarray(at + 4, at + 8 + length)) !== view.getUint32(at + 8 + length)) refuse('chunk CRC mismatch');
+    at += 12 + length;
+
+    if (!header && type !== 'IHDR') refuse('missing IHDR');
+    switch (type) {
+      case 'IHDR': {
+        if (header || length !== 13) refuse('invalid IHDR');
+        const h = new DataView(body.buffer, body.byteOffset, 13);
+        const [width, height] = [h.getUint32(0), h.getUint32(4)];
+        const [depth, colourType, compression, filter, interlace] = body.subarray(8, 13);
+        if (width === 0 || height === 0) refuse('width or height is 0');
+        if (width > MAX_SIDE || height > MAX_SIDE) refuse('larger than 4096 pixels on a side');
+        if (!COLOUR_TYPES[colourType!]?.depths.includes(depth!)) refuse('invalid bit depth or colour type');
+        if (compression !== 0 || filter !== 0 || interlace! > 1) refuse('invalid IHDR');
+        if (interlace === 1) refuse('interlaced PNG is not supported');
+        header = { width, height, depth: depth!, colourType: colourType! };
+        break;
+      }
+      case 'PLTE':
+        if (paletteEntries > 0 || imageData.length > 0 || length === 0 || length % 3 !== 0 || length / 3 > 256) refuse('invalid PLTE');
+        if (header!.colourType === 0 || header!.colourType === 4) refuse('invalid PLTE');
+        // The writer would draw the image through this palette as if it were indexed.
+        if (header!.colourType !== 3) refuse('a suggested palette (PLTE) in a truecolour PNG is not supported');
+        paletteEntries = length / 3;
+        break;
+      case 'tRNS':
+        transparency = body;
+        break;
+      case 'IDAT':
+        imageData.push(body);
+        break;
+      case 'IEND':
+        ended = true;
+        break;
+      default:
+        // An unknown critical chunk changes how the image must be read; ancillary ones can be skipped.
+        if (type.charCodeAt(0) < 0x61) refuse(`unknown critical chunk ${type}`);
+    }
+  }
+  if (!header) return refuse('missing IHDR');
+  if (imageData.length === 0) refuse('missing IDAT');
+  if (!ended) refuse('missing IEND');
+
+  if (header.colourType === 3) {
+    if (paletteEntries === 0) refuse('missing PLTE');
+    if (paletteEntries > 2 ** header.depth) refuse('invalid PLTE');
+  }
+  if (transparency) {
+    if (header.colourType === 0 || header.colourType === 2) {
+      refuse('transparency by colour key (tRNS) is not supported; use an alpha channel');
+    }
+    if (header.colourType !== 3 || transparency.length > paletteEntries) refuse('invalid tRNS');
+    if (header.depth < 8) refuse('palette transparency needs 8 bits per pixel');
+    if (paletteEntries === 256 && transparency.length < 256) refuse('palette transparency must list all 256 entries');
+  }
+  if (!(await checkImageData(imageData, header))) refuse('image data is damaged');
+  return { width: header.width, height: header.height };
+}

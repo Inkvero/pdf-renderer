@@ -2,9 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import PDFDocument from 'pdfkit';
-import type { PDFStructureElement } from 'pdfkit';
+import type { PDFGradient, PDFImage, PDFStructureElement } from 'pdfkit';
+import { RenderError } from './errors.ts';
 import type { Face } from './fonts.ts';
-import type { Item, LaidOut, TagRef } from './layout/items.ts';
+import { sha256 } from './hash.ts';
+import type { Item, LaidOut, Paint, TagRef } from './layout/items.ts';
+import { parsePath } from './path.ts';
 import type { Writer, WriterMeta } from './writer.ts';
 
 const ARTIFACT_TYPES = { layout: 'Layout', pagination: 'Pagination' } as const;
@@ -29,7 +32,131 @@ const groupByRef = (items: Item[]): Item[][] => {
   return groups;
 };
 
-const draw = (doc: PDFDocument, item: Item): void => {
+/** Each distinct PNG once, by content, opened in order of first use: the same bytes are embedded once. */
+class Images {
+  private readonly opened = new Map<string, PDFImage>();
+  private readonly doc: PDFDocument;
+
+  constructor(doc: PDFDocument) {
+    this.doc = doc;
+  }
+
+  draw(item: Extract<Item, { kind: 'png' }>): void {
+    const key = sha256(item.data);
+    try {
+      let image = this.opened.get(key);
+      if (!image) {
+        image = this.doc.openImage(item.data);
+        this.opened.set(key, image);
+      }
+      this.doc.image(image, item.x, item.y, { width: item.width, height: item.height });
+    } catch (error) {
+      if (error instanceof RenderError) throw error;
+      throw new RenderError('ASSET_INVALID', `asset "${item.asset}": the PNG could not be decoded`, {
+        asset: item.asset,
+        reason: 'the PNG could not be decoded',
+      });
+    }
+  }
+}
+
+/** Adds normalised path data to the current path. */
+const trace = (doc: PDFDocument, d: string): void => {
+  for (const { op, points: p } of parsePath(d)) {
+    if (op === 'M') doc.moveTo(p[0]!, p[1]!);
+    else if (op === 'L') doc.lineTo(p[0]!, p[1]!);
+    else if (op === 'C') doc.bezierCurveTo(p[0]!, p[1]!, p[2]!, p[3]!, p[4]!, p[5]!);
+    else doc.closePath();
+  }
+};
+
+/**
+ * Gradients already made on the current page, by definition and item transform. pdfkit embeds a gradient
+ * per page and per drawing matrix: a gradient object used again on a later page is not added to that
+ * page's resources. So only a gradient used again on the same page with the same transform is shared;
+ * `maxGradientStops` and `maxGradients` bound all the others.
+ */
+type Gradients = Map<string, PDFGradient>;
+
+/** A colour as is, or a gradient, made after the item's transform so the pattern follows it. */
+const paintOf = (doc: PDFDocument, shared: Shared, paint: Paint, transform: number[]): string | PDFGradient => {
+  if (typeof paint === 'string') return paint;
+  const key = JSON.stringify([paint, transform]);
+  const known = shared.gradients.get(key);
+  if (known) return known;
+  // Every gradient made writes its objects and stops into the PDF: the document's totals are limited.
+  const { budget } = shared;
+  if (budget.gradients + 1 > budget.maxGradients) {
+    throw new RenderError('LIMIT_EXCEEDED', `the document needs more than ${budget.maxGradients} gradients`, {
+      limit: 'maxGradients',
+      value: budget.maxGradients,
+    });
+  }
+  if (budget.stops + paint.stops.length > budget.maxStops) {
+    throw new RenderError('LIMIT_EXCEEDED', `the document needs more than ${budget.maxStops} gradient stops`, {
+      limit: 'maxGradientStops',
+      value: budget.maxStops,
+    });
+  }
+  budget.gradients += 1;
+  budget.stops += paint.stops.length;
+  const [a = 0, b = 0, c = 0, d = 0, e = 0, f = 0] = paint.coords;
+  const gradient = paint.gradient === 'linear' ? doc.linearGradient(a, b, c, d) : doc.radialGradient(a, b, c, d, e, f);
+  const [m11 = 1, m12 = 0, m21 = 0, m22 = 1, dx = 0, dy = 0] = paint.transform;
+  gradient.setTransform(m11, m12, m21, m22, dx, dy);
+  for (const stop of paint.stops) gradient.stop(stop.offset, stop.color);
+  shared.gradients.set(key, gradient);
+  return gradient;
+};
+
+const drawPath = (doc: PDFDocument, shared: Shared, item: Extract<Item, { kind: 'path' }>): void => {
+  const { fill, stroke } = item;
+  if (!fill && !stroke) return;
+  doc.save();
+  const [a = 1, b = 0, c = 0, d = 1, e = 0, f = 0] = item.transform;
+  doc.transform(a, b, c, d, e, f);
+  for (const clip of item.clip ?? []) {
+    trace(doc, clip.d);
+    doc.clip(clip.rule);
+  }
+  trace(doc, item.d);
+  const rule = item.fillRule ?? 'nonzero';
+  if (stroke) {
+    doc.lineWidth(stroke.width);
+    if (stroke.cap) doc.lineCap(stroke.cap);
+    if (stroke.join) doc.lineJoin(stroke.join);
+    if (stroke.miterLimit !== undefined) doc.miterLimit(stroke.miterLimit);
+  }
+  const paint = (p: Paint): string | PDFGradient => paintOf(doc, shared, p, item.transform);
+  if (fill && stroke) doc.fillAndStroke(paint(fill), paint(stroke.color), rule);
+  else if (fill) doc.fill(paint(fill), rule);
+  else doc.stroke(paint(stroke!.color));
+  doc.restore();
+};
+
+/** A rect drawn as a plain fill: these are batched, so that touching rectangles leave no seam between them. */
+const isPlainFill = (item: Item): item is Extract<Item, { kind: 'rect' }> & { fill: string } =>
+  item.kind === 'rect' && item.fill !== undefined && !item.stroke && !item.radius;
+
+/** Gradients and their stops made so far in the document, and the limits on both. */
+interface GradientBudget {
+  gradients: number;
+  stops: number;
+  maxGradients: number;
+  maxStops: number;
+}
+
+/**
+ * What the items of one page share: images and the gradient budget for the whole document, gradients
+ * for the page.
+ */
+interface Shared {
+  images: Images;
+  gradients: Gradients;
+  budget: GradientBudget;
+}
+
+const draw = (doc: PDFDocument, shared: Shared, item: Item): void => {
   switch (item.kind) {
     case 'text':
       if (item.text === '') return;
@@ -55,13 +182,55 @@ const draw = (doc: PDFDocument, item: Item): void => {
       doc.restore();
       return;
     case 'path':
+      drawPath(doc, shared, item);
+      return;
     case 'png':
-      throw new Error(`internal error: the writer cannot draw ${item.kind} items yet`);
+      shared.images.draw(item);
+      return;
+  }
+};
+
+/**
+ * Draws a run of items. Consecutive plain filled rects of one colour (the modules of a QR code) are filled
+ * as one path: separate fills of touching rectangles show hairline gaps when rasterised with anti-aliasing.
+ */
+const drawAll = (doc: PDFDocument, shared: Shared, items: Item[]): void => {
+  for (let i = 0; i < items.length; ) {
+    const item = items[i]!;
+    let j = i + 1;
+    if (isPlainFill(item)) {
+      while (j < items.length) {
+        const next = items[j]!;
+        if (!isPlainFill(next) || next.fill !== item.fill) break;
+        j += 1;
+      }
+    }
+    if (j - i > 1) {
+      doc.save();
+      for (const rect of items.slice(i, j) as Extract<Item, { kind: 'rect' }>[]) doc.rect(rect.x, rect.y, rect.width, rect.height);
+      doc.fill((item as { fill: string }).fill);
+      doc.restore();
+    } else {
+      draw(doc, shared, item);
+    }
+    i = j;
   }
 };
 
 /** Writes tagged PDF/A-2a through pdfkit. */
 export class PdfkitWriter implements Writer {
+  private readonly maxGradientStops: number;
+  private readonly maxGradients: number;
+
+  /**
+   * `maxGradientStops` and `maxGradients`: the gradient stops and the gradients the PDF may hold in all;
+   * past either, `LIMIT_EXCEEDED`.
+   */
+  constructor(options: { maxGradientStops?: number; maxGradients?: number } = {}) {
+    this.maxGradientStops = options.maxGradientStops ?? Infinity;
+    this.maxGradients = options.maxGradients ?? Infinity;
+  }
+
   async write(laidOut: LaidOut, meta: WriterMeta): Promise<Uint8Array> {
     const date = midnightUtc(meta.creationDate);
     const doc = new PDFDocument({
@@ -115,19 +284,22 @@ export class PdfkitWriter implements Writer {
       else elements.get(tag.parent)!.element.add(element);
     }
 
+    const images = new Images(doc);
+    const budget: GradientBudget = { gradients: 0, stops: 0, maxGradients: this.maxGradients, maxStops: this.maxGradientStops };
     for (const page of laidOut.pages) {
       doc.addPage({ size: [page.width, page.height], margin: 0 });
+      const shared: Shared = { images, gradients: new Map(), budget };
       for (const group of groupByRef(page.items)) {
         const ref = group[0]!;
         if ('tag' in ref) {
           const { type, element } = elements.get(ref.tag)!;
           const content = doc.markStructureContent(type);
-          for (const item of group) draw(doc, item);
+          drawAll(doc, shared, group);
           doc.endMarkedContent();
           element.add(content);
         } else {
           doc.markContent('Artifact', { type: ARTIFACT_TYPES[ref.artifact] });
-          for (const item of group) draw(doc, item);
+          drawAll(doc, shared, group);
           doc.endMarkedContent();
         }
       }

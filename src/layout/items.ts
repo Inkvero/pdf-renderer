@@ -53,13 +53,35 @@ export type Item =
   | ({ kind: 'line'; x1: number; y1: number; x2: number; y2: number; thickness: number; color: string } & TagRef)
   | ({
       kind: 'path';
+      /** Normalised path data (see `src/path.ts`) in the item's own coordinates. */
       d: string;
+      /** Maps the item's own coordinates to the page: `[a, b, c, d, e, f]`. */
       transform: number[];
       fill?: Paint;
-      stroke?: { width: number; color: string };
-      clip?: string;
+      fillRule?: 'evenodd';
+      stroke?: PathStroke;
+      /** Clip paths in the item's own coordinates, all applied: what is drawn lies inside every one. */
+      clip?: { d: string; rule: 'nonzero' | 'evenodd' }[];
     } & TagRef)
-  | ({ kind: 'png'; x: number; y: number; width: number; height: number; data: Uint8Array } & TagRef);
+  | ({
+      kind: 'png';
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      data: Uint8Array;
+      /** The name of the asset, for errors. */
+      asset: string;
+    } & TagRef);
+
+/** The stroke of a path, in the item's own coordinates. Without `cap` or `join` they are butt and miter. */
+export interface PathStroke {
+  width: number;
+  color: Paint;
+  cap?: 'round' | 'square';
+  join?: 'round' | 'bevel';
+  miterLimit?: number;
+}
 
 /** The geometry of a line with a page token: its alignment and the width it was aligned in. */
 export interface TokenLine {
@@ -67,9 +89,15 @@ export interface TokenLine {
   width: number;
 }
 
+/**
+ * A colour `#rrggbb`, or a gradient. A gradient's `coords` are `[x1, y1, x2, y2]` for a linear one and
+ * `[fx, fy, 0, cx, cy, r]` (focal point, then end circle) for a radial one, in gradient space, which
+ * `transform` maps to the item's own coordinates. Stops run from offset 0 to 1 in order; the end colours
+ * continue beyond both ends.
+ */
 export type Paint =
   | string
-  | { gradient: 'linear' | 'radial'; coords: number[]; stops: { offset: number; color: string }[] };
+  | { gradient: 'linear' | 'radial'; coords: number[]; transform: number[]; stops: { offset: number; color: string }[] };
 
 export interface Page {
   width: number;
@@ -82,7 +110,7 @@ export interface LaidOut {
   tags: TagNode[];
 }
 
-/** A drawing read from an SVG asset: its size and its paths, positioned from its top left. */
+/** A drawing read from an SVG asset: its size and its paths, positioned from its top left, clipped to its size. */
 export interface SvgDrawing {
   width: number;
   height: number;

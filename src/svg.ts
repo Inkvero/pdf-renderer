@@ -1,0 +1,1014 @@
+// Copyright 2026 The Inkvero Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// A strict reader for a small subset of SVG, for logos and similar drawings supplied by users.
+//
+// The reader works only on the bytes it is given. It has no access to files, URLs or the network: nothing
+// here imports such an API, there is no XML library underneath, no DOCTYPE or entity is ever expanded,
+// and every reference must point to an element of the same document (`url(#id)`). Work is bounded by the
+// input size, the element count, the nesting depth and the number of path segments produced.
+
+import { RenderError } from './errors.ts';
+import type { Item, Paint, PathStroke, SvgDrawing } from './layout/items.ts';
+import { IDENTITY, formatPath, invert, multiply, pathBounds, transformPath } from './path.ts';
+import type { Matrix, PathCommand } from './path.ts';
+
+type PathItem = Extract<Item, { kind: 'path' }>;
+
+const MAX_BYTES = 512 * 1024;
+const MAX_ELEMENTS = 20_000;
+const MAX_DEPTH = 64;
+/** Larger numbers, in the input or after transforms, are refused. */
+const MAX_NUMBER = 1e7;
+/** Path segments the drawing may produce, clip paths and gradient stops counted once per shape they are used by. */
+const MAX_SEGMENTS = 500_000;
+/** Stops a gradient may have; each use of a gradient also charges its stops to the segment budget. */
+const MAX_STOPS = 256;
+/** Gradient stops a drawing may use in all, each stop counted once per fill or stroke that uses it. */
+const MAX_STOPS_USED = 2_000;
+/** 4/3 (sqrt 2 - 1): control point distance for a quarter circle drawn as one cubic curve. */
+const KAPPA = 0.5522847498307936;
+
+const XLINK = 'http://www.w3.org/1999/xlink';
+const SHAPES = new Set(['path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon']);
+const ELEMENTS = new Set([
+  'svg', 'g', 'defs', 'linearGradient', 'radialGradient', 'stop', 'clipPath', 'title', 'desc', ...SHAPES,
+]);
+/** Containers whose content is never drawn where it stands. */
+const NOT_DRAWN = new Set(['defs', 'linearGradient', 'radialGradient', 'clipPath', 'title', 'desc', 'stop']);
+const OPACITY = new Set(['opacity', 'fill-opacity', 'stroke-opacity', 'stop-opacity']);
+const BASIC_COLOURS: Record<string, string> = {
+  black: '#000000', silver: '#c0c0c0', gray: '#808080', white: '#ffffff', maroon: '#800000', red: '#ff0000',
+  purple: '#800080', fuchsia: '#ff00ff', green: '#008000', lime: '#00ff00', olive: '#808000', yellow: '#ffff00',
+  navy: '#000080', blue: '#0000ff', teal: '#008080', aqua: '#00ffff',
+};
+const NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/;
+
+/** Why the input is refused; turned into `ASSET_INVALID` for the asset. */
+class Refused extends Error {
+  readonly reason: string;
+
+  constructor(reason: string) {
+    super(reason);
+    this.reason = reason;
+  }
+}
+
+const refuse = (reason: string): never => {
+  throw new Refused(reason);
+};
+
+/** Reads an SVG drawing. Throws `RenderError('ASSET_INVALID', ..., { asset, reason })` for anything outside the subset. */
+export function readSvg(data: Uint8Array, asset: string): SvgDrawing {
+  try {
+    return read(data);
+  } catch (error) {
+    if (!(error instanceof Refused)) throw error;
+    throw new RenderError('ASSET_INVALID', `asset "${asset}": ${error.reason}`, { asset, reason: error.reason });
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Tokenizer and tree
+
+interface Element {
+  name: string;
+  attrs: Map<string, string>;
+  /** The declarations of the `style` attribute, names in lower case. */
+  style: Map<string, string>;
+  children: Element[];
+  props?: Props;
+}
+
+const NAME = /[A-Za-z_][\w.:-]*/y;
+const SPACE = /\s*/y;
+
+const PREDEFINED = new Map([
+  ['amp', '&'],
+  ['lt', '<'],
+  ['gt', '>'],
+  ['quot', '"'],
+  ['apos', "'"],
+]);
+
+/**
+ * The character of a numeric reference (`&#N;` or `&#xH;`, given without `&#` and `;`). Only characters
+ * XML allows are accepted: no 0, no other control besides tab, line feed and carriage return, no
+ * surrogates, no U+FFFE or U+FFFF, nothing above U+10FFFF.
+ */
+function characterReference(digits: string, terminated: boolean): string {
+  const m = /^(?:x([0-9A-Fa-f]{1,8})|([0-9]{1,8}))$/.exec(digits);
+  const code = m ? (m[1] !== undefined ? parseInt(m[1], 16) : parseInt(m[2]!, 10)) : -1;
+  const allowed =
+    code === 0x9 || code === 0xa || code === 0xd || (code >= 0x20 && code <= 0xd7ff) || (code >= 0xe000 && code <= 0xfffd) ||
+    (code >= 0x10000 && code <= 0x10ffff);
+  if (!terminated || !allowed) return refuse('invalid character reference');
+  return String.fromCodePoint(code);
+}
+
+/** Replaces the five predefined entity references and numeric character references; refuses every other reference. */
+function decodeEntities(raw: string): string {
+  if (!raw.includes('&')) return raw;
+  return raw.replace(/&([^;&\s<]*);?/g, (match, name: string) => {
+    if (name.startsWith('#')) return characterReference(name.slice(1), match.endsWith(';'));
+    const value = PREDEFINED.get(name);
+    if (value !== undefined && match.endsWith(';')) return value;
+    if (/^[A-Za-z_][\w.-]*$/.test(name) && match.endsWith(';')) return refuse(`entity reference &${name}; is not supported`);
+    return refuse('invalid entity reference');
+  });
+}
+
+/** Refuses the attribute names and values that could reach outside the document or run code. */
+function checkAttribute(name: string, value: string, namespaces: Map<string, string>): void {
+  const colon = name.indexOf(':');
+  const prefix = colon >= 0 ? name.slice(0, colon) : '';
+  const local = colon >= 0 ? name.slice(colon + 1) : name;
+  if (/^on/i.test(local) || local.toLowerCase() === 'href' || prefix === 'xlink' || (prefix !== '' && namespaces.get(prefix) === XLINK)) {
+    refuse(`attribute ${name} is not supported`);
+  }
+  const lower = value.toLowerCase();
+  if (lower.includes('javascript:')) refuse('javascript: is not supported');
+  if (lower.includes('data:')) refuse('data: is not supported');
+  for (let at = lower.indexOf('url('); at >= 0; at = lower.indexOf('url(', at + 4)) {
+    const reference = /url\(\s*(['"]?)#[^'"()\s]+\1\s*\)/y;
+    reference.lastIndex = at;
+    if (!reference.test(value)) refuse('only same-document references url(#id) are supported');
+  }
+}
+
+function parseStyle(value: string): Map<string, string> {
+  const style = new Map<string, string>();
+  for (const declaration of value.split(';')) {
+    if (declaration.trim() === '') continue;
+    const colon = declaration.indexOf(':');
+    if (colon <= 0) refuse('invalid style attribute');
+    style.set(declaration.slice(0, colon).trim().toLowerCase(), declaration.slice(colon + 1).trim());
+  }
+  return style;
+}
+
+/** Parses the document into a tree of the accepted elements; `ids` gets the first element of each id. */
+function parseTree(text: string, ids: Map<string, Element>): Element {
+  let pos = 0;
+  if (/^<\?xml[\s?]/.test(text)) {
+    const end = text.indexOf('?>');
+    if (end < 0) refuse('malformed XML declaration');
+    pos = end + 2;
+  }
+  const stack: { element: Element; namespaces: Map<string, string> }[] = [];
+  let root: Element | undefined;
+  let count = 0;
+
+  const readName = (): string => {
+    NAME.lastIndex = pos;
+    const m = NAME.exec(text);
+    if (!m) return refuse('malformed tag');
+    pos = NAME.lastIndex;
+    return m[0];
+  };
+  const skipSpace = (): boolean => {
+    SPACE.lastIndex = pos;
+    SPACE.exec(text);
+    const moved = SPACE.lastIndex > pos;
+    pos = SPACE.lastIndex;
+    return moved;
+  };
+
+  while (pos < text.length) {
+    const lt = text.indexOf('<', pos);
+    const chunk = text.slice(pos, lt < 0 ? text.length : lt);
+    if (chunk !== '') {
+      // Text is never drawn; it is checked for references and must not stand outside the root.
+      if (stack.length === 0 && chunk.trim() !== '') refuse(root ? 'content after the root element' : 'the root element must be <svg>');
+      decodeEntities(chunk);
+    }
+    if (lt < 0) break;
+    pos = lt;
+    if (text.startsWith('<!--', pos)) {
+      const end = text.indexOf('-->', pos + 4);
+      if (end < 0) refuse('unclosed comment');
+      pos = end + 3;
+    } else if (text.startsWith('<![CDATA[', pos)) {
+      refuse('CDATA sections are not supported');
+    } else if (/^<!doctype/i.test(text.slice(pos, pos + 9))) {
+      refuse('DOCTYPE is not supported');
+    } else if (text.startsWith('<!ENTITY', pos)) {
+      refuse('entity declarations are not supported');
+    } else if (text.startsWith('<!', pos)) {
+      refuse('markup declarations are not supported');
+    } else if (text.startsWith('<?', pos)) {
+      refuse('processing instructions are not supported');
+    } else if (text.startsWith('</', pos)) {
+      pos += 2;
+      const name = readName();
+      skipSpace();
+      if (text[pos] !== '>') refuse('malformed tag');
+      pos += 1;
+      const open = stack.pop();
+      if (!open) refuse(`mismatched closing tag </${name}>`);
+      if (open!.element.name !== name) refuse(`mismatched closing tag </${name}>`);
+    } else {
+      pos += 1;
+      if (root && stack.length === 0) refuse('content after the root element');
+      const name = readName();
+      if (!root && name !== 'svg') refuse('the root element must be <svg>');
+      if (root && name === 'svg') refuse('nested <svg> is not supported');
+      if (!ELEMENTS.has(name)) refuse(`element <${name}> is not supported`);
+      count += 1;
+      if (count > MAX_ELEMENTS) refuse(`more than ${MAX_ELEMENTS} elements`);
+      if (stack.length + 1 > MAX_DEPTH) refuse(`nested deeper than ${MAX_DEPTH} levels`);
+
+      const attrs = new Map<string, string>();
+      let selfClosing = false;
+      for (;;) {
+        const spaced = skipSpace();
+        if (text.startsWith('/>', pos)) {
+          selfClosing = true;
+          pos += 2;
+          break;
+        }
+        if (text[pos] === '>') {
+          pos += 1;
+          break;
+        }
+        if (!spaced) refuse('malformed tag');
+        const attr = readName();
+        skipSpace();
+        if (text[pos] !== '=') refuse('malformed tag');
+        pos += 1;
+        skipSpace();
+        const quote = text[pos];
+        if (quote !== '"' && quote !== "'") refuse('malformed tag');
+        const end = text.indexOf(quote!, pos + 1);
+        if (end < 0) refuse('malformed tag');
+        const raw = text.slice(pos + 1, end);
+        if (raw.includes('<')) refuse('malformed tag');
+        pos = end + 1;
+        if (attrs.has(attr)) refuse(`duplicate attribute ${attr}`);
+        attrs.set(attr, decodeEntities(raw));
+      }
+
+      const outer = stack[stack.length - 1]?.namespaces ?? new Map<string, string>();
+      let namespaces = outer;
+      for (const [attr, value] of attrs) {
+        if (attr.startsWith('xmlns:')) {
+          if (namespaces === outer) namespaces = new Map(outer);
+          namespaces.set(attr.slice(6), value);
+        }
+      }
+      for (const [attr, value] of attrs) checkAttribute(attr, value, namespaces);
+      const element: Element = { name, attrs, style: parseStyle(attrs.get('style') ?? ''), children: [] };
+      const id = attrs.get('id');
+      if (id !== undefined && !ids.has(id)) ids.set(id, element);
+      if (root) stack[stack.length - 1]!.element.children.push(element);
+      else root = element;
+      if (!selfClosing) stack.push({ element, namespaces });
+    }
+  }
+  if (stack.length > 0) refuse(`unclosed element <${stack[stack.length - 1]!.element.name}>`);
+  if (!root) return refuse('the root element must be <svg>');
+  return root;
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Values
+
+const inRange = (n: number): number => {
+  if (!Number.isFinite(n) || Math.abs(n) > MAX_NUMBER) refuse('a number is out of range');
+  return n;
+};
+
+/** A number with an optional unit; `units` lists the units allowed besides none. */
+function parseNumber(value: string, units: string[] = []): { n: number; unit: string } {
+  const text = value.trim();
+  const m = NUMBER.exec(text);
+  if (!m) return refuse(`invalid number "${value}"`);
+  const unit = text.slice(m[0].length);
+  if (unit !== '' && !units.includes(unit)) {
+    return /^[A-Za-z%]+$/.test(unit) ? refuse(`the unit in "${value}" is not supported`) : refuse(`invalid number "${value}"`);
+  }
+  return { n: inRange(Number(m[0])), unit };
+}
+
+/** A length in user units: a plain number or `px`. */
+const parseLength = (value: string): number => parseNumber(value, ['px']).n;
+
+/** Numbers separated by white space or commas. */
+function parseList(value: string): number[] | null {
+  const parts = value.trim().split(/\s*,\s*|\s+/);
+  if (parts.length === 1 && parts[0] === '') return [];
+  const out: number[] = [];
+  for (const part of parts) {
+    const m = NUMBER.exec(part);
+    if (!m || m[0] !== part) return null;
+    out.push(inRange(Number(part)));
+  }
+  return out;
+}
+
+function parseColour(value: string): string {
+  const text = value.trim();
+  const lower = text.toLowerCase();
+  if (lower === 'currentcolor') return '#000000';
+  if (Object.hasOwn(BASIC_COLOURS, lower)) return BASIC_COLOURS[lower]!;
+  let m = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/.exec(lower);
+  if (m) return `#${m[1]}${m[1]}${m[2]}${m[2]}${m[3]}${m[3]}`;
+  if (/^#[0-9a-f]{6}$/.test(lower)) return lower;
+  m = /^rgb\(\s*([^,\s]+)\s*,\s*([^,\s]+)\s*,\s*([^,\s)]+)\s*\)$/.exec(lower);
+  if (m) {
+    const parts = [m[1]!, m[2]!, m[3]!];
+    const percent = parts.every((p) => /^\d+(\.\d+)?%$/.test(p));
+    const integer = parts.every((p) => /^\d+$/.test(p));
+    const values = percent ? parts.map((p) => Math.round((Number(p.slice(0, -1)) * 255) / 100)) : integer ? parts.map(Number) : [];
+    if (values.length === 3 && values.every((v) => v <= 255)) return `#${values.map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+  }
+  return refuse(`colour "${value}" is not supported`);
+}
+
+const TRANSFORM = /\s*(matrix|translate|scale|rotate|skewX|skewY)\s*\(([^()]*)\)\s*,?/y;
+const ARGUMENTS: Record<string, number[]> = { matrix: [6], translate: [1, 2], scale: [1, 2], rotate: [1, 3], skewX: [1], skewY: [1] };
+
+function parseTransform(value: string | undefined): Matrix {
+  if (value === undefined || value.trim() === '') return IDENTITY;
+  let m: Matrix = IDENTITY;
+  let pos = 0;
+  while (pos < value.length) {
+    TRANSFORM.lastIndex = pos;
+    const match = TRANSFORM.exec(value);
+    if (!match) {
+      if (value.slice(pos).trim() === '') break;
+      return refuse('invalid transform');
+    }
+    pos = TRANSFORM.lastIndex;
+    const name = match[1]!;
+    const args = parseList(match[2]!);
+    if (!args || !ARGUMENTS[name]!.includes(args.length)) return refuse('invalid transform');
+    const rad = (deg: number): number => (deg * Math.PI) / 180;
+    let next: Matrix;
+    switch (name) {
+      case 'matrix':
+        next = args as Matrix;
+        break;
+      case 'translate':
+        next = [1, 0, 0, 1, args[0]!, args[1] ?? 0];
+        break;
+      case 'scale':
+        next = [args[0]!, 0, 0, args[1] ?? args[0]!, 0, 0];
+        break;
+      case 'rotate': {
+        const [deg, cx = 0, cy = 0] = args as [number, number?, number?];
+        const [cos, sin] = [Math.cos(rad(deg)), Math.sin(rad(deg))];
+        next = multiply(multiply([1, 0, 0, 1, cx, cy], [cos, sin, -sin, cos, 0, 0]), [1, 0, 0, 1, -cx, -cy]);
+        break;
+      }
+      case 'skewX':
+        next = [1, 0, Math.tan(rad(args[0]!)), 1, 0, 0];
+        break;
+      default:
+        next = [1, Math.tan(rad(args[0]!)), 0, 1, 0, 0];
+    }
+    m = multiply(m, next);
+  }
+  return checkMatrix(m);
+}
+
+const checkMatrix = (m: Matrix): Matrix => {
+  for (const v of m) inRange(v);
+  return m;
+};
+
+/** A paint: none, a colour, or a reference to a gradient by id. */
+type PaintSpec = { none: true } | { color: string } | { ref: string };
+
+const REFERENCE = /^url\(\s*(['"]?)#([^'"()\s]+)\1\s*\)(?:\s+(.+))?$/i;
+
+/** The id of a same-document reference that must name an element `kind` accepts. */
+function reference(value: string, ids: Map<string, Element>, kind: 'gradient' | 'clipPath'): { id: string; fallback?: string } {
+  const m = REFERENCE.exec(value.trim());
+  if (!m) return refuse(kind === 'clipPath' ? 'invalid clip-path' : `colour "${value}" is not supported`);
+  const target = ids.get(m[2]!);
+  if (!target) return refuse(`reference #${m[2]} not found`);
+  const ok = kind === 'clipPath' ? target.name === 'clipPath' : target.name === 'linearGradient' || target.name === 'radialGradient';
+  if (!ok) refuse(`#${m[2]} is not a ${kind === 'clipPath' ? 'clipPath' : 'gradient'}`);
+  return { id: m[2]!, ...(m[3] !== undefined ? { fallback: m[3] } : {}) };
+}
+
+function parsePaint(value: string, ids: Map<string, Element>): PaintSpec {
+  const text = value.trim();
+  if (text === 'none') return { none: true };
+  if (/^url\(/i.test(text)) {
+    const { id, fallback } = reference(text, ids, 'gradient');
+    if (fallback !== undefined && fallback.trim() !== 'none') parseColour(fallback);
+    return { ref: id };
+  }
+  return { color: parseColour(text) };
+}
+
+const oneOf = <T extends string>(property: string, value: string, allowed: readonly T[]): T => {
+  if (!(allowed as readonly string[]).includes(value)) refuse(`${property} ${value} is not supported`);
+  return value as T;
+};
+
+/** The presentation properties an element sets itself; `undefined` where it inherits. */
+interface Props {
+  fill?: PaintSpec;
+  stroke?: PaintSpec;
+  strokeWidth?: number;
+  fillRule?: 'nonzero' | 'evenodd';
+  clipRule?: 'nonzero' | 'evenodd';
+  cap?: 'butt' | 'round' | 'square';
+  join?: 'miter' | 'round' | 'bevel';
+  miterLimit?: number;
+  visible?: boolean;
+  displayed: boolean;
+  transform: Matrix;
+  /** The id of the clip path, unless none. */
+  clip?: string;
+  stopColor?: string;
+}
+
+/** Reads and checks the presentation properties of an element; the style attribute wins over attributes. */
+function readProps(el: Element, ids: Map<string, Element>): Props {
+  const get = (name: string): string | undefined => {
+    const value = el.style.get(name) ?? el.attrs.get(name);
+    return value === undefined || value.trim() === 'inherit' ? undefined : value.trim();
+  };
+  for (const name of OPACITY) {
+    const value = get(name);
+    if (value !== undefined && parseNumber(value, ['%']).n !== (value.endsWith('%') ? 100 : 1)) refuse('transparency is not supported');
+  }
+  const props: Props = { displayed: get('display') !== 'none', transform: parseTransform(el.attrs.get('transform')) };
+  const fill = get('fill');
+  if (fill !== undefined) props.fill = parsePaint(fill, ids);
+  const stroke = get('stroke');
+  if (stroke !== undefined) props.stroke = parsePaint(stroke, ids);
+  const width = get('stroke-width');
+  if (width !== undefined) {
+    props.strokeWidth = parseLength(width);
+    if (props.strokeWidth < 0) refuse(`invalid number "${width}"`);
+  }
+  const fillRule = get('fill-rule');
+  if (fillRule !== undefined) props.fillRule = oneOf('fill-rule', fillRule, ['nonzero', 'evenodd'] as const);
+  const clipRule = get('clip-rule');
+  if (clipRule !== undefined) props.clipRule = oneOf('clip-rule', clipRule, ['nonzero', 'evenodd'] as const);
+  const cap = get('stroke-linecap');
+  if (cap !== undefined) props.cap = oneOf('stroke-linecap', cap, ['butt', 'round', 'square'] as const);
+  const join = get('stroke-linejoin');
+  if (join !== undefined) props.join = oneOf('stroke-linejoin', join, ['miter', 'round', 'bevel'] as const);
+  const miter = get('stroke-miterlimit');
+  if (miter !== undefined) {
+    props.miterLimit = parseNumber(miter).n;
+    if (props.miterLimit < 1) refuse(`invalid number "${miter}"`);
+  }
+  const visibility = get('visibility');
+  if (visibility !== undefined) props.visible = oneOf('visibility', visibility, ['visible', 'hidden', 'collapse'] as const) === 'visible';
+  const clip = get('clip-path');
+  if (clip !== undefined && clip !== 'none') props.clip = reference(clip, ids, 'clipPath').id;
+  const stopColor = get('stop-color');
+  if (stopColor !== undefined) props.stopColor = parseColour(stopColor);
+  return props;
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Geometry
+
+/** Absolute normalised commands for SVG path data. */
+function parsePathData(d: string): PathCommand[] {
+  const out: PathCommand[] = [];
+  let pos = 0;
+  const NUM = /[\s,]*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)/y;
+  const FLAG = /[\s,]*([01])/y;
+  const invalid = (): never => refuse('invalid path data');
+  const num = (): number => {
+    NUM.lastIndex = pos;
+    const m = NUM.exec(d);
+    if (!m) return invalid();
+    pos = NUM.lastIndex;
+    return inRange(Number(m[1]));
+  };
+  const flag = (): number => {
+    FLAG.lastIndex = pos;
+    const m = FLAG.exec(d);
+    if (!m) return invalid();
+    pos = FLAG.lastIndex;
+    return Number(m[1]);
+  };
+
+  let [x, y, sx, sy] = [0, 0, 0, 0];
+  /** The second control point of the last cubic, or the control point of the last quadratic curve. */
+  let control: [number, number] | null = null;
+  let command = '';
+  let lastCommand = '';
+  let closed = false;
+  const at = (px: number, py: number): [number, number] => [inRange(px), inRange(py)];
+  const begin = (): void => {
+    // After a close, drawing goes on from the start of the subpath, which PDF needs as an explicit move.
+    if (closed) out.push({ op: 'M', points: [sx, sy] });
+    closed = false;
+  };
+  const cubic = (c1x: number, c1y: number, c2x: number, c2y: number, ex: number, ey: number): void => {
+    begin();
+    out.push({ op: 'C', points: [...at(c1x, c1y), ...at(c2x, c2y), ...at(ex, ey)] });
+    [x, y] = [ex, ey];
+  };
+  const line = (ex: number, ey: number): void => {
+    begin();
+    out.push({ op: 'L', points: at(ex, ey) });
+    [x, y] = [ex, ey];
+  };
+
+  for (;;) {
+    while (pos < d.length && /[\s,]/.test(d[pos]!)) pos += 1;
+    if (pos >= d.length) break;
+    const c = d[pos]!;
+    if (/[MmLlHhVvCcSsQqTtAaZz]/.test(c)) {
+      command = c;
+      pos += 1;
+    } else if (command === '' || command === 'Z' || command === 'z') {
+      invalid();
+    } else if (command === 'M') {
+      command = 'L';
+    } else if (command === 'm') {
+      command = 'l';
+    }
+    if (out.length === 0 && command !== 'M' && command !== 'm') invalid();
+    const rel = command === command.toLowerCase();
+    const ox = rel ? x : 0;
+    const oy = rel ? y : 0;
+    let next: [number, number] | null = null;
+    switch (command.toUpperCase()) {
+      case 'M': {
+        const [px, py] = at(ox + num(), oy + num());
+        out.push({ op: 'M', points: [px, py] });
+        [x, y, sx, sy] = [px, py, px, py];
+        closed = false;
+        break;
+      }
+      case 'L':
+        line(ox + num(), oy + num());
+        break;
+      case 'H':
+        line(ox + num(), y);
+        break;
+      case 'V':
+        line(x, oy + num());
+        break;
+      case 'C': {
+        const [c1x, c1y, c2x, c2y, ex, ey] = [ox + num(), oy + num(), ox + num(), oy + num(), ox + num(), oy + num()];
+        cubic(c1x, c1y, c2x, c2y, ex, ey);
+        next = [c2x, c2y];
+        break;
+      }
+      case 'S': {
+        const smooth: [number, number] | null = control && /[CcSs]/.test(lastCommand) ? control : null;
+        const [c1x, c1y] = smooth ? [2 * x - smooth[0], 2 * y - smooth[1]] : [x, y];
+        const [c2x, c2y, ex, ey] = [ox + num(), oy + num(), ox + num(), oy + num()];
+        cubic(c1x, c1y, c2x, c2y, ex, ey);
+        next = [c2x, c2y];
+        break;
+      }
+      case 'Q': {
+        const [qx, qy, ex, ey] = [ox + num(), oy + num(), ox + num(), oy + num()];
+        cubic(x + (2 / 3) * (qx - x), y + (2 / 3) * (qy - y), ex + (2 / 3) * (qx - ex), ey + (2 / 3) * (qy - ey), ex, ey);
+        next = [qx, qy];
+        break;
+      }
+      case 'T': {
+        const smooth: [number, number] | null = control && /[QqTt]/.test(lastCommand) ? control : null;
+        const [qx, qy]: [number, number] = smooth ? [2 * x - smooth[0], 2 * y - smooth[1]] : [x, y];
+        const [ex, ey] = [ox + num(), oy + num()];
+        cubic(x + (2 / 3) * (qx - x), y + (2 / 3) * (qy - y), ex + (2 / 3) * (qx - ex), ey + (2 / 3) * (qy - ey), ex, ey);
+        next = [qx, qy];
+        break;
+      }
+      case 'A': {
+        const [rx, ry, rotation] = [num(), num(), num()];
+        const [large, sweep] = [flag(), flag()];
+        const [ex, ey] = [ox + num(), oy + num()];
+        const curves = arcToCubics(x, y, rx, ry, rotation, large === 1, sweep === 1, ex, ey);
+        if (curves === null) line(ex, ey);
+        else for (const k of curves) cubic(k[0]!, k[1]!, k[2]!, k[3]!, k[4]!, k[5]!);
+        break;
+      }
+      default:
+        out.push({ op: 'Z', points: [] });
+        [x, y] = [sx, sy];
+        closed = true;
+    }
+    lastCommand = command;
+    control = next;
+  }
+  return out;
+}
+
+/**
+ * An elliptical arc as cubic curves of at most a quarter turn each (SVG 1.1, appendix F.6), or `null` when
+ * it is a straight line (a radius of 0). An arc that ends where it starts draws nothing.
+ */
+function arcToCubics(
+  x1: number, y1: number, rx0: number, ry0: number, degrees: number, large: boolean, sweep: boolean, x2: number, y2: number,
+): number[][] | null {
+  if (x1 === x2 && y1 === y2) return [];
+  let rx = Math.abs(rx0);
+  let ry = Math.abs(ry0);
+  if (rx === 0 || ry === 0) return null;
+  const phi = (degrees * Math.PI) / 180;
+  const [cos, sin] = [Math.cos(phi), Math.sin(phi)];
+  const dx = (x1 - x2) / 2;
+  const dy = (y1 - y2) / 2;
+  const x1p = cos * dx + sin * dy;
+  const y1p = -sin * dx + cos * dy;
+  const lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+  if (lambda > 1) {
+    rx *= Math.sqrt(lambda);
+    ry *= Math.sqrt(lambda);
+  }
+  const num = rx * rx * ry * ry - rx * rx * y1p * y1p - ry * ry * x1p * x1p;
+  const den = rx * rx * y1p * y1p + ry * ry * x1p * x1p;
+  const coef = (large !== sweep ? 1 : -1) * Math.sqrt(Math.max(0, num / den));
+  const cxp = (coef * rx * y1p) / ry;
+  const cyp = (-coef * ry * x1p) / rx;
+  const cx = cos * cxp - sin * cyp + (x1 + x2) / 2;
+  const cy = sin * cxp + cos * cyp + (y1 + y2) / 2;
+  const angle = (ux: number, uy: number, vx: number, vy: number): number => Math.atan2(ux * vy - uy * vx, ux * vx + uy * vy);
+  const theta = angle(1, 0, (x1p - cxp) / rx, (y1p - cyp) / ry);
+  let delta = angle((x1p - cxp) / rx, (y1p - cyp) / ry, (-x1p - cxp) / rx, (-y1p - cyp) / ry);
+  if (!sweep && delta > 0) delta -= 2 * Math.PI;
+  if (sweep && delta < 0) delta += 2 * Math.PI;
+  const segments = Math.max(1, Math.ceil(Math.abs(delta) / (Math.PI / 2) - 1e-9));
+  const step = delta / segments;
+  const t = (4 / 3) * Math.tan(step / 4);
+  const map = (ux: number, uy: number): [number, number] => [cx + rx * ux * cos - ry * uy * sin, cy + rx * ux * sin + ry * uy * cos];
+  const out: number[][] = [];
+  for (let k = 0; k < segments; k += 1) {
+    const a1 = theta + k * step;
+    const a2 = a1 + step;
+    const [c1, s1, c2, s2] = [Math.cos(a1), Math.sin(a1), Math.cos(a2), Math.sin(a2)];
+    const end = k === segments - 1 ? [x2, y2] : map(c2, s2);
+    out.push([...map(c1 - t * s1, s1 + t * c1), ...map(c2 + t * s2, s2 - t * c2), ...end]);
+  }
+  return out;
+}
+
+/** An axis-aligned ellipse as four cubic curves, clockwise from its rightmost point. */
+function ellipse(cx: number, cy: number, rx: number, ry: number): PathCommand[] {
+  const [kx, ky] = [rx * KAPPA, ry * KAPPA];
+  return [
+    { op: 'M', points: [cx + rx, cy] },
+    { op: 'C', points: [cx + rx, cy + ky, cx + kx, cy + ry, cx, cy + ry] },
+    { op: 'C', points: [cx - kx, cy + ry, cx - rx, cy + ky, cx - rx, cy] },
+    { op: 'C', points: [cx - rx, cy - ky, cx - kx, cy - ry, cx, cy - ry] },
+    { op: 'C', points: [cx + kx, cy - ry, cx + rx, cy - ky, cx + rx, cy] },
+    { op: 'Z', points: [] },
+  ];
+}
+
+function rect(x: number, y: number, w: number, h: number, rx: number, ry: number): PathCommand[] {
+  if (rx <= 0 || ry <= 0) {
+    return [
+      { op: 'M', points: [x, y] },
+      { op: 'L', points: [x + w, y] },
+      { op: 'L', points: [x + w, y + h] },
+      { op: 'L', points: [x, y + h] },
+      { op: 'Z', points: [] },
+    ];
+  }
+  const [kx, ky] = [rx * (1 - KAPPA), ry * (1 - KAPPA)];
+  const [r, b] = [x + w, y + h];
+  return [
+    { op: 'M', points: [x + rx, y] },
+    { op: 'L', points: [r - rx, y] },
+    { op: 'C', points: [r - kx, y, r, y + ky, r, y + ry] },
+    { op: 'L', points: [r, b - ry] },
+    { op: 'C', points: [r, b - ky, r - kx, b, r - rx, b] },
+    { op: 'L', points: [x + rx, b] },
+    { op: 'C', points: [x + kx, b, x, b - ky, x, b - ry] },
+    { op: 'L', points: [x, y + ry] },
+    { op: 'C', points: [x, y + ky, x + kx, y, x + rx, y] },
+    { op: 'Z', points: [] },
+  ];
+}
+
+/** The outline of a shape element in its own coordinates, or `null` when it draws nothing. */
+function geometry(el: Element): PathCommand[] | null {
+  const length = (name: string, fallback = 0): number => {
+    const value = el.attrs.get(name);
+    return value === undefined ? fallback : parseLength(value);
+  };
+  switch (el.name) {
+    case 'rect': {
+      const [w, h] = [length('width'), length('height')];
+      if (w <= 0 || h <= 0) return null;
+      const rxSet = el.attrs.has('rx');
+      const rySet = el.attrs.has('ry');
+      let rx = rxSet ? length('rx') : 0;
+      let ry = rySet ? length('ry') : 0;
+      if (rxSet && !rySet) ry = rx;
+      if (rySet && !rxSet) rx = ry;
+      return rect(length('x'), length('y'), w, h, Math.min(rx, w / 2), Math.min(ry, h / 2));
+    }
+    case 'circle': {
+      const r = length('r');
+      return r > 0 ? ellipse(length('cx'), length('cy'), r, r) : null;
+    }
+    case 'ellipse': {
+      const [rx, ry] = [length('rx'), length('ry')];
+      return rx > 0 && ry > 0 ? ellipse(length('cx'), length('cy'), rx, ry) : null;
+    }
+    case 'line':
+      return [
+        { op: 'M', points: [length('x1'), length('y1')] },
+        { op: 'L', points: [length('x2'), length('y2')] },
+      ];
+    case 'polyline':
+    case 'polygon': {
+      const values = parseList(el.attrs.get('points') ?? '');
+      if (!values || values.length % 2 !== 0) return refuse('invalid points');
+      if (values.length < 4) return null;
+      const out: PathCommand[] = [];
+      for (let k = 0; k < values.length; k += 2) out.push({ op: k === 0 ? 'M' : 'L', points: [values[k]!, values[k + 1]!] });
+      if (el.name === 'polygon') out.push({ op: 'Z', points: [] });
+      return out;
+    }
+    default: {
+      const d = el.attrs.get('d') ?? '';
+      if (d.trim() === '' || d.trim() === 'none') return null;
+      const commands = parsePathData(d);
+      return commands.some((c) => c.op !== 'M') ? commands : null;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Gradients
+
+interface Gradient {
+  kind: 'linear' | 'radial';
+  boundingBox: boolean;
+  /** Linear: x1 y1 x2 y2; radial: cx cy r fx fy. */
+  values: number[];
+  transform: Matrix;
+  stops: { offset: number; color: string }[];
+}
+
+/** Reads a gradient element; percentages of the view box are used for defaults in user space. */
+function readGradient(el: Element, size: { width: number; height: number }): Gradient {
+  const units = el.attrs.get('gradientUnits')?.trim() ?? 'objectBoundingBox';
+  if (units !== 'objectBoundingBox' && units !== 'userSpaceOnUse') refuse(`gradientUnits ${units} is not supported`);
+  const spread = el.attrs.get('spreadMethod')?.trim() ?? 'pad';
+  if (spread !== 'pad') refuse(`spreadMethod ${spread} is not supported`);
+  const boundingBox = units === 'objectBoundingBox';
+  const diagonal = Math.sqrt((size.width ** 2 + size.height ** 2) / 2);
+  const coordinate = (name: string, fallback: number): number => {
+    const value = el.attrs.get(name);
+    if (value === undefined) return fallback;
+    const { n, unit } = parseNumber(value, boundingBox ? ['%', 'px'] : ['px']);
+    return unit === '%' ? n / 100 : n;
+  };
+  const kind = el.name === 'linearGradient' ? 'linear' : 'radial';
+  let values: number[];
+  if (kind === 'linear') {
+    values = [coordinate('x1', 0), coordinate('y1', 0), coordinate('x2', boundingBox ? 1 : size.width), coordinate('y2', 0)];
+  } else {
+    const cx = coordinate('cx', boundingBox ? 0.5 : size.width / 2);
+    const cy = coordinate('cy', boundingBox ? 0.5 : size.height / 2);
+    const r = coordinate('r', boundingBox ? 0.5 : diagonal / 2);
+    values = [cx, cy, r, coordinate('fx', cx), coordinate('fy', cy)];
+  }
+  const stops: { offset: number; color: string }[] = [];
+  for (const child of el.children) {
+    if (child.name !== 'stop' || !child.props?.displayed) continue;
+    const raw = child.attrs.get('offset');
+    let offset = 0;
+    if (raw !== undefined) {
+      const { n, unit } = parseNumber(raw, ['%']);
+      offset = Math.min(1, Math.max(0, unit === '%' ? n / 100 : n));
+    }
+    // Offsets never go back.
+    offset = Math.max(offset, stops[stops.length - 1]?.offset ?? 0);
+    stops.push({ offset, color: child.props.stopColor ?? '#000000' });
+    if (stops.length > MAX_STOPS) refuse(`a gradient has more than ${MAX_STOPS} stops`);
+  }
+  return { kind, boundingBox, values, transform: parseTransform(el.attrs.get('gradientTransform')), stops };
+}
+
+/** The paint for a shape with the outline `outline` (in its own coordinates); `undefined` paints nothing. */
+function gradientPaint(gradient: Gradient, outline: PathCommand[]): Paint | undefined {
+  const { stops } = gradient;
+  if (stops.length === 0) return undefined;
+  const last = stops[stops.length - 1]!.color;
+  if (stops.length === 1) return last;
+  let transform = gradient.transform;
+  if (gradient.boundingBox) {
+    const box = pathBounds(outline, IDENTITY);
+    if (!box || box.maxX - box.minX <= 0 || box.maxY - box.minY <= 0) return undefined;
+    transform = multiply([box.maxX - box.minX, 0, 0, box.maxY - box.minY, box.minX, box.minY], transform);
+  }
+  const full = [...stops];
+  if (full[0]!.offset > 0) full.unshift({ offset: 0, color: full[0]!.color });
+  if (full[full.length - 1]!.offset < 1) full.push({ offset: 1, color: last });
+  const v = gradient.values;
+  if (gradient.kind === 'linear') {
+    if (v[0] === v[2] && v[1] === v[3]) return last;
+    return { gradient: 'linear', coords: v.slice(0, 4), transform, stops: full };
+  }
+  const [cx, cy, r, fx0, fy0] = v as [number, number, number, number, number];
+  if (r <= 0) return last;
+  // A focal point outside the circle is moved onto it (just inside, so the shading stays well formed).
+  let [fx, fy] = [fx0, fy0];
+  const distance = Math.hypot(fx - cx, fy - cy);
+  if (distance > r * 0.999) [fx, fy] = [cx + ((fx - cx) * r * 0.999) / distance, cy + ((fy - cy) * r * 0.999) / distance];
+  return { gradient: 'radial', coords: [fx, fy, 0, cx, cy, r], transform, stops: full };
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Drawing
+
+/** A clip path in drawing coordinates. */
+interface Clip {
+  commands: PathCommand[];
+  rule: 'nonzero' | 'evenodd';
+}
+
+interface Inherited {
+  fill: PaintSpec;
+  stroke: PaintSpec;
+  strokeWidth: number;
+  fillRule: 'nonzero' | 'evenodd';
+  clipRule: 'nonzero' | 'evenodd';
+  cap: 'butt' | 'round' | 'square';
+  join: 'miter' | 'round' | 'bevel';
+  miterLimit: number;
+  visible: boolean;
+}
+
+const INITIAL: Inherited = {
+  fill: { color: '#000000' },
+  stroke: { none: true },
+  strokeWidth: 1,
+  fillRule: 'nonzero',
+  clipRule: 'nonzero',
+  cap: 'butt',
+  join: 'miter',
+  miterLimit: 4,
+  visible: true,
+};
+
+const inherit = (outer: Inherited, p: Props): Inherited => ({
+  fill: p.fill ?? outer.fill,
+  stroke: p.stroke ?? outer.stroke,
+  strokeWidth: p.strokeWidth ?? outer.strokeWidth,
+  fillRule: p.fillRule ?? outer.fillRule,
+  clipRule: p.clipRule ?? outer.clipRule,
+  cap: p.cap ?? outer.cap,
+  join: p.join ?? outer.join,
+  miterLimit: p.miterLimit ?? outer.miterLimit,
+  visible: p.visible ?? outer.visible,
+});
+
+function read(data: Uint8Array): SvgDrawing {
+  if (data.length > MAX_BYTES) refuse('larger than 512 KB');
+  if ((data[0] === 0xfe && data[1] === 0xff) || (data[0] === 0xff && data[1] === 0xfe)) refuse('UTF-16 is not supported');
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(data);
+  } catch {
+    return refuse('not valid UTF-8');
+  }
+
+  const ids = new Map<string, Element>();
+  const root = parseTree(text, ids);
+
+  // Size: the view box, or else width and height.
+  let size: { width: number; height: number };
+  let origin: Matrix = IDENTITY;
+  const viewBox = root.attrs.get('viewBox');
+  if (viewBox !== undefined) {
+    const values = parseList(viewBox);
+    if (!values || values.length !== 4) return refuse('invalid viewBox');
+    size = { width: values[2]!, height: values[3]! };
+    origin = [1, 0, 0, 1, -values[0]!, -values[1]!];
+  } else {
+    const [w, h] = [root.attrs.get('width'), root.attrs.get('height')];
+    if (w === undefined || h === undefined) return refuse('the SVG has no size');
+    size = { width: parseLength(w), height: parseLength(h) };
+  }
+  if (!(size.width > 0 && size.height > 0)) refuse('the SVG size must be positive');
+
+  // Every element is checked, drawn or not: its properties, references and, for gradients and clip paths,
+  // their settings.
+  const gradients = new Map<Element, Gradient>();
+  const prepare = (el: Element, inClipPath: boolean): void => {
+    el.props = readProps(el, ids);
+    if (inClipPath && el.props.clip !== undefined) refuse('clip-path inside a clipPath is not supported');
+    if (el.name === 'clipPath') {
+      const units = el.attrs.get('clipPathUnits')?.trim() ?? 'userSpaceOnUse';
+      if (units !== 'userSpaceOnUse') refuse(`clipPathUnits ${units} is not supported`);
+    }
+    for (const child of el.children) prepare(child, inClipPath || el.name === 'clipPath');
+    if (el.name === 'linearGradient' || el.name === 'radialGradient') gradients.set(el, readGradient(el, size));
+  };
+  prepare(root, false);
+
+  let segments = 0;
+  const spend = (n: number): void => {
+    segments += n;
+    if (segments > MAX_SEGMENTS) refuse('the drawing is too complex');
+  };
+
+  /** The clip path `id` in drawing coordinates for an element whose coordinates `m` maps there; `null` clips everything. */
+  const clipOf = (id: string, m: Matrix): Clip | null => {
+    const el = ids.get(id)!;
+    const base = checkMatrix(multiply(m, el.props!.transform));
+    const parts: Clip[] = [];
+    for (const child of el.children) {
+      // Every child visited counts, so a clip path used many times cannot make unbounded work.
+      spend(1);
+      const props = child.props!;
+      if (!SHAPES.has(child.name) || !props.displayed || props.visible === false) continue;
+      const outline = geometry(child);
+      if (!outline) continue;
+      spend(outline.length);
+      const rule = props.clipRule ?? el.props!.clipRule ?? 'nonzero';
+      parts.push({ commands: transformPath(outline, checkMatrix(multiply(base, props.transform))), rule });
+    }
+    if (parts.length === 0) return null;
+    if (parts.length === 1) return parts[0]!;
+    if (parts.some((part) => part.rule === 'evenodd')) refuse('clip-rule evenodd with several clip shapes is not supported');
+    return { commands: parts.flatMap((part) => part.commands), rule: 'nonzero' };
+  };
+
+  let stopsUsed = 0;
+  const paint = (spec: PaintSpec, outline: PathCommand[]): Paint | undefined => {
+    if ('none' in spec) return undefined;
+    if ('color' in spec) return spec.color;
+    const result = gradientPaint(gradients.get(ids.get(spec.ref)!)!, outline);
+    // Every use carries its own copy of the stops into the item and the PDF, so each use is charged.
+    if (typeof result === 'object') {
+      spend(result.stops.length);
+      stopsUsed += result.stops.length;
+      if (stopsUsed > MAX_STOPS_USED) refuse('the drawing uses too many gradient stops');
+    }
+    return result;
+  };
+
+  const items: PathItem[] = [];
+  const draw = (el: Element, m: Matrix, style: Inherited, clips: Clip[]): void => {
+    const outline = geometry(el);
+    if (!outline || !style.visible) return;
+    const fill = el.name === 'line' ? undefined : paint(style.fill, outline);
+    const strokePaint = style.strokeWidth > 0 ? paint(style.stroke, outline) : undefined;
+    if (fill === undefined && strokePaint === undefined) return;
+    const inverse = invert(m);
+    // A transform that flattens the shape leaves nothing visible.
+    if (!inverse) return;
+    spend(outline.length + clips.reduce((n, clip) => n + clip.commands.length, 0));
+    const clip = clips.map(({ commands, rule }) => {
+      const local = transformPath(commands, inverse);
+      for (const c of local) for (const v of c.points) inRange(v);
+      return { d: formatPath(local), rule };
+    });
+    let stroke: PathStroke | undefined;
+    if (strokePaint !== undefined) {
+      stroke = {
+        width: style.strokeWidth,
+        color: strokePaint,
+        ...(style.cap !== 'butt' ? { cap: style.cap } : {}),
+        ...(style.join !== 'miter' ? { join: style.join } : {}),
+        miterLimit: style.miterLimit,
+      };
+    }
+    items.push({
+      kind: 'path',
+      d: formatPath(outline),
+      transform: m,
+      ...(fill !== undefined ? { fill } : {}),
+      ...(style.fillRule === 'evenodd' ? { fillRule: 'evenodd' as const } : {}),
+      ...(stroke ? { stroke } : {}),
+      clip,
+      artifact: 'layout',
+    });
+  };
+
+  const walk = (el: Element, outerMatrix: Matrix, outerStyle: Inherited, outerClips: Clip[]): void => {
+    const props = el.props!;
+    if (!props.displayed || NOT_DRAWN.has(el.name)) return;
+    const m = checkMatrix(multiply(outerMatrix, props.transform));
+    const style = inherit(outerStyle, props);
+    let clips = outerClips;
+    if (props.clip !== undefined) {
+      const clip = clipOf(props.clip, m);
+      if (!clip) return;
+      clips = [...outerClips, clip];
+    }
+    if (SHAPES.has(el.name)) draw(el, m, style, clips);
+    else for (const child of el.children) walk(child, m, style, clips);
+  };
+
+  const viewport: Clip = {
+    commands: rect(0, 0, size.width, size.height, 0, 0),
+    rule: 'nonzero',
+  };
+  walk(root, origin, INITIAL, [viewport]);
+  return { width: size.width, height: size.height, items };
+}

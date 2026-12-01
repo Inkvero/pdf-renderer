@@ -3,6 +3,7 @@
 
 import { RenderError } from '../errors.ts';
 import type { FontBook } from '../fonts.ts';
+import { pathBounds } from '../path.ts';
 import type { Block, Column } from '../tree.ts';
 import { avoidBreak, layoutBlock, naturalWidth, stack } from './blocks.ts';
 import type { Fragment, LayoutContext, TagParent } from './blocks.ts';
@@ -92,9 +93,13 @@ function rightEdge(item: Item, book: FontBook): number {
       return item.x + item.width;
     case 'line':
       return Math.max(item.x1, item.x2);
-    case 'path':
-      // Paths are sized by the block that draws them; none is drawn in a cell yet.
-      return 0;
+    case 'path': {
+      // What is drawn lies inside the path widened by half its stroke, and inside every clip path.
+      const right = (d: string): number => pathBounds(d, item.transform)?.maxX ?? -Infinity;
+      const [a = 1, b = 0, c = 0, d = 1] = item.transform;
+      const half = item.stroke ? (item.stroke.width * Math.max(Math.hypot(a, b), Math.hypot(c, d))) / 2 : 0;
+      return Math.min(right(item.d) + half, ...(item.clip ?? []).map((clip) => right(clip.d)));
+    }
   }
 }
 
