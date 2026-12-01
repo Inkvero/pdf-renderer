@@ -55,15 +55,11 @@ describe('readPng', () => {
   const accepted: [string, PngSpec][] = [
     ['8-bit RGB', RGB],
     ['8-bit RGBA', RGBA],
-    ['16-bit RGB', { ...RGB, bitDepth: 16, pixel: (x) => [x * 3000, 100, 60000] }],
-    ['16-bit RGBA', { ...RGB, colorType: 6, bitDepth: 16, pixel: (x) => [x * 3000, 100, 60000, 30000] }],
     ['8-bit greyscale', { ...RGB, colorType: 0, pixel: (x) => [x * 12] }],
     ['1-bit greyscale', { ...RGB, colorType: 0, bitDepth: 1, pixel: (x, y) => [(x + y) % 2] }],
     ['2-bit greyscale', { ...RGB, colorType: 0, bitDepth: 2, pixel: (x) => [x % 4] }],
     ['4-bit greyscale', { ...RGB, colorType: 0, bitDepth: 4, pixel: (x) => [x % 16] }],
-    ['16-bit greyscale', { ...RGB, colorType: 0, bitDepth: 16, pixel: (x) => [x * 3000] }],
     ['8-bit greyscale with alpha', { ...RGB, colorType: 4, pixel: (x) => [x * 12, x < 5 ? 0 : 255] }],
-    ['16-bit greyscale with alpha', { ...RGB, colorType: 4, bitDepth: 16, pixel: (x) => [x * 3000, 40000] }],
     ['8-bit palette', { ...RGB, colorType: 3, palette: PALETTE, pixel: (x) => [x % 3] }],
     ['4-bit palette', { ...RGB, colorType: 3, bitDepth: 4, palette: PALETTE, pixel: (x) => [x % 3] }],
     ['1-bit palette', { ...RGB, colorType: 3, bitDepth: 1, palette: PALETTE.slice(0, 2), pixel: (x) => [x % 2] }],
@@ -112,8 +108,37 @@ describe('readPng', () => {
       'palette transparency must list all 256 entries',
     ],
     ['a palette image without a palette', { ...RGB, colorType: 3, pixel: () => [0] }, 'missing PLTE'],
+    // 16 bits cost about one and a half to two and a half times the memory of 8 bits in the writer, for no
+    // difference in print.
+    ['16-bit RGB', { ...RGB, bitDepth: 16, pixel: (x) => [x * 3000, 100, 60000] }, '16-bit PNG is not supported'],
+    ['16-bit RGBA', { ...RGB, colorType: 6, bitDepth: 16, pixel: (x) => [x * 3000, 100, 60000, 30000] }, '16-bit PNG is not supported'],
+    ['16-bit greyscale', { ...RGB, colorType: 0, bitDepth: 16, pixel: (x) => [x * 3000] }, '16-bit PNG is not supported'],
+    [
+      '16-bit greyscale with alpha',
+      { ...RGB, colorType: 4, bitDepth: 16, pixel: (x) => [x * 3000, 40000] },
+      '16-bit PNG is not supported',
+    ],
   ])('refuses %s', async (_name, spec, reason) => {
     expect(await refusal(encodePng(spec))).toBe(reason);
+  });
+
+  it('refuses an image with more pixels than maxPixels before it decompresses the image data', async () => {
+    const damaged = concat([PNG_SIGNATURE, chunk('IHDR', ihdr(30, 10, 8, 2)), chunk('IDAT', Uint8Array.of(1, 2, 3)), chunk('IEND')]);
+    const error = await errorOf(() => readPng(damaged, 'bild', () => {}, { maxPixels: 299 }));
+    expect(error.code).toBe('ASSET_INVALID');
+    expect(error.details).toEqual({ asset: 'bild', reason: 'more than 299 pixels (maxImagePixels)' });
+    await expect(readPng(encodePng(RGB), 'bild', () => {}, { maxPixels: 200 })).resolves.toEqual({ width: 20, height: 10 });
+  });
+
+  it('reserves its pixels after the structure is checked and before the image data is decompressed', async () => {
+    const reserved: number[] = [];
+    await readPng(encodePng(RGB), 'bild', () => {}, { reserve: (pixels) => reserved.push(pixels) });
+    expect(reserved).toEqual([200]);
+    const damaged = concat([PNG_SIGNATURE, chunk('IHDR', ihdr(30, 10, 8, 2)), chunk('IDAT', Uint8Array.of(1, 2, 3)), chunk('IEND')]);
+    const stop = new RenderError('LIMIT_EXCEEDED', 'too many pixels');
+    await expect(readPng(damaged, 'bild', () => {}, { reserve: () => { throw stop; } })).rejects.toBe(stop);
+    const truncated = concat([PNG_SIGNATURE, chunk('IHDR', ihdr(30, 10, 8, 2)), chunk('IDAT', Uint8Array.of(1, 2, 3))]);
+    expect(await refusal(truncated)).toBe('missing IEND');
   });
 
   it('refuses a file that is not a PNG', async () => {

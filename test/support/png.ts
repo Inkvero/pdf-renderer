@@ -126,3 +126,17 @@ export function encodePng(spec: PngSpec): Uint8Array {
   parts.push(chunk('IDAT', deflateSync(rawData(spec))), chunk('IEND'));
   return concat(parts);
 }
+
+/**
+ * A large 8-bit PNG without a palette, made quickly: every row the same gradient, offset by its row
+ * number. `seed` changes the samples, so that images of the same size can differ.
+ */
+export function encodeLargePng(width: number, height: number, colorType: 0 | 2 | 4 | 6, seed = 0): Uint8Array {
+  const rowBytes = width * CHANNELS[colorType]!;
+  const raw = new Uint8Array(height * (rowBytes + 1));
+  for (let y = 0; y < height; y += 1) {
+    const at = y * (rowBytes + 1);
+    for (let i = 0; i < rowBytes; i += 1) raw[at + 1 + i] = (i + y + seed * 37) & 0xff;
+  }
+  return concat([PNG_SIGNATURE, chunk('IHDR', ihdr(width, height, 8, colorType)), chunk('IDAT', deflateSync(raw)), chunk('IEND')]);
+}

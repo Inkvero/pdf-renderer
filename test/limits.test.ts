@@ -37,7 +37,7 @@ import { readSvg } from '../src/svg.ts';
 import type { Block, PageSetup } from '../src/tree.ts';
 import { PdfkitWriter } from '../src/writer-pdfkit.ts';
 import { basicFixture } from './support/fixtures.ts';
-import { encodePng } from './support/png.ts';
+import { PNG_SIGNATURE, chunk, concat, encodeLargePng, encodePng, ihdr } from './support/png.ts';
 
 type Assets = NonNullable<RenderOptions['assets']>;
 
@@ -139,7 +139,7 @@ describe('render options', () => {
     ['true', true],
     ['Infinity', Number.POSITIVE_INFINITY],
   ])('refuses %s as any limit', async (_name, value) => {
-    for (const key of ['maxPages', 'maxInputBytes', 'maxGradientStops', 'maxGradients']) {
+    for (const key of ['maxPages', 'maxInputBytes', 'maxGradientStops', 'maxGradients', 'maxImagePixels', 'maxDocumentImagePixels']) {
       const error = await errorOf(() => render(doc, { fonts, limits: { [key]: value } as never }));
       expect(error.code).toBe('DOCUMENT_INVALID');
       expect(error.details).toEqual({ path: `limits.${key}` });
@@ -147,7 +147,14 @@ describe('render options', () => {
   });
 
   it('leaves undefined limits at their defaults', async () => {
-    const limits = { maxPages: undefined, maxInputBytes: undefined, maxGradientStops: undefined, maxGradients: undefined };
+    const limits = {
+      maxPages: undefined,
+      maxInputBytes: undefined,
+      maxGradientStops: undefined,
+      maxGradients: undefined,
+      maxImagePixels: undefined,
+      maxDocumentImagePixels: undefined,
+    };
     await expect(render(doc, { fonts, limits })).resolves.toBeDefined();
   });
 
@@ -631,6 +638,63 @@ describe('maxPages', () => {
     expect(codes.has('LIMIT_EXCEEDED')).toBe(true);
     // Most generated documents lay out; the rest fail the same way both ways.
     expect(laidOut).toBeGreaterThan(12);
+  });
+});
+
+describe('image pixels', () => {
+  const imageBlock = (asset: string): Block => image({ asset, maxWidth: 100, maxHeight: 50, alt: 'Bild' });
+  /** A PNG header that claims `width` by `height` pixels, with image data that is not even compressed. */
+  const claimed = (width: number, height: number): Uint8Array =>
+    concat([PNG_SIGNATURE, chunk('IHDR', ihdr(width, height, 8, 6)), chunk('IDAT', Uint8Array.of(1, 2, 3)), chunk('IEND')]);
+
+  it('accepts a 2048 by 2048 logo and ten 800 by 300 signatures with the default limits', { timeout: 60_000 }, async () => {
+    const assets: Assets = { logo: { type: 'png', data: encodeLargePng(2048, 2048, 6) } };
+    for (let i = 0; i < 10; i += 1) assets[`signature${i}`] = { type: 'png', data: encodeLargePng(800, 300, 6, i + 1) };
+    const content = Object.keys(assets).map(imageBlock);
+    const result = await render(documentOf(content, { height: 2000 }), { fonts, assets });
+    expect(result.pageCount).toBe(1);
+  });
+
+  it('refuses an image with more than 2048 by 2048 pixels by default, before reading its image data', async () => {
+    const error = await errorOf(() => render(documentOf([imageBlock('logo')]), { fonts, assets: { logo: { type: 'png', data: claimed(2049, 2048) } } }));
+    expect(error.code).toBe('ASSET_INVALID');
+    expect(error.details).toEqual({ asset: 'logo', reason: 'more than 4194304 pixels (maxImagePixels)' });
+  });
+
+  it('takes maxImagePixels from the caller', async () => {
+    const assets: Assets = { stamp: { type: 'png', data: stampPng } };
+    await expect(render(documentOf([imageBlock('stamp')]), { fonts, assets, limits: { maxImagePixels: 200 } })).resolves.toBeDefined();
+    const error = await errorOf(() => render(documentOf([imageBlock('stamp')]), { fonts, assets, limits: { maxImagePixels: 199 } }));
+    expect(error.code).toBe('ASSET_INVALID');
+    expect(error.details).toEqual({ asset: 'stamp', reason: 'more than 199 pixels (maxImagePixels)' });
+  });
+
+  it('counts the pixels of every distinct PNG asset, used or not, against maxDocumentImagePixels', async () => {
+    const other = encodePng({ width: 20, height: 10, colorType: 2, pixel: (x, y) => [x, y, 0] });
+    const doc = documentOf([imageBlock('stamp')]);
+    const limits = { maxDocumentImagePixels: 399 };
+    // The same bytes under two names are one image.
+    const same: Assets = { stamp: { type: 'png', data: stampPng }, copy: { type: 'png', data: stampPng.slice() } };
+    await expect(render(doc, { fonts, assets: same, limits })).resolves.toBeDefined();
+    const two: Assets = { stamp: { type: 'png', data: stampPng }, unused: { type: 'png', data: other } };
+    await expect(render(doc, { fonts, assets: two, limits: { maxDocumentImagePixels: 400 } })).resolves.toBeDefined();
+    const error = await errorOf(() => render(doc, { fonts, assets: two, limits }));
+    expect(error.code).toBe('LIMIT_EXCEEDED');
+    expect(error.details).toEqual({ limit: 'maxDocumentImagePixels', value: 399 });
+  });
+
+  it('refuses a third distinct 2048 by 2048 image by default before reading its image data', { timeout: 60_000 }, async () => {
+    const first = encodeLargePng(2048, 2048, 0);
+    const assets: Assets = {
+      first: { type: 'png', data: first },
+      // The same bytes again are the same image.
+      again: { type: 'png', data: first.slice() },
+      second: { type: 'png', data: encodeLargePng(2048, 2047, 0) },
+      third: { type: 'png', data: claimed(2048, 2048) },
+    };
+    const error = await errorOf(() => render(documentOf([p('Text')]), { fonts, assets }));
+    expect(error.code).toBe('LIMIT_EXCEEDED');
+    expect(error.details).toEqual({ limit: 'maxDocumentImagePixels', value: 8_388_608 });
   });
 });
 

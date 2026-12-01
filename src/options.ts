@@ -10,6 +10,8 @@ export interface LimitValues {
   maxInputBytes: number;
   maxGradientStops: number;
   maxGradients: number;
+  maxImagePixels: number;
+  maxDocumentImagePixels: number;
 }
 
 export const DEFAULT_LIMITS: LimitValues = {
@@ -17,6 +19,8 @@ export const DEFAULT_LIMITS: LimitValues = {
   maxInputBytes: 8_000_000,
   maxGradientStops: 20_000,
   maxGradients: 3_000,
+  maxImagePixels: 2048 * 2048,
+  maxDocumentImagePixels: 2 * 2048 * 2048,
 };
 
 /** The most fonts a render takes. */
