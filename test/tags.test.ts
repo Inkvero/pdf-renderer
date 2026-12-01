@@ -9,7 +9,7 @@ import {
   box, checkbox, grid, group, heading, image, line, pageBreak, pageCount, pageNumber, paragraph, placed, qr, render, section, spacer, table,
 } from '../src/index.ts';
 import type { DocumentNode, RenderResult } from '../src/index.ts';
-import { checkPdf } from './support/checks.ts';
+import { checkPdf, need } from './support/checks.ts';
 import { basicFixture } from './support/fixtures.ts';
 import { encodePng } from './support/png.ts';
 import { flatten, pdfinfoStructTypes, readPdf } from './support/struct.ts';
@@ -280,9 +280,8 @@ describe('tag structure and metadata', { timeout: 120_000 }, () => {
     expect(mark.lookup(PDFName.of('Marked'), PDFBool)).toBe(PDFBool.True);
   });
 
-  it('is read the same way by poppler', async () => {
-    const types = await pdfinfoStructTypes(result.pdf);
-    if (types === null) return;
+  it('is read the same way by poppler', async ({ skip }) => {
+    const types = need(await pdfinfoStructTypes(result.pdf), skip, 'pdfinfo');
     expect(types).toEqual(all.map((node) => node.type));
   });
 

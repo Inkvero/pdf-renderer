@@ -11,7 +11,7 @@ import { letter } from '../examples/letter.ts';
 import type { Example } from '../examples/files.ts';
 import { render } from '../src/index.ts';
 import type { Block, RenderResult } from '../src/index.ts';
-import { checkPdf, rasterize } from './support/checks.ts';
+import { checkPdf, need, rasterize } from './support/checks.ts';
 import { flatten, readPdf } from './support/struct.ts';
 
 const fonts = loadFonts();
@@ -60,7 +60,7 @@ const readQr = async (pdf: Uint8Array, page: number): Promise<string | null> => 
 describe.each(CASES)('example $name', { timeout: 120_000 }, (c) => {
   let example: Example;
   let result: RenderResult;
-  let text: string;
+  let text: string | null;
 
   beforeAll(async () => {
     example = c.build();
@@ -80,20 +80,18 @@ describe.each(CASES)('example $name', { timeout: 120_000 }, (c) => {
     expect(Buffer.from(second.pdf).equals(Buffer.from(result.pdf))).toBe(true);
   });
 
-  it('holds its heading and the last row in the extracted text', () => {
-    // Empty only when poppler is missing outside CI.
-    if (text === '') return;
-    expect(text).toContain(c.heading);
-    expect(text).toMatch(new RegExp(c.last.map(escape).join('[ \\t]+')));
+  it('holds its heading and the last row in the extracted text', ({ skip }) => {
+    const extracted = need(text, skip, 'pdftotext');
+    expect(extracted).toContain(c.heading);
+    expect(extracted).toMatch(new RegExp(c.last.map(escape).join('[ \\t]+')));
   });
 
   const { qrPage } = c;
   if (qrPage !== undefined) {
-    it('has a QR code that reads back as its payload', async () => {
+    it('has a QR code that reads back as its payload', async ({ skip }) => {
       const [block] = qrBlocks(example.document.content);
       expect(block).toBeDefined();
-      const read = await readQr(result.pdf, qrPage);
-      if (read !== null) expect(read).toBe(block!.payload);
+      expect(need(await readQr(result.pdf, qrPage), skip, 'pdftoppm')).toBe(block!.payload);
     });
   }
 });

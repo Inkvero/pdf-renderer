@@ -32,12 +32,13 @@ jobs:
         run: npm ci
 
       # Poppler (pdftotext, pdfinfo, pdftoppm) and the veraPDF validator let
-      # the tests check the written files with independent tools.
+      # the tests check the written files with independent tools. The veraPDF
+      # image is pinned by digest in test/support/verapdf-image.txt.
       - name: Test tools
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends poppler-utils
-          docker pull verapdf/cli
+          docker pull "$(cat test/support/verapdf-image.txt)"
 
       - name: Typecheck
         run: npm run typecheck

@@ -10,7 +10,7 @@ import type { Item, LaidOut, Page } from '../src/layout/items.ts';
 import { paginate } from '../src/layout/paginate.ts';
 import type { Block, Column, DocumentNode, PageSetup } from '../src/tree.ts';
 import { validateDocument } from '../src/validate.ts';
-import { checkPdf } from './support/checks.ts';
+import { checkPdf, need } from './support/checks.ts';
 import { basicFixture } from './support/fixtures.ts';
 
 type TextItem = Extract<Item, { kind: 'text' }>;
@@ -465,17 +465,16 @@ describe('grid', () => {
 });
 
 describe('render, tables', () => {
-  it('writes a valid PDF for a table with a header, an empty header cell and no rows', { timeout: 60_000 }, async () => {
+  it('writes a valid PDF for a table with a header, an empty header cell and no rows', { timeout: 60_000 }, async ({ skip }) => {
     const result = await render(
       documentOf([table({ columns: [{ auto: true }, { fr: 1 }], header: [[p('Bezeichnung'), p('')]], rows: [] })]),
       { fonts },
     );
     expect(result.pageCount).toBe(1);
-    const { text } = await checkPdf(result.pdf);
-    if (text !== '') expect(text).toContain('Bezeichnung');
+    expect(need((await checkPdf(result.pdf)).text, skip, 'pdftotext')).toContain('Bezeichnung');
   });
 
-  it('writes a valid multi-page PDF with a ruled table, an empty cell and a grid', { timeout: 60_000 }, async () => {
+  it('writes a valid multi-page PDF with a ruled table, an empty cell and a grid', { timeout: 60_000 }, async ({ skip }) => {
     const rows = bodyRows(30);
     rows[4] = [p('Posten 5'), p('')];
     const result = await render(
@@ -489,14 +488,13 @@ describe('render, tables', () => {
     expect(result.pageCount).toBeGreaterThan(2);
     const { text, pageCount: pages } = await checkPdf(result.pdf);
     expect(pages).toBe(result.pageCount);
-    if (text !== '') {
-      const perPage = text.split('\f').slice(0, pages);
-      for (const page of perPage) expect(page.match(/Posten\s+Betrag/g)).toHaveLength(1);
-      expect(text).toContain('Rechnung');
-    }
+    const extracted = need(text, skip, 'pdftotext');
+    const perPage = extracted.split('\f').slice(0, pages);
+    for (const page of perPage) expect(page.match(/Posten\s+Betrag/g)).toHaveLength(1);
+    expect(extracted).toContain('Rechnung');
   });
 
-  it('writes a valid PDF with a grid inside a table cell and a grid in the footer', { timeout: 60_000 }, async () => {
+  it('writes a valid PDF with a grid inside a table cell and a grid in the footer', { timeout: 60_000 }, async ({ skip }) => {
     const footer = {
       offset: 4,
       content: [
@@ -511,10 +509,8 @@ describe('render, tables', () => {
       documentOf([table({ columns: [{ auto: true }, { fr: 1 }], header: [[p('Angaben'), p('Hinweis')]], rows: [[inner, p('Lieferung im Dezember.')]] })], { footer }),
       { fonts },
     );
-    const { text } = await checkPdf(result.pdf);
-    if (text !== '') {
-      expect(text).toContain('Seite 1 von 1');
-      expect(text).toContain('Menge');
-    }
+    const text = need((await checkPdf(result.pdf)).text, skip, 'pdftotext');
+    expect(text).toContain('Seite 1 von 1');
+    expect(text).toContain('Menge');
   });
 });

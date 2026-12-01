@@ -2,13 +2,47 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { execFile } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { PDFDocument } from 'pdf-lib';
+import { PDFArray, PDFDict, PDFDocument, PDFName, PDFStream } from 'pdf-lib';
 
-/** Name tokens that must never occur in a written PDF. */
-const REFUSED = ['/JavaScript', '/JS', '/Launch', '/EmbeddedFile', '/SubmitForm', '/ImportData', '/RichMedia', '/XFA'];
+/** PDF names that must never occur in a written PDF. */
+const REFUSED = new Set(['JavaScript', 'JS', 'Launch', 'EmbeddedFile', 'SubmitForm', 'ImportData', 'RichMedia', 'XFA']);
+
+/**
+ * The veraPDF image, pinned by digest. The CI workflows pull the same reference from this file, so it is
+ * set in one place.
+ */
+const VERAPDF_IMAGE = readFileSync(new URL('./verapdf-image.txt', import.meta.url), 'utf8').trim();
+
+/**
+ * Every name in the objects of the file, keys and values, as a PDF reader parses them: dictionaries,
+ * arrays and the dictionaries of streams. The bodies of streams are not looked at: compressed data is
+ * binary and holds any byte sequence by chance, the bytes of a refused name too, without being a name.
+ */
+const namesOf = (pdf: PDFDocument): Set<string> => {
+  const names = new Set<string>();
+  const visit = (value: unknown): void => {
+    if (value instanceof PDFName) names.add(value.decodeText());
+    else if (value instanceof PDFArray) for (const item of value.asArray()) visit(item);
+    else if (value instanceof PDFDict) {
+      for (const [key, item] of value.entries()) {
+        names.add(key.decodeText());
+        visit(item);
+      }
+    } else if (value instanceof PDFStream) visit(value.dict);
+  };
+  for (const [, object] of pdf.context.enumerateIndirectObjects()) visit(object);
+  return names;
+};
+
+/** The refused names among the parsed objects of a PDF, in the order of `REFUSED`. */
+export const refusedNames = async (pdf: Uint8Array): Promise<string[]> => {
+  const names = namesOf(await PDFDocument.load(pdf));
+  return [...REFUSED].filter((name) => names.has(name));
+};
 
 interface Output {
   stdout: string;
@@ -72,29 +106,26 @@ const fail = (what: string, { stdout, stderr }: Output = { stdout: '', stderr: '
 
 /**
  * Checks a written PDF with independent tools and throws with the tool output when a check fails:
- * veraPDF validates PDF/A-2a, no refused name token occurs, poppler reports it tagged with every font
- * embedded, subset and with a Unicode map (and at least one font when there is text), and pdf-lib loads it and copies its pages.
- * Returns the `pdftotext -layout` text and the page count.
+ * veraPDF validates PDF/A-2a, no refused name occurs among the parsed objects, poppler reports it tagged
+ * with every font embedded, subset and with a Unicode map (and at least one font when there is text), and
+ * pdf-lib loads it and copies its pages. Returns the `pdftotext -layout` text, or `null` when pdftotext is
+ * missing outside CI, and the page count.
  */
-export async function checkPdf(pdf: Uint8Array): Promise<{ text: string; pageCount: number }> {
-  const bytes = Buffer.from(pdf.buffer, pdf.byteOffset, pdf.byteLength).toString('latin1');
-  for (const token of REFUSED) {
-    if (bytes.includes(token)) fail(`the refused name token ${token} occurs in the file`);
-  }
-
+export async function checkPdf(pdf: Uint8Array): Promise<{ text: string | null; pageCount: number }> {
+  for (const name of await refusedNames(pdf)) fail(`the refused name /${name} occurs in the file`);
   const copy = await PDFDocument.create();
   const loaded = await PDFDocument.load(pdf);
   const pages = await copy.copyPages(loaded, loaded.getPageIndices());
   for (const page of pages) copy.addPage(page);
   await copy.save();
   let pageCount = loaded.getPageCount();
-  let text = '';
+  let text: string | null = null;
 
   await withPdfFile(pdf, async (dir, file) => {
     await withTool('veraPDF', async () => {
       const output = await run('docker', [
         'run', '--rm', '--platform', 'linux/amd64', '-v', `${dir}:/data:ro`,
-        'verapdf/cli:latest', '--flavour', '2a', '--format', 'text', '/data/document.pdf',
+        VERAPDF_IMAGE, '--flavour', '2a', '--format', 'text', '/data/document.pdf',
       ], true);
       if (!output.stdout.split('\n').some((line) => line.startsWith('PASS'))) fail('veraPDF does not report PASS', output);
     });
@@ -116,7 +147,7 @@ export async function checkPdf(pdf: Uint8Array): Promise<{ text: string; pageCou
       const output = await run('pdffonts', [file]);
       const { stdout } = output;
       const rows = stdout.split('\n').slice(2).filter((line) => line.trim() !== '');
-      if (rows.length === 0 && text.trim() !== '') fail('pdffonts lists no fonts for a page with text', output);
+      if (rows.length === 0 && (text ?? '').trim() !== '') fail('pdffonts lists no fonts for a page with text', output);
       for (const row of rows) {
         // name type encoding emb sub uni object ID; the type may contain spaces, so read from the right.
         const cols = row.trim().split(/\s+/);
@@ -129,6 +160,15 @@ export async function checkPdf(pdf: Uint8Array): Promise<{ text: string; pageCou
   });
 
   return { text, pageCount };
+}
+
+/**
+ * The output of a tool that may be missing. In CI a missing tool has already failed the test; elsewhere the
+ * rest of the test is skipped, by name, so that its assertions never pass without having run.
+ */
+export function need<T>(value: T | null, skip: (note: string) => never, tool: string): T {
+  if (value === null) skip(`${tool} is not installed`);
+  return value;
 }
 
 export interface WordBox {

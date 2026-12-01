@@ -24,7 +24,7 @@ import type { Item, LaidOut, Page } from '../src/layout/items.ts';
 import { paginate } from '../src/layout/paginate.ts';
 import type { Block, DocumentNode, PageSetup } from '../src/tree.ts';
 import { validateDocument } from '../src/validate.ts';
-import { checkPdf, withPdfFile } from './support/checks.ts';
+import { checkPdf, need, withPdfFile } from './support/checks.ts';
 import { basicFixture } from './support/fixtures.ts';
 
 type TextItem = Extract<Item, { kind: 'text' }>;
@@ -513,7 +513,7 @@ describe('validateDocument, bands', () => {
 });
 
 describe('render, pagination', () => {
-  it('writes a valid three-page PDF with footers, a Turkish section and a paragraph over two pages', { timeout: 60_000 }, async () => {
+  it('writes a valid three-page PDF with footers, a Turkish section and a paragraph over two pages', { timeout: 60_000 }, async ({ skip }) => {
     const document = documentOf(
       [
         ...fillers(9),
@@ -529,21 +529,17 @@ describe('render, pagination', () => {
     );
     const result = await render(document, { fonts });
     expect(result.pageCount).toBe(4);
+    expect(Buffer.from(result.pdf).toString('latin1')).toContain('/Lang (tr)');
     const { text, pageCount: pages } = await checkPdf(result.pdf);
     expect(pages).toBe(4);
-    if (text !== '') {
-      const perPage = text.split('\f');
-      expect(perPage[1]).toMatch(/Seite 2 von 4/);
-      expect(perPage[2]).toContain('İstanbul’da');
-    }
+    const perPage = need(text, skip, 'pdftotext').split('\f');
+    expect(perPage[1]).toMatch(/Seite 2 von 4/);
+    expect(perPage[2]).toContain('İstanbul’da');
 
-    const struct = await structOf(result.pdf);
-    if (struct !== null) {
-      // 9 fillers, the paragraph over two pages, one in the section, the last one: 12 P elements, not 13.
-      expect(struct.match(/^\s*P\b/gm)).toHaveLength(12);
-      expect(struct).toMatch(/^\s*Sect$/m);
-    }
-    expect(Buffer.from(result.pdf).toString('latin1')).toContain('/Lang (tr)');
+    const struct = need(await structOf(result.pdf), skip, 'pdfinfo');
+    // 9 fillers, the paragraph over two pages, one in the section, the last one: 12 P elements, not 13.
+    expect(struct.match(/^\s*P\b/gm)).toHaveLength(12);
+    expect(struct).toMatch(/^\s*Sect$/m);
   });
 
   it('writes a valid one-page PDF for an empty document and for one empty paragraph', { timeout: 60_000 }, async () => {

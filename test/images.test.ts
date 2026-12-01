@@ -20,7 +20,7 @@ import { resolveAssets } from '../src/render.ts';
 import type { Block, PageSetup } from '../src/tree.ts';
 import { validateDocument } from '../src/validate.ts';
 import { PdfkitWriter } from '../src/writer-pdfkit.ts';
-import { checkPdf, rasterize } from './support/checks.ts';
+import { checkPdf, need, rasterize } from './support/checks.ts';
 import { basicFixture } from './support/fixtures.ts';
 import { encodePng } from './support/png.ts';
 import type { PngSpec } from './support/png.ts';
@@ -583,15 +583,13 @@ describe('render, QR read-back', () => {
     return new TextDecoder().decode(Uint8Array.from(code!.binaryData));
   };
 
-  it('reads back a short URL', { timeout: 30_000 }, async () => {
+  it('reads back a short URL', { timeout: 30_000 }, async ({ skip }) => {
     const payload = 'https://example.org/l/ABC123';
-    const read = await readBack(payload, 'M');
-    if (read !== null) expect(read).toBe(payload);
+    expect(need(await readBack(payload, 'M'), skip, 'pdftoppm')).toBe(payload);
   });
 
-  it('reads back an EPC069-12 payment payload of 8 lines', { timeout: 30_000 }, async () => {
+  it('reads back an EPC069-12 payment payload of 8 lines', { timeout: 30_000 }, async ({ skip }) => {
     const payload = ['BCD', '002', '1', 'SCT', 'BEISDEXXXXX', 'Beispiel Handwerk GmbH', 'DE00123456780000000000', 'EUR123.45'].join('\n');
-    const read = await readBack(payload, 'M');
-    if (read !== null) expect(read).toBe(payload);
+    expect(need(await readBack(payload, 'M'), skip, 'pdftoppm')).toBe(payload);
   });
 });
