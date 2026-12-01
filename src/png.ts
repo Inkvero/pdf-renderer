@@ -8,7 +8,8 @@
 //   wrong pixels become transparent;
 // - palette transparency below 8 bits per pixel: the alpha values are taken from the wrong pixels;
 // - palette transparency that does not list all entries of a 256-colour palette: entry 255 turns
-//   transparent.
+//   transparent;
+// - a suggested palette (`PLTE`) in a truecolour file: the image is drawn through the palette as if indexed.
 
 import { RenderError } from './errors.ts';
 
@@ -116,6 +117,9 @@ export async function readPng(data: Uint8Array, asset: string): Promise<{ width:
       }
       case 'PLTE':
         if (paletteEntries > 0 || imageData.length > 0 || length === 0 || length % 3 !== 0 || length / 3 > 256) refuse('invalid PLTE');
+        if (header!.colourType === 0 || header!.colourType === 4) refuse('invalid PLTE');
+        // The writer would draw the image through this palette as if it were indexed.
+        if (header!.colourType !== 3) refuse('a suggested palette (PLTE) in a truecolour PNG is not supported');
         paletteEntries = length / 3;
         break;
       case 'tRNS':

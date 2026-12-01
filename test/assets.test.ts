@@ -157,6 +157,19 @@ describe('readPng', () => {
     expect(await refusal(big)).toBe('larger than 8 MB');
   });
 
+  it('refuses a palette chunk outside palette images', async () => {
+    const plte = chunk('PLTE', Uint8Array.of(0, 0, 255, 255, 255, 255));
+    for (const colourType of [0, 4]) {
+      const head = chunk('IHDR', ihdr(2, 2, 8, colourType));
+      expect(await refusal(concat([PNG_SIGNATURE, head, plte, parts.idat, parts.iend]))).toBe('invalid PLTE');
+    }
+    // A suggested palette in a truecolour file would be drawn as if the image were indexed.
+    for (const spec of [RGB, RGBA]) {
+      const png = encodePng({ ...spec, palette: [[0, 0, 255], [255, 255, 255]] });
+      expect(await refusal(png)).toBe('a suggested palette (PLTE) in a truecolour PNG is not supported');
+    }
+  });
+
   it('refuses an invalid bit depth for the colour type', async () => {
     expect(await refusal(concat([PNG_SIGNATURE, chunk('IHDR', ihdr(2, 2, 16, 3)), parts.idat, parts.iend]))).toBe(
       'invalid bit depth or colour type',
