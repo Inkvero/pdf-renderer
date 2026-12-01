@@ -13,6 +13,7 @@ import {
   pageCount,
   pageNumber,
   paragraph,
+  placed,
   render,
   section,
   spacer,
@@ -215,6 +216,46 @@ describe('paginate, flow', () => {
     // The heading still goes with the block after the spacer when that one is pushed to the next page.
     const laidOut = lay([...fillers(10), tall, spacer(500), paragraph(['Absatz']), paragraph(['Ende'])]);
     expect(laidOut.pages.map(linesOf)).toEqual([fillers(10).map((_, i) => `Zeile ${i + 1}`), ['Titel', 'Absatz', 'Ende']]);
+  });
+
+  it('keeps a spacer with keep at the top of a page, so the text stays clear of a placed block', () => {
+    /** The top of the line box of the first line that reads `text`, from the top of the page. */
+    const topOf = (laidOut: LaidOut, text: string): number => {
+      for (const page of laidOut.pages) {
+        const item = textsOf(page).find((i) => i.text === text);
+        if (item) return item.baseline;
+      }
+      throw new Error(`no line ${text}`);
+    };
+    const window = placed({ x: 20, y: 20, width: 200, height: 80, content: [paragraph(['Adresse'])] });
+    // An ordinary spacer at the top of a page is dropped: the text runs under the placed block.
+    expect(topOf(lay([window, spacer(80), paragraph(['Text'])]), 'Text')).toBeLessThan(40);
+    // A kept one is not: the text starts below it.
+    const kept = lay([window, spacer(80, { keep: true }), paragraph(['Text'])]);
+    expect(kept.pages).toHaveLength(1);
+    expect(topOf(kept, 'Text')).toBeGreaterThan(100);
+    expect(topOf(kept, 'Text')).toBeLessThan(114);
+  });
+
+  it('keeps a spacer with keep at the top of the page after a page break', () => {
+    const laidOut = lay([paragraph(['Eins']), pageBreak(), spacer(50, { keep: true }), paragraph(['Zwei'])]);
+    expect(laidOut.pages.map(linesOf)).toEqual([['Eins'], ['Zwei']]);
+    const zwei = textsOf(laidOut.pages[1]!)[0]!;
+    expect(zwei.baseline).toBeGreaterThan(70);
+    expect(zwei.baseline).toBeLessThan(84);
+    // Without keep the spacer is dropped there, as before.
+    const dropped = lay([paragraph(['Eins']), pageBreak(), spacer(50), paragraph(['Zwei'])]);
+    expect(textsOf(dropped.pages[1]!)[0]!.baseline).toBeLessThan(34);
+  });
+
+  it('never drops a kept spacer, also not in a kept run or when it is taller than the page body', () => {
+    const run = group([paragraph(['Eins']), spacer(150, { keep: true }), paragraph(['Zwei'])], { keepTogether: true });
+    expect(layoutError(() => lay([run])).code).toBe('LAYOUT_IMPOSSIBLE');
+    const tall = layoutError(() => lay([paragraph(['Vorher']), spacer(500, { keep: true })]));
+    expect(tall.code).toBe('LAYOUT_IMPOSSIBLE');
+    expect(tall.details).toEqual({ path: 'content[1]' });
+    // The same run with an ordinary spacer gives up the spacer and fits.
+    expect(lay([group([paragraph(['Eins']), spacer(150), paragraph(['Zwei'])], { keepTogether: true })]).pages.map(linesOf)).toEqual([['Eins', 'Zwei']]);
   });
 
   it('drops the spacers of a kept run that is too tall only because of them', () => {

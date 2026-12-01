@@ -7,8 +7,8 @@ import type { DocumentNode } from './tree.ts';
 type Obj = Record<string, unknown>;
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const TEXT_KEYS = ['font', 'size', 'weight', 'italic', 'color', 'lineHeight', 'features', 'lang'];
-const PARAGRAPH_KEYS = [...TEXT_KEYS, 'align', 'spaceAfter', 'hyphenate'];
+const TEXT_KEYS = ['font', 'size', 'weight', 'italic', 'color', 'features', 'lang'];
+const PARAGRAPH_KEYS = [...TEXT_KEYS, 'lineHeight', 'align', 'spaceAfter', 'hyphenate'];
 const ALIGNS = ['left', 'right', 'center'];
 /** Levels of blocks inside each other: a block in a group in a box is three levels deep. */
 const MAX_NESTING = 64;
@@ -120,7 +120,6 @@ function textStyle(o: Obj, path: string): void {
   optional(o, 'weight', path, (v, p) => oneOf(v, p, [400, 600, 700]));
   optional(o, 'italic', path, bool);
   optional(o, 'color', path, color);
-  optional(o, 'lineHeight', path, size(true));
   optional(o, 'features', path, (v, p) => {
     array(v, p).forEach((f, i) => str(f, `${p}[${i}]`));
   });
@@ -129,6 +128,7 @@ function textStyle(o: Obj, path: string): void {
 
 function paragraphStyle(o: Obj, path: string): void {
   textStyle(o, path);
+  optional(o, 'lineHeight', path, size(true));
   optional(o, 'align', path, (v, p) => oneOf(v, p, ALIGNS));
   optional(o, 'spaceAfter', path, size(false));
   optional(o, 'hyphenate', path, bool);
@@ -170,10 +170,18 @@ function columns(value: unknown, path: string): void {
   });
 }
 
-/** `noPlaced` names the container that refuses a `placed` block, when there is one. */
-function blocks(value: unknown, path: string, enclosing: Enclosing, inCell: boolean, noPlaced?: string): void {
+/**
+ * Where a block stands: `noPlaced` names the container that refuses a `placed` block, and `noBreak` the one
+ * (a box or a placed block, which never split) that refuses a page break or a section, when there is one.
+ */
+interface Within {
+  noPlaced?: string;
+  noBreak?: string;
+}
+
+function blocks(value: unknown, path: string, enclosing: Enclosing, inCell: boolean, within: Within = {}): void {
   array(value, path).forEach((block, i) => {
-    block_(block, `${path}[${i}]`, enclosing, inCell, noPlaced);
+    block_(block, `${path}[${i}]`, enclosing, inCell, within);
   });
 }
 
@@ -184,25 +192,26 @@ function rowOfCells(value: unknown, path: string, enclosing: Enclosing, columnCo
     fail(path, `must have ${allowShort ? '1 to ' : ''}${columnCount} cells, one per column`);
   }
   row.forEach((cell, i) => {
-    block_(cell, `${path}[${i}]`, enclosing, true, 'a table or grid cell');
+    block_(cell, `${path}[${i}]`, enclosing, true, { noPlaced: 'a table or grid cell' });
   });
 }
 
 /** A block, at most `MAX_NESTING` levels deep, that is not one of the blocks enclosing it. */
-function block_(value: unknown, path: string, enclosing: Enclosing, inCell: boolean, noPlaced?: string): void {
+function block_(value: unknown, path: string, enclosing: Enclosing, inCell: boolean, within: Within): void {
   if (!isObject(value)) fail(path, 'must be an object');
   enclosing.checkpoint();
   if (enclosing.blocks.has(value)) fail(path, 'a block must not contain itself');
   if (enclosing.blocks.size >= MAX_NESTING) fail(path, `blocks must not be nested deeper than ${MAX_NESTING} levels`);
   enclosing.blocks.add(value);
   try {
-    blockFields(value, path, enclosing, inCell, noPlaced);
+    blockFields(value, path, enclosing, inCell, within);
   } finally {
     enclosing.blocks.delete(value);
   }
 }
 
-function blockFields(value: Obj, path: string, enclosing: Enclosing, inCell: boolean, noPlaced?: string): void {
+function blockFields(value: Obj, path: string, enclosing: Enclosing, inCell: boolean, within: Within): void {
+  const { noPlaced, noBreak } = within;
   if (!Object.hasOwn(value, 'type')) fail(join(path, 'type'), 'is required');
   const type = value.type;
   const typePath = join(path, 'type');
@@ -250,7 +259,7 @@ function blockFields(value: Obj, path: string, enclosing: Enclosing, inCell: boo
     }
     case 'box': {
       const o = object(value, path, ['type', 'content', 'stroke', 'radius', 'inset']);
-      blocks(required(o, 'content', path), join(path, 'content'), enclosing, inCell, noPlaced ?? 'a box');
+      blocks(required(o, 'content', path), join(path, 'content'), enclosing, inCell, { noPlaced: noPlaced ?? 'a box', noBreak: noBreak ?? 'a box' });
       optional(o, 'stroke', path, (v, p) => {
         const s = object(v, p, ['width', 'color']);
         num(required(s, 'width', p), join(p, 'width'), 0);
@@ -304,12 +313,12 @@ function blockFields(value: Obj, path: string, enclosing: Enclosing, inCell: boo
       num(required(o, 'height', path), join(path, 'height'), 0);
       optional(o, 'pages', path, (v, p) => oneOf(v, p, ['first', 'all']));
       if (noPlaced !== undefined) fail(path, `a placed block may not appear inside ${noPlaced}`);
-      blocks(required(o, 'content', path), join(path, 'content'), enclosing, inCell, 'a placed block');
+      blocks(required(o, 'content', path), join(path, 'content'), enclosing, inCell, { noPlaced: 'a placed block', noBreak: 'a placed block' });
       return;
     }
     case 'group': {
       const o = object(value, path, ['type', 'content', 'keepTogether', 'keepWithNext']);
-      blocks(required(o, 'content', path), join(path, 'content'), enclosing, inCell, noPlaced);
+      blocks(required(o, 'content', path), join(path, 'content'), enclosing, inCell, within);
       optional(o, 'keepTogether', path, bool);
       optional(o, 'keepWithNext', path, bool);
       return;
@@ -317,17 +326,20 @@ function blockFields(value: Obj, path: string, enclosing: Enclosing, inCell: boo
     case 'section': {
       const o = object(value, path, ['type', 'lang', 'content']);
       if (inCell) fail(path, 'a section may not appear inside a table or grid cell');
+      if (noBreak !== undefined) fail(path, `a section may not appear inside ${noBreak}`);
       optional(o, 'lang', path, (v, p) => str(v, p));
-      blocks(required(o, 'content', path), join(path, 'content'), enclosing, inCell, noPlaced);
+      blocks(required(o, 'content', path), join(path, 'content'), enclosing, inCell, within);
       return;
     }
     case 'pageBreak':
       object(value, path, ['type']);
       if (inCell) fail(path, 'a page break may not appear inside a table or grid cell');
+      if (noBreak !== undefined) fail(path, `a page break may not appear inside ${noBreak}`);
       return;
     case 'spacer': {
-      const o = object(value, path, ['type', 'height']);
+      const o = object(value, path, ['type', 'height', 'keep']);
       num(required(o, 'height', path), join(path, 'height'), 0);
+      optional(o, 'keep', path, bool);
       return;
     }
     default:

@@ -3,7 +3,8 @@
 
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { FontBook, RenderError } from '../src/index.ts';
+import { RenderError } from '../src/index.ts';
+import { FontBook } from '../src/fonts.ts';
 import type { FontInput } from '../src/index.ts';
 
 const load = (name: string): Uint8Array =>

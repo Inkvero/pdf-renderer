@@ -35,6 +35,7 @@ describe('builders', () => {
         margins: { top: mm(20), right: mm(20), bottom: mm(20), left: mm(20) },
         footer: { content: [paragraph(['Page ', pageNumber(), ' of ', pageCount()], { align: 'center' })] },
       },
+      style: { font: 'Inter' },
       content: [
         heading(1, ['Overview']),
         paragraph(['Plain and ', text('bold', { weight: 700 }), ' words.'], { spaceAfter: { em: 1 } }),
@@ -53,6 +54,7 @@ describe('builders', () => {
         section([group([paragraph(['Kept together'])], { keepTogether: true })], { lang: 'de' }),
         pageBreak(),
         spacer(12),
+        spacer(12, { keep: true }),
       ],
     };
     expect(validateDocument(doc)).toBe(doc);

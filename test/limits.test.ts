@@ -123,6 +123,16 @@ describe('render options', () => {
     expect(error.details).toEqual({ path: 'limits' });
   });
 
+  it.each([
+    ['limit', { limit: { maxPages: 0 } }],
+    ['timeoutMS', { timeoutMs: undefined, timeoutMS: 1 }],
+    ['font', { font: [] }],
+  ])('refuses the unknown option %s instead of ignoring it', async (key, extra) => {
+    const error = await errorOf(() => render(doc, { fonts, ...extra } as never));
+    expect(error.code).toBe('DOCUMENT_INVALID');
+    expect(error.details).toEqual({ path: `options.${key}` });
+  });
+
   it('refuses an unknown limit instead of falling back to a default', async () => {
     const error = await errorOf(() => render(doc, { fonts, limits: { maxPagez: 3 } as never }));
     expect(error.code).toBe('DOCUMENT_INVALID');

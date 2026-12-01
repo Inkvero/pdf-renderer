@@ -122,22 +122,28 @@ export function invoice(): Example {
         'Rechnung. Die Beträge sind in Euro angegeben.',
       ]),
       // The header row is drawn again on every page the table continues on; rows never split. The last
-      // three rows stay together, so the table never ends with a single row on a page of its own.
-      table({
-        columns: [{ auto: true }, { fr: 1 }, { auto: true, align: 'right' }, { auto: true, align: 'right' }, { auto: true, align: 'right' }],
-        header: [
-          ['Datum', 'Leistung', 'Menge', 'Einzelpreis', 'Betrag'].map((label) => paragraph([label], { weight: 600 })),
+      // three rows stay together, so the table never ends with a single row on a page of its own, and the
+      // group keeps them on the same page as the totals.
+      group(
+        [
+          table({
+            columns: [{ auto: true }, { fr: 1 }, { auto: true, align: 'right' }, { auto: true, align: 'right' }, { auto: true, align: 'right' }],
+            header: [
+              ['Datum', 'Leistung', 'Menge', 'Einzelpreis', 'Betrag'].map((label) => paragraph([label], { weight: 600 })),
+            ],
+            rows: rows.map((item) => [
+              paragraph([date(item)], figures),
+              paragraph([item.service]),
+              paragraph([String(item.quantity)], figures),
+              paragraph([euros(item.price)], figures),
+              paragraph([euros(item.quantity * item.price)], figures),
+            ]),
+            rules: true,
+            keepLastRows: 3,
+          }),
         ],
-        rows: rows.map((item) => [
-          paragraph([date(item)], figures),
-          paragraph([item.service]),
-          paragraph([String(item.quantity)], figures),
-          paragraph([euros(item.price)], figures),
-          paragraph([euros(item.quantity * item.price)], figures),
-        ]),
-        rules: true,
-        keepLastRows: 3,
-      }),
+        { keepWithNext: true },
+      ),
       // The totals as one unit: they move to the next page together.
       group(
         [

@@ -14,8 +14,8 @@ export type ResolvedStyle = Required<Omit<ParagraphStyle, 'lang' | 'features'>> 
 /** A block that carries paragraph style. */
 export type StyledBlock = ParagraphStyle & ({ type: 'paragraph' } | { type: 'heading'; level: 1 | 2 });
 
-const TEXT_KEYS = ['font', 'size', 'weight', 'italic', 'color', 'lineHeight', 'features', 'lang'] as const;
-const PARAGRAPH_KEYS = [...TEXT_KEYS, 'align', 'spaceAfter', 'hyphenate'] as const;
+const TEXT_KEYS = ['font', 'size', 'weight', 'italic', 'color', 'features', 'lang'] as const;
+const PARAGRAPH_KEYS = [...TEXT_KEYS, 'lineHeight', 'align', 'spaceAfter', 'hyphenate'] as const;
 
 const HEADING = {
   1: { scale: 1.4, weight: 700 },

@@ -11,7 +11,6 @@ export interface TextStyle {
   italic?: boolean;
   /** `#rrggbb` */
   color?: string;
-  lineHeight?: Size;
   features?: string[];
   lang?: string;
 }
@@ -19,6 +18,8 @@ export interface TextStyle {
 export type Inline = string | ({ text: string } & TextStyle) | { pageNumber: true } | { pageCount: true };
 
 export interface ParagraphStyle extends TextStyle {
+  /** The height of each line; `{ em }` is relative to the largest font size on the line. */
+  lineHeight?: Size;
   align?: 'left' | 'right' | 'center';
   spaceAfter?: Size;
   hyphenate?: boolean;
@@ -67,7 +68,12 @@ export type Block =
   | { type: 'group'; content: Block[]; keepTogether?: boolean; keepWithNext?: boolean }
   | { type: 'section'; lang?: string; content: Block[] }
   | { type: 'pageBreak' }
-  | { type: 'spacer'; height: number };
+  | {
+      type: 'spacer';
+      height: number;
+      /** Never dropped, not at the top of a page and not in a run kept together. Default `false`. */
+      keep?: boolean;
+    };
 
 /**
  * A header or footer, laid out on every page in the width of the page body as a pagination artifact.
@@ -103,6 +109,7 @@ export interface DocumentNode {
     templateVersion?: string;
   };
   page: PageSetup;
-  style?: ParagraphStyle;
+  /** The default style of all text; `font` is required. */
+  style: ParagraphStyle & { font: string };
   content: Block[];
 }

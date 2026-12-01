@@ -147,6 +147,39 @@ describe('validateDocument', () => {
     expect(() => validateDocument(doc)).not.toThrow();
   });
 
+  it('refuses a page break or a section inside a box or a placed block, also through a group', () => {
+    const para = { type: 'paragraph', content: ['x'] };
+    const at = { x: 0, y: 0, width: 100, height: 100 };
+    const doc = base();
+    doc.content = [{ type: 'box', content: [para, { type: 'pageBreak' }] }];
+    expect(pathOf(doc)).toBe('content[0].content[1]');
+    doc.content = [{ type: 'box', content: [{ type: 'group', content: [{ type: 'section', content: [para] }] }] }];
+    expect(pathOf(doc)).toBe('content[0].content[0].content[0]');
+    doc.content = [{ type: 'placed', ...at, content: [{ type: 'pageBreak' }] }];
+    expect(pathOf(doc)).toBe('content[0].content[0]');
+    doc.content = [{ type: 'section', content: [{ type: 'placed', ...at, content: [{ type: 'group', content: [{ type: 'section', content: [] }] }] }] }];
+    expect(pathOf(doc)).toBe('content[0].content[0].content[0].content[0]');
+    doc.content = [{ type: 'group', content: [{ type: 'section', content: [para, { type: 'pageBreak' }] }] }];
+    expect(() => validateDocument(doc)).not.toThrow();
+  });
+
+  it('checks the keep field of a spacer', () => {
+    const doc = base();
+    doc.content = [{ type: 'spacer', height: 10, keep: 'yes' }];
+    expect(pathOf(doc)).toBe('content[0].keep');
+    doc.content = [{ type: 'spacer', height: 10, keep: true }, { type: 'spacer', height: 10, keep: false }];
+    expect(() => validateDocument(doc)).not.toThrow();
+  });
+
+  it('refuses a line height on a text run, and keeps it on paragraphs, headings and the document style', () => {
+    const doc = base();
+    doc.content = [{ type: 'paragraph', content: [{ text: 'x', lineHeight: 12 }] }];
+    expect(pathOf(doc)).toBe('content[0].content[0].lineHeight');
+    doc.content = [{ type: 'heading', level: 1, content: ['x'], lineHeight: 20 }];
+    doc.style = { font: 'Inter', lineHeight: { em: 1.2 } };
+    expect(() => validateDocument(doc)).not.toThrow();
+  });
+
   it('rejects sparse arrays', () => {
     const doc = base();
     doc.content = new Array(3);

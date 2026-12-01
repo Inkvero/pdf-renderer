@@ -81,8 +81,8 @@ export function letter(): Example {
     },
     style: { font: 'Inter', size: 10, lineHeight: 14, spaceAfter: 7, hyphenate: true },
     content: [
-      // The address window of a DL window envelope, measured from the top left corner of the page. A placed
-      // block takes no space in the flow ...
+      // The address window of a DL window envelope, measured from the top left corner of the page, and the
+      // information block to its right. Placed blocks take no space in the flow ...
       placed({
         x: mm(25),
         y: mm(47),
@@ -93,20 +93,21 @@ export function letter(): Example {
           paragraph(['Frau\nJohanna Beispiel\nBeispielgasse 12/7\n9999 Musterort'], { size: 10, lineHeight: 13 }),
         ],
       }),
-      // ... so the flow keeps clear of it with a fixed column of the same height, and the information
-      // block sits beside it.
-      grid({
-        columns: [{ width: mm(100) }, { fr: 1 }],
-        cells: [
-          [
-            spacer(mm(45)),
-            paragraph(
-              ['Ihre Ansprechpartnerin\n', text('Erika Musterfrau', { weight: 600 }), '\nerika.musterfrau@example.org\nSprechzeiten Mo–Do 9–12 Uhr'],
-              { size: 8, lineHeight: 11 },
-            ),
-          ],
+      placed({
+        x: mm(125),
+        y: mm(47),
+        width: mm(65),
+        height: mm(40),
+        content: [
+          paragraph(
+            ['Ihre Ansprechpartnerin\n', text('Erika Musterfrau', { weight: 600 }), '\nerika.musterfrau@example.org\nSprechzeiten Mo–Do 9–12 Uhr'],
+            { size: 8, lineHeight: 11 },
+          ),
         ],
       }),
+      // ... so a kept spacer holds the text of the first page below them. An ordinary spacer would be dropped
+      // here, at the top of the page.
+      spacer(mm(45), { keep: true }),
       paragraph(['Musterort, 1. Dezember 2026'], { align: 'right' }),
       heading(1, ['Betriebskostenabrechnung 2026']),
       paragraph(['Sehr geehrte Frau Beispiel,']),

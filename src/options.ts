@@ -75,6 +75,9 @@ const isPlain = (value: unknown): value is Record<string, unknown> => {
   return prototype === Object.prototype || prototype === null;
 };
 
+/** The fields of the options; any other key is refused, so that a misspelt one cannot drop a bound. */
+const OPTION_KEYS = ['fonts', 'assets', 'signal', 'timeoutMs', 'limits'];
+
 const tooMany = (limit: 'maxFonts' | 'maxAssets', value: number): RenderError =>
   new RenderError('LIMIT_EXCEEDED', `more than ${value} ${limit === 'maxFonts' ? 'fonts' : 'assets'}`, { limit, value });
 
@@ -237,7 +240,7 @@ function readAssets(value: unknown, budget: ByteBudget): Record<string, AssetInp
 }
 
 /**
- * Reads the options once, in this order: the signal (an aborted one stops here with `ABORTED`), the time
+ * Refuses keys other than the five options, then reads the options once, in this order: the signal (an aborted one stops here with `ABORTED`), the time
  * limit, the limits, then the fonts and the assets, whose counts are bounded before any entry is read and
  * whose bytes are counted against `maxInputBytes` before they are copied. Nothing after this reads the
  * caller's objects again, except `signal.aborted`. Whatever cannot be read is `DOCUMENT_INVALID` with the
@@ -247,6 +250,9 @@ export function readOptions(options: unknown): OptionsSnapshot {
   const ok = read('options', () => isPlain(options));
   if (!ok) throw invalid('options', 'must be a plain object');
   const o = options as Record<string, unknown>;
+  for (const key of read('options', () => Object.keys(o))) {
+    if (!OPTION_KEYS.includes(key)) throw invalid(`options.${key}`, 'unknown option');
+  }
   const signal = readSignal(read('signal', () => o.signal));
   const timeoutMs = readTimeout(read('timeoutMs', () => o.timeoutMs));
   const limits = readLimits(read('limits', () => o.limits));

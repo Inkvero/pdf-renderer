@@ -154,7 +154,8 @@ export function layoutBlock(block: Block, width: number, ctx: LayoutContext): Fr
     case 'pageBreak':
       return [{ height: 0, items: [], breakBefore: 'forced', spaceAfter: 0, path: ctx.path }];
     case 'spacer':
-      return [{ height: block.height, items: [], breakBefore: 'allowed', spaceAfter: 0, path: ctx.path, discardable: true }];
+      // A kept spacer is an empty block of its height; an ordinary one is dropped where it would start a page.
+      return [{ height: block.height, items: [], breakBefore: 'allowed', spaceAfter: 0, path: ctx.path, ...(block.keep ? {} : { discardable: true as const }) }];
     case 'table':
       return layoutTable(block, width, ctx);
     case 'grid':
