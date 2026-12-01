@@ -205,8 +205,10 @@ describe('breakLines against the previous line breaking', () => {
     const next = random(20261201);
     const pick = <T,>(list: readonly T[]): T => list[Math.floor(next() * list.length)]!;
     const differences: { paragraph: number; width: number; monotonic: boolean }[] = [];
-    /** Differences by design: the previous line breaking let a no-break group overflow the line. */
+    /** Differences by design: the previous line breaking let a no-break group overflow the line, and ended a
+     * line at a soft-hyphen break that failed only because of its hyphen. */
     let noBreak = 0;
+    let softHyphen = 0;
     for (let i = 0; i < PARAGRAPHS; i += 1) {
       const runs = randomRuns(next);
       const width = pick([0, 1, 12, 30, 55, 90, 140, 260, 475, 900, Infinity]);
@@ -226,7 +228,12 @@ describe('breakLines against the previous line breaking', () => {
       const textAt = (list: unknown[], k: number): string => ((list[k] as Line | undefined)?.runs ?? []).map((r) => r.text).join('');
       const at = first === -1 ? Math.min(lines.length, before.length) : first;
       const aroundGlue = GLUE.test([textAt(lines, at), textAt(lines, at + 1), textAt(before, at), textAt(before, at + 1)].join(''));
-      if ((first !== -1 || lines.length !== before.length) && aroundGlue) noBreak += 1;
+      const differs = first !== -1 || lines.length !== before.length;
+      // The new line takes more text than the previous one, in a paragraph with a soft hyphen.
+      const furtherAfterSoftHyphen =
+        trace.text.includes('\u00ad') && textAt(lines, at).replace(/-$/, '').length > textAt(before, at).replace(/-$/, '').length;
+      if (differs && aroundGlue) noBreak += 1;
+      else if (differs && furtherAfterSoftHyphen) softHyphen += 1;
       else if (first !== -1 || lines.length !== before.length) {
         differences.push({ paragraph: i, width, monotonic: monotonicFrom(trace, first === -1 ? before.length : first, width) });
         if (process.env.DIFF_SHOW) console.log('DIFF', i, width, opts.hyphenate, JSON.stringify(trace.lines[first]?.runs.map((r) => r.text)), JSON.stringify((before[first] as Line | undefined)?.runs.map((r) => r.text)), JSON.stringify(trace.lines[first + 1]?.runs.map((r) => r.text)), JSON.stringify((before[first + 1] as Line | undefined)?.runs.map((r) => r.text)));
@@ -239,7 +246,7 @@ describe('breakLines against the previous line breaking', () => {
         expect(plain(again)).toStrictEqual(lines);
       }
     }
-    if (process.env.DIFF_PARAGRAPHS) console.log('differences', JSON.stringify(differences), 'no-break by design', noBreak);
+    if (process.env.DIFF_PARAGRAPHS) console.log('differences', JSON.stringify(differences), 'no-break by design', noBreak, 'soft hyphen by design', softHyphen);
     expect(differences).toEqual([]);
   });
 });

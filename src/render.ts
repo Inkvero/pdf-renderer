@@ -57,8 +57,9 @@ export interface Limits {
   /**
    * Pixels of all PNG assets together, each distinct file counted once (the same bytes under two names are
    * one image) and every provided asset counted, used or not, since each is decompressed to be checked.
-   * Default 8,388,608, two images of 2048 by 2048, which keeps the memory of a render under about 300 MB;
-   * a logo and ten 800 by 300 signatures need 6.6 million. Checked before an asset's image data is read.
+   * Default 8,388,608, two images of 2048 by 2048: the worst case measured, two distinct 2048 by 2048 RGBA
+   * images, peaks at about 300 to 314 MB for the whole process. A logo and ten 800 by 300 signatures need 6.6
+   * million. Checked before an asset's image data is read.
    */
   maxDocumentImagePixels: number;
   /**

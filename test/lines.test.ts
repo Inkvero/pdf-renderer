@@ -234,6 +234,13 @@ describe('breakLines', () => {
     expect(wide.map(textOf)).toEqual(['Nebenkosten']);
   });
 
+  it('takes the next piece when a soft-hyphen break fails only because of its hyphen', () => {
+    // The hyphen is wider than the letter after the soft hyphen: "ab-" does not fit where "abi" does.
+    expect(width('ab-')).toBeGreaterThan(width('abi'));
+    const lines = lay([run('ab\u00adi cd')], width('abi'));
+    expect(lines.map(textOf)).toEqual(['abi', 'cd']);
+  });
+
   it('does not break a word that spans two runs at the run boundary', () => {
     const runs = [run('aaa Betriebs'), run('kosten', { face: bold })];
     const max = width('Betriebs') + width('kosten', bold) + 1;

@@ -227,8 +227,16 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
 
   /** Best hyphenation point of the word in [segStart, segEnd) that still fits after `start`, or -1. */
   const hyphenateWord = (start: number, segStart: number, segEnd: number): number => {
-    const wordEnd = contentEnd(segStart, segEnd);
+    let wordEnd = contentEnd(segStart, segEnd);
     if (wordEnd - segStart > MAX_HYPHENATED) return -1;
+    // A segment that runs over a soft-hyphen break (one that failed only for its hyphen) is hyphenated up to
+    // it: the soft hyphen is a break of its own, and the patterns would read it as a letter.
+    for (let i = segStart; i < wordEnd; i += 1) {
+      if (all[i] === SOFT_HYPHEN) {
+        wordEnd = i;
+        break;
+      }
+    }
     const word = all.slice(segStart, wordEnd);
     const span = spans[spanAfter(segStart)]!;
     const cuts = hyphenationPoints(word, span.run.lang)
@@ -343,7 +351,8 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
    * The index of the first break from `next` on whose line from `pos` does not fit, or `limit + 1` when all
    * up to `limit` fit. The widths of the pieces between breaks, each measured once, lead to a candidate
    * without measuring the line; exact measurements of the line then move from there, forwards while the
-   * next break still fits and backwards until one fits. This is first fit on exact widths whenever a line
+   * next break still fits and backwards until one fits. A soft-hyphen break that does not fit only because
+   * of its hyphen is passed over (and noted in `skipped`). This is first fit on exact widths whenever a line
    * grows wider with every piece added.
    */
   const firstOverflow = (pos: number, next: number, limit: number): number => {
@@ -379,15 +388,24 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
       before += place(from, position, false).width + rangeWidth(stop, position);
       from = position;
     }
+    // A soft-hyphen break that fails only because of its hyphen does not end the line: the next may fit.
+    const butForHyphen = (k: number): boolean => softAt(k) && fits(pos, breaks[k]!.position, false);
     let k = Math.max(candidate, next);
-    if (fitsTo(pos, k)) {
-      while (k < limit && fitsTo(pos, k + 1)) k += 1;
-      return k + 1;
+    while (k >= next && !fitsTo(pos, k) && !butForHyphen(k)) k -= 1;
+    if (k < next) return next;
+    if (!fitsTo(pos, k)) skipped.add(k);
+    let j = k + 1;
+    while (j <= limit) {
+      if (!fitsTo(pos, j)) {
+        if (!butForHyphen(j)) break;
+        skipped.add(j);
+      }
+      j += 1;
     }
-    k -= 1;
-    while (k >= next && !fitsTo(pos, k)) k -= 1;
-    return k + 1;
+    return j;
   };
+  /** The soft-hyphen breaks of the current line that do not fit for their hyphen alone. */
+  const skipped = new Set<number>();
 
   const lines: Line[] = [];
   const ends: LineTrace['ends'] = [];
@@ -401,9 +419,10 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
     let end = -1;
     let hyphen = false;
     const limit = requiredFrom[next]!;
+    skipped.clear();
     const overflow = firstOverflow(pos, next, limit);
     let k: number;
-    if (overflow > limit && breaks[limit]!.required) {
+    if (overflow > limit && breaks[limit]!.required && !skipped.has(limit)) {
       // Everything up to the forced break fits.
       k = limit;
       end = breaks[limit]!.position;
@@ -412,7 +431,7 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
       k = overflow;
       // The last break that fits, unless only leading spaces lie before it: they are not a line alone.
       for (let j = overflow - 1; j >= next; j -= 1) {
-        if (contentEnd(pos, breaks[j]!.position) === pos) continue;
+        if (skipped.has(j) || contentEnd(pos, breaks[j]!.position) === pos) continue;
         end = breaks[j]!.position;
         hyphen = softAt(j);
         break;
