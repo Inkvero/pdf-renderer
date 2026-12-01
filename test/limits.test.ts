@@ -902,8 +902,8 @@ describe('time limit and abort', () => {
     };
     // At least one check per break opportunity of one paragraph: 600 words.
     expect(count([p('Wort '.repeat(600))])).toBeGreaterThan(600);
-    // A table whose rows have no cells.
-    const empty = table({ columns: [], rows: Array.from({ length: 1_000 }, () => []) });
+    // A table whose rows hold nothing visible.
+    const empty = table({ columns: [{ fr: 1 }], rows: Array.from({ length: 1_000 }, () => [paragraph([])]), inset: 0 });
     expect(count([empty])).toBeGreaterThan(1_000);
   });
 

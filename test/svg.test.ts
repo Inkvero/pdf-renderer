@@ -220,6 +220,18 @@ describe('readSvg: refused input', () => {
     expect(refusal(`<svg ${NS} width="-5" height="5"/>`)).toBe('the SVG size must be positive');
   });
 
+  it('takes a width and a height from 0.01 to 100,000 units, so that placing it keeps numbers in range', () => {
+    const range = 'the SVG width and height must each be from 0.01 to 100000';
+    expect(refusal(`<svg ${NS} viewBox="0 0 1e-20 1e-20"><rect width="1e-20" height="1e-20"/></svg>`)).toBe(range);
+    expect(refusal(`<svg ${NS} viewBox="0 0 0.009 10"/>`)).toBe(range);
+    expect(refusal(`<svg ${NS} viewBox="0 0 10 100001"/>`)).toBe(range);
+    expect(refusal(`<svg ${NS} width="1e-7" height="5"/>`)).toBe(range);
+    expect(readSvg(bytes(`<svg ${NS} viewBox="0 0 0.01 100000"><rect width="0.01" height="100000"/></svg>`), 'logo')).toMatchObject({
+      width: 0.01,
+      height: 100_000,
+    });
+  });
+
   it('refuses input over 512 KB', () => {
     const big = svg(`<!--${'x'.repeat(512 * 1024)}-->`);
     expect(refusal(big)).toBe('larger than 512 KB');

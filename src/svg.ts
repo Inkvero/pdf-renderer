@@ -20,6 +20,9 @@ const MAX_ELEMENTS = 20_000;
 const MAX_DEPTH = 64;
 /** Larger numbers, in the input or after transforms, are refused. */
 const MAX_NUMBER = 1e7;
+/** The smallest and the largest width and height of a drawing, in its own units. */
+const MIN_SIZE = 0.01;
+const MAX_SIZE = 100_000;
 /** Path segments the drawing may produce, clip paths and gradient stops counted once per shape they are used by. */
 const MAX_SEGMENTS = 500_000;
 /** Stops a gradient may have; each use of a gradient also charges its stops to the segment budget. */
@@ -899,6 +902,10 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
     size = { width: parseLength(w), height: parseLength(h) };
   }
   if (!(size.width > 0 && size.height > 0)) refuse('the SVG size must be positive');
+  // Placed into an image block of at most 14,400 points, a drawing in this range keeps every number of the
+  // placement within what the PDF can hold.
+  const inSize = (n: number): boolean => n >= MIN_SIZE && n <= MAX_SIZE;
+  if (!inSize(size.width) || !inSize(size.height)) refuse(`the SVG width and height must each be from ${MIN_SIZE} to ${MAX_SIZE}`);
 
   // Every element is checked, drawn or not: its properties, references and, for gradients and clip paths,
   // their settings.
