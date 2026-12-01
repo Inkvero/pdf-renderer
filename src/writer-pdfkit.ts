@@ -277,7 +277,8 @@ export class PdfkitWriter implements Writer {
     // one element may collect pieces from several pages.
     const elements = new Map<number, { type: string; element: PDFStructureElement }>();
     for (const tag of laidOut.tags) {
-      const options = { ...(tag.lang ? { lang: tag.lang } : {}), ...(tag.alt ? { alt: tag.alt } : {}) };
+      // The root's language is the catalog's `/Lang`: repeating it on the Document element adds nothing.
+      const options = { ...(tag.lang && tag.parent !== null ? { lang: tag.lang } : {}), ...(tag.alt ? { alt: tag.alt } : {}) };
       const element = doc.struct(tag.type, options);
       elements.set(tag.id, { type: tag.type, element });
       if (tag.parent === null) doc.addStructure(element);
