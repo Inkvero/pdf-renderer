@@ -142,7 +142,7 @@ A `style` element holds rules in a fixed form: a comma list of selectors, each `
 
 ### use and symbol
 
-A `use` element draws a shape, a `g` or a `symbol` of the same file, named by `href` or `xlink:href` as `#id`. `x` and `y` move the content after the element's own transform; the properties of the `use` are inherited by what it draws. `width` and `height` on a `use` of a shape or a `g` are ignored, as they have no effect there; on a `use` of a `symbol` they are refused. Inside a `clipPath`, a `use` draws a shape. A `symbol` is drawn only through `use`, clipped to a viewport of the drawing's size where the `use` puts it unless its `overflow` is `visible` or `auto`.
+A `use` element draws a shape, a `g` or a `symbol` of the same file, named by `href` or `xlink:href` as `#id`. `x` and `y` move the element after its own transform, as one more translation (SVG 2): its content, and its `clip-path` and `mask` with it; the properties of the `use` are inherited by what it draws. `width` and `height` on a `use` of a shape or a `g` are ignored, as they have no effect there; on a `use` of a `symbol` they are refused. Inside a `clipPath`, a `use` draws a shape. A `symbol` is drawn only through `use`, clipped to a viewport of the drawing's size where the `use` puts it unless its `overflow` is `visible` or `auto`.
 
 ### Transparency
 
@@ -189,6 +189,7 @@ No other refusal has the key.
 | Elements | 20,000, and 20,000 once every `use` is replaced by what it draws and every masked element by its mask's content as well, counted before anything is expanded (a `use` of a group of 1,000 elements counts 1,000 more) |
 | Nesting of elements | 64 levels |
 | Nesting of `use` inside the content of `use` | 8 levels |
+| Nesting of elements once every `use` and mask is expanded | 128 levels, the root counted, checked before any reference is followed |
 | Gradient references one after another | 8 |
 | Style elements | 8, with 64 KB of text (UTF-8) in all |
 | Style rules | 2,000 in all; 64 selectors and 64 declarations in one rule |
@@ -223,10 +224,11 @@ Refused with `ASSET_INVALID`, among others. Where the reason names an element, a
 | a property value longer than 4,096 characters | `the value of fill is longer than 4096 characters` (for `filter` and `mix-blend-mode`, with their `feature`) |
 | a keyword outside a property's list, also in another case | `display NONE is not supported`, `fill-rule winding is not supported` |
 | a property accepted only at its initial value, at another value | `mix-blend-mode multiply is not supported` (`feature` `'blend-mode'`), `filter url(#f) is not supported` (`feature` `'filter'`), `paint-order stroke is not supported` |
-| a `mask` that is not `none` or one `url(#id)` | `invalid mask` |
+| a `mask` that is not `none` or one `url(#id)` | `invalid mask`; a `url()` naming anything outside the file is refused before, with `only same-document references url(#id) are supported` |
+| `inherit` for `mask` or `clip-path`, which are not inherited | `mask inherit is not supported`, `clip-path inherit is not supported` |
 | a `mask` reference to an element that is not a `mask` | `#logo is not a mask` |
 | a `mask` on an element other than a shape, `g` or `use` | `mask on <svg> is not supported`, `mask on <symbol> is not supported`, `mask on <clipPath> is not supported` |
-| a `mask` on an element inside a `clipPath` | `mask inside a clipPath is not supported` |
+| a `mask` on an element inside a `clipPath`, also on a shape a `use` inside the `clipPath` draws | `mask inside a clipPath is not supported` |
 | a `mask` on a `mask` element | `mask on a mask element is not supported` |
 | a `mask` on anything a mask draws, directly, deeper or through `use` (which also refuses every cycle through masks); every `mask` element is checked, used or not | `mask inside a mask is not supported` |
 | `transform`, `clip-path` or an `opacity` below 1 on a `mask` element | `transform on mask is not supported`, `clip-path on mask is not supported`, `opacity on mask is not supported` |
@@ -271,6 +273,7 @@ Refused with `ASSET_INVALID`, among others. Where the reason names an element, a
 | more than 20,000 elements once `use` elements and mask content are expanded | `more than 20000 elements after use elements are expanded` |
 | nested deeper than 64 levels | `nested deeper than 64 levels` |
 | `use` nested deeper than 8 levels | `use elements nested deeper than 8 levels` |
+| elements nested deeper than 128 levels once every `use` and mask is expanded | `nested deeper than 128 levels once use elements are expanded` |
 | more than 8 style elements | `more than 8 style elements` |
 | more than 64 KB of style text | `style sheets larger than 64 KB` |
 | more than 2,000 style rules | `more than 2000 style rules` |
@@ -293,6 +296,8 @@ What it does not cover, found by `render` only:
 
 - refusals that depend on where the image is placed: a drawing whose transforms, scaled to its image block, are too large for the PDF (`the drawing is too large or too small for the place it is drawn`);
 - the limits of the whole document: `maxPathSegments` (250,000 by default, below the 500,000 segments one drawing may have), `maxGradients`, `maxGradientStops`, `maxItems`, `maxPages`, `maxDocumentImagePixels` with the other assets, and `maxInputBytes` with the fonts, the document tree and the other assets counted. `checkAsset` counts the file alone against the default `maxInputBytes` and `maxDocumentImagePixels`.
+
+So a file `checkAsset` accepts may still be refused by every render at the default limits: one drawing may have up to 500,000 path segments, twice the default `maxPathSegments`, and one drawing can need more than `maxItems` on its own (masked groups count 16, transparency groups 7, see [Limits](#limits)). In practice, a logo with 3 to 7 masks fits in a header on all 200 pages the default `maxPages` allows; a logo with 17 masks repeated in a header reaches about 96 pages at the default `maxItems`. Raise `maxItems` for long documents with such logos.
 
 ## Determinism
 

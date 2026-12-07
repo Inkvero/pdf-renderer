@@ -62,7 +62,7 @@ It rejects only with a `RenderError`, the one `render` gives for the same bytes 
 | Code | When | `details` |
 | --- | --- | --- |
 | `ASSET_INVALID` | The file is outside the accepted PNG or SVG subset, or over `maxImagePixels`. | `asset` (always `'asset'`), `reason`, and `feature` for an SVG refused for a filter, live text or a blend mode. The reasons are listed in [limits.md](limits.md#png). |
-| `TIMEOUT`, `ABORTED` | Past `timeoutMs`, or the signal was aborted. | as for `render` |
+| `TIMEOUT`, `ABORTED` | Past `timeoutMs`, or the signal was aborted; the messages say `the check took longer than ... ms` and `the check was aborted`. | as for `render` |
 | `DOCUMENT_INVALID` | `options` is not a plain object, has another key, or a value outside its range; `data` is not a `Uint8Array`. | `path`: `options`, `options.<key>` or `data` |
 | `LIMIT_EXCEEDED` | The file alone is past a limit `render` applies to the whole input with its defaults: more than 8,000,000 bytes (`maxInputBytes`), or, with `maxImagePixels` raised, a PNG over `maxDocumentImagePixels`. | `limit` and `value` |
 | `INTERNAL` | A defect, as for `render`. | `cause` |
@@ -73,7 +73,7 @@ It rejects only with a `RenderError`, the one `render` gives for the same bytes 
 | `timeoutMs` | number, optional | As for `render`. |
 | `signal` | `AbortSignal`, optional | As for `render`. |
 
-What it does not find, because it depends on the document: a drawing too large or too small for the image block that places it, and the limits of the whole document, such as `maxPathSegments`, `maxGradients`, `maxItems` and `maxPages`. [limits.md](limits.md#checking-an-asset-before-a-render) lists them.
+What it does not find, because it depends on the document: a drawing too large or too small for the image block that places it, and the limits of the whole document, such as `maxPathSegments`, `maxGradients`, `maxItems` and `maxPages`. [limits.md](limits.md#checking-an-asset-before-a-render) lists them. A file `checkAsset` accepts may still be refused by every render at the default limits when it alone has more than 250,000 path segments or needs more than `maxItems`.
 
 ```ts
 try {
