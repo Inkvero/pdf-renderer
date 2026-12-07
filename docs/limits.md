@@ -22,7 +22,7 @@ Each limit is a whole number of at least 0. Misspelt names are not ignored: an u
 | `maxDocumentImagePixels` | 8,388,608 | Pixels of all PNG assets together: two images of 2048 by 2048. Every asset passed is counted, used or not, since each is decompressed to be checked; the same bytes under two names count once. |
 | `maxPathSegments` | 250,000 | Segments (move, line, curve, close) of the SVG paths and clip paths in the PDF, for every placement on every page. Each placement of a drawing is charged while the document is laid out, before its shapes are copied, and the writer counts again what it writes. |
 | `maxShapedCharacters` | 5,000,000 | Characters handed to the text shaper, in all. Text measured again in the same style is usually remembered and not counted again. A backstop for runaway text work, not a measure of document size. |
-| `maxItems` | 30,000 | Positioned items and tag elements the layout makes: every text run, rectangle, line, image, SVG shape and SVG transparency group on every page (header and footer content, repeated table header rows and blocks placed on every page counted once per page they are drawn on), and every element of the tag tree. An SVG transparency group counts 7 (it is written as a form XObject of its own) and a shape painted with a gradient with stop opacity counts 20 more, plus 2 for each of its stops (it is written with a soft mask, a second shading and a page-sized pattern). Charged while the document is laid out, before the items are made. |
+| `maxItems` | 30,000 | Positioned items and tag elements the layout makes: every text run, rectangle, line, image, SVG shape and SVG transparency group on every page (header and footer content, repeated table header rows and blocks placed on every page counted once per page they are drawn on), and every element of the tag tree. An SVG transparency group counts 7 (it is written as a form XObject of its own), a masked one 9 more (its mask is a second form, with a soft mask; see [Masks](#masks)) and a shape painted with a gradient with stop opacity counts 20 more, plus 2 for each of its stops (it is written with a soft mask, a second shading and a page-sized pattern). Charged while the document is laid out, before the items are made. |
 
 Notes on the defaults:
 
@@ -156,7 +156,10 @@ Bounds and how masks are counted:
 
 - At most 64 `mask` elements in a drawing, and 256 uses of masks: every element drawn with a mask counts each time it is drawn (through `use` too).
 - Mask content counts against the 20,000 elements after expansion and the 500,000 path segments once for every use, charged before it is drawn: its elements when `use` elements are counted, its segments (and the 5 of the region, for each of its shapes) as it is drawn.
+- Values of the mask settings are read without regular expressions; a number of the region may have at most 64 characters, and a reason repeats at most 64 characters of a value, then `…`. Keywords (`mask-type`, `maskUnits`, `maskContentUnits`, `none`, `url(`) are case-sensitive.
 - Each masked element is one of the 256 transparency groups (written as two forms: its content and its mask), and the groups inside mask content count once per use. A masked element is nested one level above both its content and its mask, within the 8 levels allowed.
+- A region in `objectBoundingBox` units reads the paths of the masked element again for their bounding box: their segments are charged once more against the 500,000.
+- In the document, each placement of a masked element counts 16 against `maxItems` (7 as a transparency group and 9 for its mask), besides the shapes of its content and its mask: the writer makes two forms and a graphics state for it, about 70 KB of memory while the PDF is written. With the defaults, about 1,700 masked placements fit, measured at a peak of about 250 MB for the whole process.
 
 ### Refusals with a feature
 
@@ -220,6 +223,7 @@ Refused with `ASSET_INVALID`, among others. Where the reason names an element, a
 | `transform`, `clip-path` or an `opacity` below 1 on a `mask` element | `transform on mask is not supported`, `clip-path on mask is not supported`, `opacity on mask is not supported` |
 | `maskUnits` other than `objectBoundingBox` and `userSpaceOnUse`; `maskContentUnits` other than `userSpaceOnUse` | `maskUnits viewport is not supported`, `maskContentUnits objectBoundingBox is not supported` |
 | `mask-type` other than `luminance` and `alpha` | `mask-type shape is not supported` |
+| a number of the mask region longer than 64 characters | `invalid number "…"` with the first 64 characters |
 | a mask region of zero or negative width or height | `a mask region of zero or negative size is not supported` |
 | a mask in `objectBoundingBox` units on an element whose bounding box has no width or no height (a horizontal line, for example) | `a mask in objectBoundingBox units on an element with an empty bounding box is not supported` |
 | `overflow` other than `visible` where it is not accepted | `overflow hidden is not supported` |
