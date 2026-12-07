@@ -75,7 +75,7 @@ Every node of the document tree is described in [docs/document-tree.md](docs/doc
 
 - **Bytes depend on the runtime's zlib.** The compressed parts of the PDF are compressed by the zlib of the Node.js build that runs the render. See Output below.
 - **Text read through the tag tree** joins the lines of a paragraph without a space and keeps the hyphens of hyphenated line breaks. Text extracted by position on the page is not affected.
-- **SVG from design tools** usually carries `<style>` elements or metadata, which are refused by design. Run the file through an SVG optimiser that inlines styles and removes metadata before you pass it.
+- **SVG from design tools** may carry metadata, editor elements, CDATA sections or style sheets beyond the fixed form the reader accepts (simple selectors only), which are refused by design. Run such a file through an SVG optimiser that removes metadata and inlines styles before you pass it. Filters, masks, text and blend modes are refused.
 - **Long words** of more than 100 characters are cut at the line width, never hyphenated.
 - **Bounds on the tree:** lengths are at most 14,400 pt (the largest page side PDF/A allows), font sizes from 0.1 to 2,000 pt, and the title, author, alt texts and template version at most 32,767 bytes as written into the PDF. [docs/document-tree.md](docs/document-tree.md#bounds) lists every bound.
 

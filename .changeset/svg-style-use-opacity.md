@@ -1,0 +1,7 @@
+---
+'@inkvero/pdf-renderer': minor
+---
+
+The SVG reader accepts more of what logos use: `<style>` elements in a fixed form (simple selectors `*`, element names, `.class` and `#id`, comma lists, comments), `use` and `symbol` within the same file, the `color` property for `currentColor`, and transparency (`opacity`, `fill-opacity`, `stroke-opacity`, `stop-opacity`), written with PDF's own transparency and valid PDF/A-2a. New bounds: 8 style elements with 64 KB of text, 2,000 rules with 64 selectors and 64 declarations each, 16 classes per element, `use` nested 8 deep, 20,000 elements once `use` is expanded (counted before), 256 transparency groups nested 8 deep. See docs/limits.md.
+
+Behaviour change: properties are now checked against one closed table, whether they come from presentation attributes, `style` attributes or style sheets. Properties that used to be ignored silently are now refused unless the table lists them: rendering hints, font and text properties, custom and editor properties are still ignored; `stroke-dasharray`, `stroke-dashoffset`, markers, `paint-order`, `mix-blend-mode`, `isolation`, `filter`, `mask` and `vector-effect` are accepted only at their initial value; anything else, such as `transform` inside CSS or `flood-color`, is refused with `property <name> is not supported`. A drawing that uses a blend mode or a non-default `paint-order`, which was drawn without it before, is now refused. Every other drawing accepted before gives the same bytes.

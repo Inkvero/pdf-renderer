@@ -22,7 +22,7 @@ Each limit is a whole number of at least 0. Misspelt names are not ignored: an u
 | `maxDocumentImagePixels` | 8,388,608 | Pixels of all PNG assets together: two images of 2048 by 2048. Every asset passed is counted, used or not, since each is decompressed to be checked; the same bytes under two names count once. |
 | `maxPathSegments` | 250,000 | Segments (move, line, curve, close) of the SVG paths and clip paths in the PDF, for every placement on every page. Each placement of a drawing is charged while the document is laid out, before its shapes are copied, and the writer counts again what it writes. |
 | `maxShapedCharacters` | 5,000,000 | Characters handed to the text shaper, in all. Text measured again in the same style is usually remembered and not counted again. A backstop for runaway text work, not a measure of document size. |
-| `maxItems` | 30,000 | Positioned items and tag elements the layout makes: every text run, rectangle, line, image and SVG shape on every page (header and footer content, repeated table header rows and blocks placed on every page counted once per page they are drawn on), and every element of the tag tree. Charged while the document is laid out, before the items are made. |
+| `maxItems` | 30,000 | Positioned items and tag elements the layout makes: every text run, rectangle, line, image, SVG shape and SVG transparency group on every page (header and footer content, repeated table header rows and blocks placed on every page counted once per page they are drawn on), and every element of the tag tree. Charged while the document is laid out, before the items are made. |
 
 Notes on the defaults:
 
@@ -102,31 +102,91 @@ The renderer reads a small subset of SVG, meant for logos and similar drawings. 
 
 Accepted:
 
-- the elements `svg`, `g`, `path`, `rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon`, `defs`, `linearGradient`, `radialGradient`, `stop`, `clipPath`, `title` and `desc`;
+- the elements `svg`, `g`, `path`, `rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon`, `defs`, `linearGradient`, `radialGradient`, `stop`, `clipPath`, `use`, `symbol`, `style`, `title` and `desc`;
 - the size from `viewBox`, or else from `width` and `height` (plain numbers or `px`);
-- the presentation attributes `fill`, `stroke`, `stroke-width`, `stroke-linecap`, `stroke-linejoin`, `stroke-miterlimit`, `fill-rule`, `clip-rule`, `clip-path`, `display`, `visibility`, `stop-color` and the opacity properties at full opacity, both as attributes and in an inline `style` attribute (which wins);
-- colours as `#rgb`, `#rrggbb`, `rgb(r, g, b)` with whole numbers or percentages, the 16 basic colour names and `currentColor` (drawn black);
+- properties as presentation attributes, in an inline `style` attribute and in style sheets, all checked against one table (below);
+- colours as `#rgb`, `#rrggbb`, `rgb(r, g, b)` with whole numbers or percentages, the 16 basic colour names and `currentColor` (the value of the `color` property, black by default);
 - `transform` with `matrix`, `translate`, `scale`, `rotate`, `skewX` and `skewY`;
 - linear and radial gradients in both unit modes (`objectBoundingBox`, `userSpaceOnUse`) with `gradientTransform`, and clip paths in user space;
+- transparency: `opacity`, `fill-opacity`, `stroke-opacity` and `stop-opacity`, as a number from 0 to 1 or a percentage (values outside are clamped to that range, as CSS does);
 - the five predefined entities and numeric character references.
 
-Other attributes, such as `stroke-dasharray` or `font-family`, are ignored. The drawing is scaled to the size of the image block; its own size only gives the aspect ratio.
+The drawing is scaled to the size of the image block; its own size only gives the aspect ratio.
+
+### Properties
+
+One table decides every property, whether it is given as a presentation attribute, in a `style` attribute or in a style sheet. Every declaration is checked, also one that another declaration overrides or a rule that matches no element.
+
+| Kind | Properties | Treatment |
+| --- | --- | --- |
+| Applied | `fill`, `stroke`, `stroke-width`, `stroke-linecap`, `stroke-linejoin`, `stroke-miterlimit`, `fill-rule`, `clip-rule`, `clip-path`, `display`, `visibility`, `color`, `stop-color`, `opacity`, `fill-opacity`, `stroke-opacity`, `stop-opacity`, `overflow` | Drawn. `overflow` is accepted with any keyword on the root (which is always clipped to its view box), on `use` (where it changes nothing) and on `symbol` (`visible` and `auto` draw the symbol unclipped); elsewhere only `visible`. |
+| Ignored | `enable-background`, `xml:space`, `shape-rendering`, `text-rendering`, `image-rendering`, `color-rendering`, `color-interpolation`, `pointer-events`, `cursor`; the font and text properties `font`, `font-*`, `text-*`, `letter-spacing`, `word-spacing`, `line-height`, `inline-size`, `white-space`, `writing-mode`, `direction`, `dominant-baseline`, `alignment-baseline`, `baseline-shift`, `kerning`, `unicode-bidi`, `glyph-orientation-horizontal`, `glyph-orientation-vertical`; custom properties (`--*`); properties of editors and browsers (`-inkscape-*`, `-webkit-*`, `-moz-*`, `-ms-*`) | Accepted with any value; they cannot change what is drawn (no text is drawn). |
+| Initial value only | `stroke-dasharray` (`none`), `stroke-dashoffset` (`0`), `marker`, `marker-start`, `marker-mid`, `marker-end` (`none`), `paint-order` (`normal`), `mix-blend-mode` (`normal`), `isolation` (`auto`), `filter` (`none`), `mask` (`none`), `vector-effect` (`none`) | Any other value is refused. |
+| Anything else | for example `transform` or `x` in CSS, `flood-color`, `mask-type`, `transform-origin` | Refused. |
+
+`inherit` is accepted for every property. An attribute that is not a property (`id`, `class`, `data-*`, attributes of editors such as `inkscape:label`) is ignored, as before; an attribute named like a presentation attribute of SVG goes through the table.
+
+### Style sheets
+
+A `style` element holds rules in a fixed form: a comma list of selectors, each `*`, an element name, `.class` or `#id`, and declarations. `/* comments */` are allowed. Rules apply in the order of the cascade: presentation attributes first, then the rules by specificity (`#id` over `.class` over an element name over `*`) and, among equals, the later one, then the `style` attribute. The `type` attribute, if present, must be `text/css` and `media` must be `all`.
+
+### use and symbol
+
+A `use` element draws a shape, a `g` or a `symbol` of the same file, named by `href` or `xlink:href` as `#id`. `x` and `y` move the content after the element's own transform; the properties of the `use` are inherited by what it draws. Inside a `clipPath`, a `use` draws a shape. A `symbol` is drawn only through `use`, clipped to a viewport of the drawing's size where the `use` puts it unless its `overflow` is `visible` or `auto`.
+
+### Transparency
+
+A shape with only a fill or only a stroke takes `opacity` into that paint. `opacity` on a `g`, on a `use`, or on a shape with both fill and stroke draws its content as a transparency group, so that where its parts overlap the result is not darker. The PDF uses PDF's own transparency (the opacity of the graphics state, soft masks of gradients with `stop-opacity`, and transparency group XObjects), which PDF/A-2 allows.
+
+### Bounds
+
+| Bound | Value |
+| --- | --- |
+| File size | 512 KB |
+| Elements | 20,000, and 20,000 once every `use` is replaced by what it draws, counted before anything is expanded (a `use` of a group of 1,000 elements counts 1,000 more) |
+| Nesting of elements | 64 levels |
+| Nesting of `use` inside the content of `use` | 8 levels |
+| Style elements | 8, with 64 KB of text (UTF-8) in all |
+| Style rules | 2,000 in all; 64 selectors and 64 declarations in one rule |
+| Classes in the `class` attribute of one element | 16 |
+| Transparency groups | 256 in one drawing, nested at most 8 deep |
+| Gradient stops | 256 in one gradient; 2,000 used in one drawing, each stop counted once per fill or stroke that uses it |
+| Path segments | 500,000 in one drawing |
+| Numbers | at most 10,000,000 in magnitude, also after transforms |
 
 One refusal below depends on the image block as well as on the file: a drawing whose transforms reach millions of times its own size, scaled up to its block, would put numbers into the PDF that PDF/A does not allow (no integer beyond 2,147,483,647), so it is refused with `the drawing is too large or too small for the place it is drawn`. The same file can be accepted in a smaller block.
 
-SVG files saved by design tools often carry `<style>` elements, `<metadata>` and elements of the editor that this subset refuses by design (`element <style> is not supported`, for example). Run such a file through an SVG optimiser that inlines styles and removes metadata before you pass it as an asset, and check the result.
+SVG files saved by design tools often carry `<metadata>`, elements of the editor, CDATA sections or style sheets beyond the fixed form, which this subset refuses (`element <metadata> is not supported`, for example). Run such a file through an SVG optimiser that removes metadata and inlines styles before you pass it as an asset, and check the result.
 
-Refused with `ASSET_INVALID`, among others. Where the reason names an element, attribute or value, the table shows the exact string for one example; angle brackets are part of the string only where shown (`element <script> is not supported`).
+Refused with `ASSET_INVALID`, among others. Where the reason names an element, attribute, property or value, the table shows the exact string for one example; angle brackets are part of the string only where shown (`element <script> is not supported`).
 
 | Case | `reason` |
 | --- | --- |
-| any other element, for example `script`, `image`, `use`, `text`, `style`, `filter`, `mask`, `pattern`, `marker`, `foreignObject` | `element <script> is not supported` (the element name in angle brackets) |
+| any other element, for example `script`, `image`, `text`, `filter`, `mask`, `pattern`, `marker`, `foreignObject` | `element <script> is not supported` (the element name in angle brackets) |
 | a nested `svg` element | `nested <svg> is not supported` |
-| any `href` or `xlink:` attribute, any event attribute (`onload`, ...) | `attribute onload is not supported`, `attribute xlink:href is not supported` (the attribute name as written) |
-| `javascript:` or `data:` in any value | `javascript: is not supported`, `data: is not supported` |
+| `href` or `xlink:href` on any element but `use`, any other `xlink:` attribute, any event attribute (`onload`, ...) | `attribute onload is not supported`, `attribute xlink:href is not supported` (the attribute name as written) |
+| a `use` reference that is not `#id` | `only same-document references #id are supported` |
+| `javascript:` or `data:` in any value or style sheet | `javascript: is not supported`, `data: is not supported` |
 | a `url()` that is not a reference to an element of the same document | `only same-document references url(#id) are supported` |
 | a reference to an id that does not exist | `reference #sky not found` |
-| opacity other than full | `transparency is not supported` |
+| a property outside the table | `property flood-color is not supported` |
+| a property accepted only at its initial value, at another value | `mix-blend-mode multiply is not supported`, `filter url(#f) is not supported`, `paint-order stroke is not supported` |
+| `overflow` other than `visible` where it is not accepted | `overflow hidden is not supported` |
+| an @-rule in a style sheet | `@-rule @media is not supported` |
+| a selector with a combinator (`g rect`, `g > rect`) | `selector combinators are not supported` |
+| a compound selector (`g.a`, `.a.b`) | `compound selectors are not supported` |
+| a pseudo-class or pseudo-element | `pseudo-classes and pseudo-elements are not supported` |
+| an attribute selector | `attribute selectors are not supported` |
+| `!important` | `!important is not supported` |
+| a style sheet or `style` attribute that is not well formed | `invalid style sheet`, `invalid style attribute` |
+| a `style` element with another `type` or `media` | `style type text/less is not supported`, `style media print is not supported` |
+| an element inside a `style` element | `elements inside <style> are not supported` |
+| `width` or `height` on `use` | `width and height on use are not supported` |
+| a `use` without a reference, or with `href` and `xlink:href` that differ | `use without a reference is not supported`, `use with two different references is not supported` |
+| a `use` of an element other than a shape, `g` or `symbol` | `use of <linearGradient> is not supported`, `use of the root element is not supported` |
+| a `use` of a `g` or `symbol` inside a `clipPath` | `use of <g> inside a clipPath is not supported` |
+| a `use` that draws itself or an element that contains it, directly or through other `use` elements | `use elements form a cycle` |
+| a `symbol` with `viewBox`, `preserveAspectRatio`, `x`, `y`, `width`, `height`, `refX`, `refY` or `transform` | `symbol with a viewBox is not supported`, `symbol with preserveAspectRatio is not supported`, `width on symbol is not supported`, `transform on symbol is not supported` |
 | a DOCTYPE | `DOCTYPE is not supported` |
 | an entity declaration | `entity declarations are not supported` |
 | an entity reference other than the five predefined | `entity reference &nbsp; is not supported` |
@@ -143,7 +203,16 @@ Refused with `ASSET_INVALID`, among others. Where the reason names an element, a
 | placed by an image block, a number of the drawing's transforms or gradients, scaled to the block, larger than 1,000,000,000 | `the drawing is too large or too small for the place it is drawn` (`details` also has the `path` of the image block) |
 | more than 512 KB | `larger than 512 KB` |
 | more than 20,000 elements | `more than 20000 elements` |
+| more than 20,000 elements once `use` elements are expanded | `more than 20000 elements after use elements are expanded` |
 | nested deeper than 64 levels | `nested deeper than 64 levels` |
+| `use` nested deeper than 8 levels | `use elements nested deeper than 8 levels` |
+| more than 8 style elements | `more than 8 style elements` |
+| more than 64 KB of style text | `style sheets larger than 64 KB` |
+| more than 2,000 style rules | `more than 2000 style rules` |
+| more than 64 selectors or 64 declarations in one rule | `a style rule has more than 64 selectors`, `a style rule has more than 64 declarations` |
+| more than 16 classes on one element | `an element has more than 16 classes` |
+| more than 256 transparency groups | `more than 256 transparency groups` |
+| transparency groups nested deeper than 8 levels | `transparency groups nested deeper than 8 levels` |
 | more than 256 stops in one gradient | `a gradient has more than 256 stops` |
 | more than 2,000 gradient stops used in one drawing, each stop counted once per fill or stroke that uses it | `the drawing uses too many gradient stops` |
 | more than 500,000 path segments in one drawing | `the drawing is too complex` |
