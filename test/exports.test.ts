@@ -15,7 +15,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 /** Every name the public entry exports, values and types, as the published declaration file has it. */
 const PUBLIC = [
   'A4', 'Band', 'Block', 'Column', 'DocumentNode', 'FontInput', 'Inline', 'Limits', 'PageSetup', 'ParagraphStyle', 'RefusedFeature', 'RenderError',
-  'RenderErrorCode', 'RenderOptions', 'RenderResult', 'Size', 'TextStyle', 'box', 'checkbox', 'grid', 'group', 'heading', 'image',
+  'RenderErrorCode', 'RenderOptions', 'RenderResult', 'Size', 'TextStyle', 'box', 'checkAsset', 'checkbox', 'grid', 'group', 'heading', 'image',
   'line', 'mm', 'pageBreak', 'pageCount', 'pageNumber', 'paragraph', 'placed', 'qr', 'render', 'section', 'spacer', 'table', 'text',
   'validateDocument', 'version',
 ];
@@ -59,7 +59,7 @@ describe('the public entry', () => {
 
   it('exports exactly these values at run time', () => {
     expect(Object.keys(entry).sort()).toEqual(PUBLIC.filter((name) => name in entry).sort());
-    expect(Object.keys(entry)).toHaveLength(23);
+    expect(Object.keys(entry)).toHaveLength(24);
   });
 
   it('declares exactly these names, values and types, in the published declarations', () => {
@@ -83,6 +83,17 @@ describe('the public entry', () => {
 
   it('publishes render taking a DocumentNode', () => {
     expect(dts).toContain('declare function render(document: DocumentNode, options: RenderOptions): Promise<RenderResult>;');
+  });
+
+  it('publishes checkAsset with its options and result', () => {
+    expect(dts).toContain(
+      "declare function checkAsset(data: Uint8Array, options?: {\n  maxImagePixels?: number;\n  timeoutMs?: number;\n  signal?: AbortSignal;\n}): Promise<{\n  kind: \"png\" | \"svg\";\n  width: number;\n  height: number;\n}>;",
+    );
+  });
+
+  it('publishes the feature of a refusal on the details of RenderError', () => {
+    expect(dts).toContain('type RefusedFeature = "filter" | "text" | "blend-mode";');
+    expect(dts).toContain('readonly details: Record<string, unknown> & {\n    feature?: RefusedFeature;\n  };');
   });
 
   it('publishes validateDocument with one argument', () => {

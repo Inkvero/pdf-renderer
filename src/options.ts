@@ -264,3 +264,46 @@ export function readOptions(options: unknown): OptionsSnapshot {
   const assets = readAssets(read('options.assets', () => o.assets), budget);
   return { signal, timeoutMs, limits, fonts, assets, inputBytes: budget.used };
 }
+
+/** What `checkAsset` takes from its caller: the bytes, copied, and its three options. */
+export interface CheckSnapshot {
+  data: Uint8Array;
+  signal: AbortSignal | undefined;
+  timeoutMs: number | undefined;
+  maxImagePixels: number;
+}
+
+/** The fields of the options of `checkAsset`. */
+const CHECK_OPTION_KEYS = ['maxImagePixels', 'timeoutMs', 'signal'];
+
+/**
+ * Reads the input of `checkAsset` once, as `readOptions` reads that of a render: the options must be absent or
+ * a plain object with no other keys, read in the order signal (an aborted one stops here with `ABORTED`),
+ * time limit, `maxImagePixels` (a whole number of at least 0, as a limit); then the bytes, which must be a
+ * `Uint8Array`, are counted against the default `maxInputBytes`, as a render counts every asset, and copied.
+ * Whatever is malformed is `DOCUMENT_INVALID` with its path: `options`, `options.<key>` or `data`.
+ */
+export function readCheckOptions(data: unknown, options: unknown): CheckSnapshot {
+  let o: Record<string, unknown> = {};
+  if (options !== undefined) {
+    const ok = read('options', () => isPlain(options));
+    if (!ok) throw invalid('options', 'must be a plain object');
+    o = options as Record<string, unknown>;
+    for (const key of read('options', () => Reflect.ownKeys(o))) {
+      if (typeof key === 'symbol' || !CHECK_OPTION_KEYS.includes(key)) throw invalid(`options.${String(key)}`, 'unknown option');
+    }
+  }
+  const signal = readSignal(read('options.signal', () => o.signal));
+  const timeoutMs = readTimeout(read('options.timeoutMs', () => o.timeoutMs));
+  const pixels = read('options.maxImagePixels', () => o.maxImagePixels);
+  let maxImagePixels = DEFAULT_LIMITS.maxImagePixels;
+  if (pixels !== undefined) {
+    if (typeof pixels !== 'number' || !Number.isInteger(pixels) || pixels < 0) {
+      throw invalid('options.maxImagePixels', 'must be a whole number of at least 0');
+    }
+    maxImagePixels = pixels;
+  }
+  const copy = copyBytes(data, { used: 0, max: DEFAULT_LIMITS.maxInputBytes }, 'data');
+  if (copy === undefined) throw invalid('data', 'must be a Uint8Array');
+  return { data: copy, signal, timeoutMs, maxImagePixels };
+}
