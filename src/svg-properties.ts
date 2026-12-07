@@ -32,6 +32,13 @@ export const APPLIED = new Set([
   'mask-type',
 ]);
 
+/**
+ * Applied properties that SVG and CSS do not inherit. For them `inherit` means the parent's value, which the
+ * reader does not take, so it is refused. `display` is left out: a parent that is not displayed hides its
+ * content anyway, so taking the initial value draws the same.
+ */
+export const NOT_INHERITED = new Set(['opacity', 'stop-color', 'stop-opacity', 'overflow', 'clip-path', 'mask', 'mask-type']);
+
 /** Properties that only affect text, rendering hints or interaction: no text is drawn and hints change nothing. */
 const IGNORED = new Set([
   'enable-background',

@@ -14,7 +14,7 @@ import { sameClip } from './layout/items.ts';
 import type { GroupShape, Paint, PathShape, PathStroke, Shape, SvgDrawing } from './layout/items.ts';
 import { IDENTITY, formatPath, invert, multiply, pathBounds, transformPath } from './path.ts';
 import type { Bounds, Matrix, PathCommand } from './path.ts';
-import { PRESENTATION_ATTRIBUTES, isDefaultValue, propertyKind } from './svg-properties.ts';
+import { NOT_INHERITED, PRESENTATION_ATTRIBUTES, isDefaultValue, propertyKind } from './svg-properties.ts';
 import { MAX_MASK_USES, MAX_MASKS, drawnBounds, maskRegion, readMaskReference, readMaskSettings, readMaskType, toLuminance } from './svg-mask.ts';
 import type { MaskSettings } from './svg-mask.ts';
 import { Refused, elementFeature, propertyFeature, refuse, shown } from './svg-refusal.ts';
@@ -581,8 +581,8 @@ function checkDeclaration(name: string, value: string, ids: Map<string, Element>
       if (!isDefaultValue(name, value)) refuse(`${name} ${shown(value.trim())} is not supported`, propertyFeature(name));
       return false;
     default:
-      // A clip path or mask is not inherited: `inherit` would apply the parent's again, in other coordinates.
-      if (value.trim() === 'inherit' && (name === 'mask' || name === 'clip-path')) refuse(`${name} inherit is not supported`);
+      // For a property that is not inherited, `inherit` asks for the parent's value: refused (see NOT_INHERITED).
+      if (value.trim() === 'inherit' && NOT_INHERITED.has(name)) refuse(`${name} inherit is not supported`);
       if (value.trim() !== 'inherit') parseValue(name, value.trim(), ids);
       return true;
   }
