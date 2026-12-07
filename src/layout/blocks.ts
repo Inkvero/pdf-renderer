@@ -607,7 +607,11 @@ function layoutImage(block: ImageBlock, width: number, ctx: LayoutContext): Frag
       });
     const place = (shape: Shape): Shape => {
       ctx.checkpoint();
-      if (shape.kind === 'group') return { kind: 'group', opacity: shape.opacity, items: shape.items.map(place) };
+      if (shape.kind === 'group') {
+        const group: Shape = { kind: 'group', opacity: shape.opacity, items: shape.items.map(place) };
+        if (shape.mask) group.mask = { type: shape.mask.type, items: shape.mask.items.map(place) };
+        return group;
+      }
       const transform = multiply(placement, shape.transform);
       if (!placedNumberInRange(transform)) throw refuse();
       for (const paint of [shape.fill, shape.stroke?.color]) {

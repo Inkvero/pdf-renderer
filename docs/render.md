@@ -47,11 +47,50 @@ The type of the result is `RenderResult`.
 
 When something is wrong, `render` rejects with a `RenderError` instead, and never with another kind of error: anything else thrown inside a render is a defect and is reported as `RenderError` with the code `INTERNAL`. The codes and their `details` are listed in [limits.md](limits.md#errors).
 
+## checkAsset
+
+```ts
+checkAsset(data: Uint8Array, options?: { maxImagePixels?: number; timeoutMs?: number; signal?: AbortSignal }): Promise<{ kind: 'png' | 'svg'; width: number; height: number }>
+```
+
+Checks one PNG or SVG file the way `render` checks an asset, without a document: for example when a logo is uploaded, to tell at once whether it can be printed. A file that starts with the PNG signature is read as PNG, anything else as SVG. It runs the same reader as `render`, with the same bounds and checkpoints.
+
+It resolves with the kind and the size: in pixels for a PNG, in the drawing's own units for an SVG (its view box, or else its `width` and `height`), which give the aspect ratio of the image block.
+
+It rejects only with a `RenderError`, the one `render` gives for the same bytes and options:
+
+| Code | When | `details` |
+| --- | --- | --- |
+| `ASSET_INVALID` | The file is outside the accepted PNG or SVG subset, or over `maxImagePixels`. | `asset` (always `'asset'`), `reason`, and `feature` for an SVG refused for a filter, live text or a blend mode. The reasons are listed in [limits.md](limits.md#png). |
+| `TIMEOUT`, `ABORTED` | Past `timeoutMs`, or the signal was aborted; the messages say `the check took longer than ... ms` and `the check was aborted`. | as for `render` |
+| `DOCUMENT_INVALID` | `options` is not a plain object, has another key, or a value outside its range; `data` is not a `Uint8Array`. | `path`: `options`, `options.<key>` or `data` |
+| `LIMIT_EXCEEDED` | The file alone is past a limit `render` applies to the whole input with its defaults: more than 8,000,000 bytes (`maxInputBytes`), or, with `maxImagePixels` raised, a PNG over `maxDocumentImagePixels`. | `limit` and `value` |
+| `INTERNAL` | A defect, as for `render`. | `cause` |
+
+| Option | Type | Description |
+| --- | --- | --- |
+| `maxImagePixels` | number, optional | As the limit of the same name of `render`: a whole number of at least 0, 4,194,304 by default. |
+| `timeoutMs` | number, optional | As for `render`. |
+| `signal` | `AbortSignal`, optional | As for `render`. |
+
+What it does not find, because it depends on the document: a drawing too large or too small for the image block that places it, and the limits of the whole document, such as `maxPathSegments`, `maxGradients`, `maxItems` and `maxPages`. [limits.md](limits.md#checking-an-asset-before-a-render) lists them. A file `checkAsset` accepts may still be refused by every render at the default limits when it alone has more than 250,000 path segments or needs more than `maxItems`.
+
+```ts
+try {
+  const { kind, width, height } = await checkAsset(upload, { timeoutMs: 2_000 });
+} catch (error) {
+  if (error instanceof RenderError && error.code === 'ASSET_INVALID') {
+    // error.details.reason says why; error.details.feature is 'filter', 'text' or 'blend-mode' for those three causes.
+  }
+}
+```
+
 ## Other exports
 
+- `checkAsset(data, options)` checks a PNG or SVG file as `render` checks an asset (see above).
 - `validateDocument(tree)` checks a document tree the way `render` does before layout, and returns it or throws `RenderError('DOCUMENT_INVALID', ...)` with the `path` of the first problem.
 - `version` is the version of the package, for example `'0.1.0'`.
 - `A4` and `mm(n)` are the A4 page size in points and a conversion from millimetres to points.
 - The builders (`heading`, `paragraph`, `table`, ...) and the types of the document tree are described in [document-tree.md](document-tree.md).
 
-The exported types are `RenderOptions`, `RenderResult`, `Limits`, `FontInput`, `RenderErrorCode` and, for the document tree, `DocumentNode`, `Block`, `Inline`, `PageSetup`, `Band`, `ParagraphStyle`, `TextStyle`, `Column` and `Size`.
+The exported types are `RenderOptions`, `RenderResult`, `Limits`, `FontInput`, `RenderErrorCode`, `RefusedFeature` (the values of `details.feature`) and, for the document tree, `DocumentNode`, `Block`, `Inline`, `PageSetup`, `Band`, `ParagraphStyle`, `TextStyle`, `Column` and `Size`.

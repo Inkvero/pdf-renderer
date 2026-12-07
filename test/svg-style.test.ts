@@ -72,6 +72,8 @@ describe('the property table, the same for attributes, style attributes and styl
     ['stop-opacity', '0.5'],
     ['color', 'red'],
     ['overflow', 'visible'],
+    ['mask', 'none'],
+    ['mask-type', 'alpha'],
   ];
   it.each(applied)('applies %s the same way through every route', (name, value) => {
     // A stroke, so that the stroke properties show; in the stroke's own case, its value.
@@ -140,7 +142,6 @@ describe('the property table, the same for attributes, style attributes and styl
     ['mix-blend-mode', 'normal', 'multiply'],
     ['isolation', 'auto', 'isolate'],
     ['filter', 'none', 'url(#f)'],
-    ['mask', 'none', 'url(#m)'],
     ['vector-effect', 'none', 'non-scaling-stroke'],
   ];
   it.each(defaults)('accepts %s only at %s, through every route', (name, initial, other) => {
@@ -152,7 +153,6 @@ describe('the property table, the same for attributes, style attributes and styl
     ['transform', 'scale(2)'],
     ['x', '5'],
     ['fill-color', 'red'],
-    ['mask-type', 'alpha'],
     ['flood-color', 'red'],
   ])('refuses the property %s in a style attribute and a style sheet', (name, value) => {
     for (const [route, body] of routes(name, value)) {
@@ -614,5 +614,70 @@ describe('the value cap', () => {
 describe('display values outside the list', () => {
   it.each(['initial', 'unset', 'revert', 'inline list-item', 'block flow', '-webkit-box'])('refuses display %s', (value) => {
     expect(refusal(`<rect display="${value}" ${RECT}/>`)).toBe(`display ${value} is not supported`);
+  });
+});
+
+describe('inherit, initial, unset and revert', () => {
+  /** A child declaring `name: keyword` inside a group that sets `name: value`. */
+  const nested = (route: string, name: string, keyword: string, value: string): string => {
+    const child =
+      route === 'attribute' ? `<rect ${name}="${keyword}" ${RECT}/>` : route === 'style attribute' ? `<rect style="${name}: ${keyword}" ${RECT}/>` : `<rect class="k" ${RECT}/>`;
+    const sheet = route === 'style sheet' ? `<style>.k { ${name}: ${keyword} }</style>` : '';
+    return `${sheet}<linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient><g ${name}="${value}"${name === 'stroke' ? '' : ' stroke="black"'}>${child}<circle r="2"/></g>`;
+  };
+  const ROUTES = ['attribute', 'style attribute', 'style sheet'];
+
+  // Not inherited by SVG and CSS: inherit would ask for the parent's value, which is not taken.
+  const notInherited: [string, string][] = [
+    ['opacity', '0.5'],
+    ['stop-color', 'red'],
+    ['stop-opacity', '0.5'],
+    ['overflow', 'visible'],
+    ['clip-path', 'none'],
+    ['mask', 'none'],
+    ['mask-type', 'alpha'],
+  ];
+  for (const [name, value] of notInherited) {
+    it.each(ROUTES)(`refuses ${name}: inherit given as %s`, (route) => {
+      expect(refusal(nested(route, name, 'inherit', value))).toBe(`${name} inherit is not supported`);
+    });
+  }
+
+  it('draws display: inherit as before: a group that is not displayed hides its content anyway', () => {
+    for (const route of ROUTES) {
+      expect(paths(nested(route, 'display', 'inherit', 'inline'))).toEqual(paths(nested(route, 'display', 'inline', 'inline')));
+      expect(shapes(nested(route, 'display', 'inherit', 'none'))).toEqual([]);
+    }
+  });
+
+  // Inherited: inherit takes the parent's value, as when nothing is declared.
+  const inherited: [string, string][] = [
+    ['fill', '#ff0000'],
+    ['fill-opacity', '0.5'],
+    ['fill-rule', 'evenodd'],
+    ['stroke', 'blue'],
+    ['stroke-width', '3'],
+    ['stroke-opacity', '0.25'],
+    ['stroke-linecap', 'round'],
+    ['stroke-linejoin', 'bevel'],
+    ['stroke-miterlimit', '8'],
+    ['clip-rule', 'evenodd'],
+    ['visibility', 'hidden'],
+    ['color', 'red'],
+  ];
+  it.each(inherited)('takes %s: inherit from the parent, through every route', (name, value) => {
+    const plain = shapes(`<linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient><g ${name}="${value}"${name === 'stroke' ? '' : ' stroke="black"'}><rect ${RECT}/><circle r="2"/></g>`);
+    for (const route of ROUTES) expect(shapes(nested(route, name, 'inherit', value))).toEqual(plain);
+  });
+
+  it('refuses initial, unset and revert on every applied property, through every route', () => {
+    for (const keyword of ['initial', 'unset', 'revert']) {
+      for (const [name, value] of [...notInherited, ...inherited, ['display', 'inline']]) {
+        if (name === 'clip-path' || name === 'mask') continue;
+        for (const route of ROUTES) expect(() => readSvg(bytes(svg(nested(route, name!, keyword, value!))), 'logo'), `${name} ${keyword} ${route}`).toThrow(RenderError);
+      }
+      expect(refusal(`<rect mask="${keyword}" ${RECT}/>`)).toBe('invalid mask');
+      expect(refusal(`<rect clip-path="${keyword}" ${RECT}/>`)).toBe('invalid clip-path');
+    }
   });
 });

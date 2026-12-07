@@ -27,7 +27,17 @@ export const APPLIED = new Set([
   'color',
   // Read per element: `visible` everywhere, any keyword on the root, `use` and `symbol` (see the reader).
   'overflow',
+  // On shapes, groups and use; `mask-type` is read on mask elements and changes nothing elsewhere.
+  'mask',
+  'mask-type',
 ]);
+
+/**
+ * Applied properties that SVG and CSS do not inherit. For them `inherit` means the parent's value, which the
+ * reader does not take, so it is refused. `display` is left out: a parent that is not displayed hides its
+ * content anyway, so taking the initial value draws the same.
+ */
+export const NOT_INHERITED = new Set(['opacity', 'stop-color', 'stop-opacity', 'overflow', 'clip-path', 'mask', 'mask-type']);
 
 /** Properties that only affect text, rendering hints or interaction: no text is drawn and hints change nothing. */
 const IGNORED = new Set([
@@ -72,7 +82,6 @@ const DEFAULT_ONLY: Record<string, readonly string[]> = {
   'mix-blend-mode': ['normal'],
   isolation: ['auto'],
   filter: ['none'],
-  mask: ['none'],
   'vector-effect': ['none'],
 };
 

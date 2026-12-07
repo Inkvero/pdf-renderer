@@ -13,9 +13,11 @@ import { RenderError } from './errors.ts';
 import { sameClip } from './layout/items.ts';
 import type { GroupShape, Paint, PathShape, PathStroke, Shape, SvgDrawing } from './layout/items.ts';
 import { IDENTITY, formatPath, invert, multiply, pathBounds, transformPath } from './path.ts';
-import type { Matrix, PathCommand } from './path.ts';
-import { PRESENTATION_ATTRIBUTES, isDefaultValue, propertyKind } from './svg-properties.ts';
-import { Refused, refuse, shown } from './svg-refusal.ts';
+import type { Bounds, Matrix, PathCommand } from './path.ts';
+import { NOT_INHERITED, PRESENTATION_ATTRIBUTES, isDefaultValue, propertyKind } from './svg-properties.ts';
+import { MAX_MASK_USES, MAX_MASKS, drawnBounds, maskRegion, readMaskReference, readMaskSettings, readMaskType, toLuminance } from './svg-mask.ts';
+import type { MaskSettings } from './svg-mask.ts';
+import { Refused, elementFeature, propertyFeature, refuse, shown } from './svg-refusal.ts';
 import { StyleIndex, parseStyleAttribute, parseStyleSheet } from './svg-style.ts';
 
 const MAX_BYTES = 512 * 1024;
@@ -46,6 +48,12 @@ const MAX_STYLE_BYTES = 64 * 1024;
 const MAX_CLASSES = 16;
 /** `use` elements inside the content of a `use` element, counted from the outermost. */
 const MAX_USE_DEPTH = 8;
+/**
+ * Elements nested inside one another once every `use` is replaced by what it draws and every masked element
+ * by its mask's content, the root counted: what the drawing walk recurses through, so it stays well inside
+ * a small stack.
+ */
+const MAX_EXPANDED_DEPTH = 128;
 /** Transparency groups a drawing makes, and how deep they may be nested in one another. */
 const MAX_GROUPS = 256;
 const MAX_GROUP_DEPTH = 8;
@@ -55,11 +63,16 @@ const KAPPA = 0.5522847498307936;
 const XLINK = 'http://www.w3.org/1999/xlink';
 const SHAPES = new Set(['path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon']);
 const ELEMENTS = new Set([
-  'svg', 'g', 'defs', 'linearGradient', 'radialGradient', 'stop', 'clipPath', 'title', 'desc', 'style', 'use', 'symbol',
+  'svg', 'g', 'defs', 'linearGradient', 'radialGradient', 'stop', 'clipPath', 'title', 'desc', 'style', 'use', 'symbol', 'mask',
   ...SHAPES,
 ]);
-/** Containers whose content is never drawn where it stands; a `symbol` is drawn only through `use`. */
-const NOT_DRAWN = new Set(['defs', 'linearGradient', 'radialGradient', 'clipPath', 'title', 'desc', 'stop', 'style', 'symbol']);
+/**
+ * Containers whose content is never drawn where it stands; a `symbol` is drawn only through `use`, a `mask`
+ * only as the mask of an element.
+ */
+const NOT_DRAWN = new Set(['defs', 'linearGradient', 'radialGradient', 'clipPath', 'title', 'desc', 'stop', 'style', 'symbol', 'mask']);
+/** The elements a `mask` property may apply to. */
+const MASKABLE = new Set(['g', 'use', ...SHAPES]);
 const BASIC_COLOURS: Record<string, string> = {
   black: '#000000', silver: '#c0c0c0', gray: '#808080', white: '#ffffff', maroon: '#800000', red: '#ff0000',
   purple: '#800080', fuchsia: '#ff00ff', green: '#008000', lime: '#00ff00', olive: '#808000', yellow: '#ffff00',
@@ -77,7 +90,8 @@ export function readSvg(data: Uint8Array, asset: string, checkpoint: () => void 
     return read(data, checkpoint);
   } catch (error) {
     if (!(error instanceof Refused)) throw error;
-    throw new RenderError('ASSET_INVALID', `asset "${asset}": ${error.reason}`, { asset, reason: error.reason });
+    const details = { asset, reason: error.reason, ...(error.feature !== undefined ? { feature: error.feature } : {}) };
+    throw new RenderError('ASSET_INVALID', `asset "${asset}": ${error.reason}`, details);
   }
 }
 
@@ -188,6 +202,7 @@ function parseTree(text: string, ids: Map<string, Element>, checkpoint: () => vo
   const stack: { element: Element; namespaces: Map<string, string> }[] = [];
   let root: Element | undefined;
   let count = 0;
+  let masks = 0;
   const sheets: string[] = [];
   let styleBytes = 0;
 
@@ -251,9 +266,10 @@ function parseTree(text: string, ids: Map<string, Element>, checkpoint: () => vo
       if (stack[stack.length - 1]?.element.name === 'style') refuse('elements inside <style> are not supported');
       if (!root && name !== 'svg') refuse('the root element must be <svg>');
       if (root && name === 'svg') refuse('nested <svg> is not supported');
-      if (!ELEMENTS.has(name)) refuse(`element <${shown(name)}> is not supported`);
+      if (!ELEMENTS.has(name)) refuse(`element <${shown(name)}> is not supported`, elementFeature(name));
       count += 1;
       if (count > MAX_ELEMENTS) refuse(`more than ${MAX_ELEMENTS} elements`);
+      if (name === 'mask' && ++masks > MAX_MASKS) refuse(`more than ${MAX_MASKS} mask elements`);
       if (stack.length + 1 > MAX_DEPTH) refuse(`nested deeper than ${MAX_DEPTH} levels`);
 
       const attrs = new Map<string, string>();
@@ -535,6 +551,13 @@ function parseValue(name: string, value: string, ids: Map<string, Element>): unk
       return parseOpacity(value);
     case 'overflow':
       return oneOf(name, value, OVERFLOW);
+    case 'mask':
+      return readMaskReference(value, (id) => {
+        const target = ids.get(id);
+        return target === undefined ? undefined : target.name === 'mask' ? 'mask' : 'other';
+      });
+    case 'mask-type':
+      return readMaskType(value);
     default:
       // display: any keyword but none shows the element.
       return oneOf(name, value, DISPLAY) !== 'none';
@@ -547,16 +570,19 @@ function parseValue(name: string, value: string, ids: Map<string, Element>): unk
  * takes part in the cascade; ignored properties and those at their initial value do not.
  */
 function checkDeclaration(name: string, value: string, ids: Map<string, Element>): boolean {
-  if (value.length > MAX_VALUE) refuse(`the value of ${shown(name)} is longer than ${MAX_VALUE} characters`);
+  // A filter or blend mode this long is not the initial value either: the refusal names its feature too.
+  if (value.length > MAX_VALUE) refuse(`the value of ${shown(name)} is longer than ${MAX_VALUE} characters`, propertyFeature(name));
   switch (propertyKind(name)) {
     case 'unknown':
       return refuse(`property ${shown(name)} is not supported`);
     case 'ignored':
       return false;
     case 'default':
-      if (!isDefaultValue(name, value)) refuse(`${name} ${shown(value.trim())} is not supported`);
+      if (!isDefaultValue(name, value)) refuse(`${name} ${shown(value.trim())} is not supported`, propertyFeature(name));
       return false;
     default:
+      // For a property that is not inherited, `inherit` asks for the parent's value: refused (see NOT_INHERITED).
+      if (value.trim() === 'inherit' && NOT_INHERITED.has(name)) refuse(`${name} inherit is not supported`);
       if (value.trim() !== 'inherit') parseValue(name, value.trim(), ids);
       return true;
   }
@@ -613,6 +639,10 @@ interface Props {
   /** The element's own opacity, not inherited: below 1, what it draws is drawn as a transparency group. */
   opacity?: number;
   overflow?: (typeof OVERFLOW)[number];
+  /** The id of the mask, unless none. */
+  mask?: string;
+  /** Read on a mask element: how its content gives the mask. */
+  maskType?: 'luminance' | 'alpha';
 }
 
 /** Reads and checks the presentation properties of an element. */
@@ -647,6 +677,8 @@ function readProps(el: Element, ids: Map<string, Element>, sheets: StyleIndex, p
   set('fillOpacity', get('fill-opacity'));
   set('strokeOpacity', get('stroke-opacity'));
   set('opacity', get('opacity'));
+  set('mask', get('mask'));
+  set('maskType', get('mask-type'));
   const overflow = get<Props['overflow']>('overflow');
   // Overflow changes nothing on the root (always clipped to its view box) or on `use`, and decides the clip
   // of a `symbol`; elsewhere only its initial value is accepted.
@@ -1165,15 +1197,26 @@ function checkSymbol(el: Element): void {
 /**
  * Checks the `use` elements before anything is expanded: no cycle, no nesting deeper than `MAX_USE_DEPTH`,
  * and at most `MAX_ELEMENTS` elements once every `use` is replaced by what it draws (a use of a group of
- * 1,000 elements counts 1,000 more).
+ * 1,000 elements counts 1,000 more) and every masked element by its mask's content as well.
  */
-function checkExpansion(root: Element, uses: Map<Element, Use>, checkpoint: () => void): void {
-  const done = new Map<Element, { size: number; depth: number }>();
+function checkExpansion(root: Element, uses: Map<Element, Use>, ids: Map<string, Element>, checkpoint: () => void): void {
+  /**
+   * Per element: elements once expanded, then on the deepest path below it the `use` levels, the mask
+   * references and the elements nested in one another, itself included.
+   */
+  type Part = { size: number; depth: number; masks: number; nested: number };
+  const done = new Map<Element, Part>();
   const open = new Set<Element>();
-  const visit = (el: Element, level: number): { size: number; depth: number } => {
+  const tooDeep = (): never => refuse(`nested deeper than ${MAX_EXPANDED_DEPTH} levels once use elements are expanded`);
+  // Every step down is checked before it is taken, so the recursion is never deeper than
+  // `MAX_EXPANDED_DEPTH` elements, whatever the references.
+  const visit = (el: Element, level: number, masked: number, outer: number): Part => {
+    if (outer + 1 > MAX_EXPANDED_DEPTH) tooDeep();
     const known = done.get(el);
     if (known) {
       if (level + known.depth > MAX_USE_DEPTH) refuse(`use elements nested deeper than ${MAX_USE_DEPTH} levels`);
+      if (masked + known.masks > 1) refuse('mask inside a mask is not supported');
+      if (outer + known.nested > MAX_EXPANDED_DEPTH) tooDeep();
       return known;
     }
     if (open.has(el)) return refuse('use elements form a cycle');
@@ -1181,23 +1224,62 @@ function checkExpansion(root: Element, uses: Map<Element, Use>, checkpoint: () =
     checkpoint();
     let size = 1;
     let depth = 0;
-    const add = (part: { size: number; depth: number }, nested: number): void => {
+    let masks = 0;
+    let nested = 1;
+    const add = (part: Part, uses: number, mask: number): void => {
       size += part.size;
-      depth = Math.max(depth, part.depth + nested);
+      depth = Math.max(depth, part.depth + uses);
+      masks = Math.max(masks, part.masks + mask);
+      nested = Math.max(nested, part.nested + 1);
       if (size > MAX_ELEMENTS) refuse(`more than ${MAX_ELEMENTS} elements after use elements are expanded`);
     };
     const use = uses.get(el);
     if (use) {
       if (level + 1 > MAX_USE_DEPTH) refuse(`use elements nested deeper than ${MAX_USE_DEPTH} levels`);
-      add(visit(use.target, level + 1), 1);
+      add(visit(use.target, level + 1, masked, outer + 1), 1, 0);
     }
-    for (const child of el.children) add(visit(child, level), 0);
+    // The content of a mask is drawn again for every element that uses it; no path crosses two masks.
+    const mask = el.props?.mask;
+    if (mask !== undefined) {
+      const target = ids.get(mask)!;
+      // A mask reached again while its own content is being counted draws its own masked element.
+      if (masked + 1 > 1 || open.has(target)) refuse('mask inside a mask is not supported');
+      add(visit(target, level, masked + 1, outer + 1), 0, 1);
+    }
+    for (const child of el.children) add(visit(child, level, masked, outer + 1), 0, 0);
     open.delete(el);
-    const result = { size, depth };
+    const result = { size, depth, masks, nested };
     done.set(el, result);
     return result;
   };
-  visit(root, 0);
+  visit(root, 0, 0, 0);
+}
+
+/**
+ * Refuses a mask inside the content of a mask: no element that a mask draws, directly, deeper or through
+ * `use`, may have a mask of its own. Every mask element is checked, used or not. This also rules out every
+ * cycle through masks. Containers that are never drawn where they stand are not followed, except through
+ * `use`; a cycle of `use` elements is refused by `checkExpansion`.
+ */
+function checkMaskContent(masks: Iterable<Element>, uses: Map<Element, Use>, checkpoint: () => void): void {
+  // Without recursion: every element is visited at most once, so neither a long chain of references nor a
+  // cycle can make the walk deep or long.
+  const seen = new Set<Element>();
+  const pending: Element[] = [];
+  const reach = (el: Element): void => {
+    if (!seen.has(el)) {
+      seen.add(el);
+      pending.push(el);
+    }
+  };
+  for (const mask of masks) for (const child of mask.children) if (!NOT_DRAWN.has(child.name)) reach(child);
+  for (let el = pending.pop(); el !== undefined; el = pending.pop()) {
+    checkpoint();
+    if (el.props!.mask !== undefined) refuse('mask inside a mask is not supported');
+    const use = uses.get(el);
+    if (use) reach(use.target);
+    for (const child of el.children) if (!NOT_DRAWN.has(child.name)) reach(child);
+  }
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -1303,9 +1385,26 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
   const gradientElements: Element[] = [];
   const parsedValues = new Map<string, Map<string, unknown>>();
   const uses = new Map<Element, Use>();
+  const maskSettings = new Map<Element, MaskSettings>();
+  /** The ancestors of each mask element, from the root: its content inherits their properties. */
+  const maskAncestors = new Map<Element, Element[]>();
+  const ancestors: Element[] = [];
   const prepare = (el: Element, inClipPath: boolean, outerColor: string): void => {
     checkpoint();
     el.props = readProps(el, ids, styles, parsedValues);
+    if (el.props.mask !== undefined) {
+      if (inClipPath) refuse('mask inside a clipPath is not supported');
+      if (el.name === 'mask') refuse('mask on a mask element is not supported');
+      if (!MASKABLE.has(el.name)) refuse(`mask on <${el.name}> is not supported`);
+    }
+    if (el.name === 'mask') {
+      // A mask is drawn in the user space of the element it masks: nothing of its own may move, clip or fade it.
+      if (el.attrs.has('transform')) refuse('transform on mask is not supported');
+      if (el.props.clip !== undefined) refuse('clip-path on mask is not supported');
+      if ((el.props.opacity ?? 1) < 1) refuse('opacity on mask is not supported');
+      maskSettings.set(el, readMaskSettings(el.attrs, parseNumber));
+      maskAncestors.set(el, [...ancestors]);
+    }
     const color = el.props.color ?? outerColor;
     // A stop's currentColor is the colour where the stop stands.
     if (el.props.stopColor === CURRENT) el.props.stopColor = color;
@@ -1317,13 +1416,17 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
     }
     if (el.name === 'use') uses.set(el, readUse(el, ids));
     if (el.name === 'symbol') checkSymbol(el);
+    ancestors.push(el);
     for (const child of el.children) prepare(child, inClipPath || el.name === 'clipPath', color);
+    ancestors.pop();
     if (el.name === 'linearGradient' || el.name === 'radialGradient') gradientElements.push(el);
   };
   prepare(root, false, INITIAL.color);
   // Gradients once every element is prepared: a gradient may inherit the stops of one later in the file.
   for (const el of gradientElements) gradients.set(el, readGradient(el, size, ids));
-  checkExpansion(root, uses, checkpoint);
+  // The depth and cycles of references first: no walk over references starts before they are bounded.
+  checkExpansion(root, uses, ids, checkpoint);
+  checkMaskContent(maskSettings.keys(), uses, checkpoint);
 
   let segments = 0;
   const spend = (n: number): void => {
@@ -1347,6 +1450,7 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
       const own = shape.props!;
       if (use && !SHAPES.has(shape.name)) refuse(`use of <${shape.name}> inside a clipPath is not supported`);
       if (use && own.clip !== undefined) refuse('clip-path inside a clipPath is not supported');
+      if (use && own.mask !== undefined) refuse('mask inside a clipPath is not supported');
       if (!SHAPES.has(shape.name) || !props.displayed || !own.displayed || (own.visible ?? props.visible) === false) continue;
       const outline = outlineOf(shape);
       if (!outline) continue;
@@ -1376,7 +1480,7 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
   };
 
   /** The segments the writer writes for each path: its outline, and its clip paths unless it shares them. */
-  const costs = new WeakMap<PathShape, { outline: number; clip: number }>();
+  const costs = new WeakMap<PathShape, { outline: number; clip: number; commands: PathCommand[] }>();
   /** How deep transparency groups are nested inside each group, the group itself counted. */
   const nesting = new WeakMap<GroupShape, number>();
   let groups = 0;
@@ -1395,11 +1499,70 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
       out.push(only);
       return;
     }
-    const depth = 1 + inner.reduce((n, shape) => Math.max(n, shape.kind === 'group' ? nesting.get(shape)! : 0), 0);
+    const depth = 1 + depthOf(inner);
     if (depth > MAX_GROUP_DEPTH) refuse(`transparency groups nested deeper than ${MAX_GROUP_DEPTH} levels`);
     groups += 1;
     if (groups > MAX_GROUPS) refuse(`more than ${MAX_GROUPS} transparency groups`);
     const group: GroupShape = { kind: 'group', opacity, items: inner };
+    nesting.set(group, depth);
+    out.push(group);
+  };
+
+  const depthOf = (list: Shape[]): number => list.reduce((n, shape) => Math.max(n, shape.kind === 'group' ? nesting.get(shape)! : 0), 0);
+
+  /** The segments of the paths in `list`, groups included, as `draw` counted their outlines. */
+  const outlineCost = (list: Shape[]): number =>
+    list.reduce((n, shape) => n + (shape.kind === 'group' ? outlineCost(shape.items) : costs.get(shape)!.outline), 0);
+
+  let maskUses = 0;
+  const maskStyles = new Map<Element, Inherited>();
+  /** What the content of a mask inherits: the properties of the mask element and its ancestors. */
+  const maskStyle = (mask: Element): Inherited => {
+    let style = maskStyles.get(mask);
+    if (!style) {
+      style = INITIAL;
+      for (const ancestor of maskAncestors.get(mask)!) style = inherit(style, ancestor.props!);
+      style = inherit(style, mask.props!);
+      maskStyles.set(mask, style);
+    }
+    return style;
+  };
+
+  /**
+   * Adds what the element `el` drew (`inner`) through the mask `mask` to `out`, as one transparency group
+   * with `opacity`. The content is drawn in the element's user space `m`, clipped to the mask's region; a
+   * mask that draws nothing hides the element.
+   */
+  const applyMask = (el: Element, mask: Element, m: Matrix, opacity: number, inner: Shape[], out: Shape[]): void => {
+    if (inner.length === 0) return;
+    const settings = maskSettings.get(mask)!;
+    let box: Bounds | null = null;
+    if (settings.boundingBox) {
+      if (SHAPES.has(el.name)) {
+        // A shape's box in its own coordinates, its user space: computed once per element.
+        box = boundsOf(outlineOf(el)!);
+      } else {
+        // A group's box from the outlines it drew, in its user space: charged first, like drawing them.
+        const inverse = invert(m);
+        if (inverse) {
+          spend(outlineCost(inner));
+          box = drawnBounds(inner, inverse, (shape) => costs.get(shape)!.commands, checkpoint);
+        }
+      }
+    }
+    const [x, y, w, h] = maskRegion(settings, box, size);
+    const region: Clip = { commands: transformPath(rect(inRange(x), inRange(y), inRange(w), inRange(h), 0, 0), m), rule: 'nonzero' };
+    const items: Shape[] = [];
+    const style = maskStyle(mask);
+    for (const child of mask.children) walk(child, m, style, [region], items);
+    if (items.length === 0) return;
+    const type = mask.props!.maskType ?? 'luminance';
+    if (type === 'luminance') toLuminance(items, checkpoint);
+    const depth = 1 + Math.max(depthOf(inner), depthOf(items));
+    if (depth > MAX_GROUP_DEPTH) refuse(`transparency groups nested deeper than ${MAX_GROUP_DEPTH} levels`);
+    groups += 1;
+    if (groups > MAX_GROUPS) refuse(`more than ${MAX_GROUPS} transparency groups`);
+    const group: GroupShape = { kind: 'group', opacity, items: inner, mask: { type, items } };
     nesting.set(group, depth);
     out.push(group);
   };
@@ -1453,7 +1616,7 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
       ...(fill !== undefined && fillOpacity < 1 ? { fillOpacity } : {}),
       ...(stroke !== undefined && strokeOpacity < 1 ? { strokeOpacity } : {}),
     };
-    costs.set(item, { outline: outline.length, clip: clipLength });
+    costs.set(item, { outline: outline.length, clip: clipLength, commands: outline });
     if (grouped) close(opacity, [item], out);
     else out.push(item);
   };
@@ -1466,7 +1629,11 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
     if (!symbol && (!props.displayed || NOT_DRAWN.has(el.name))) return;
     const opacity = props.opacity ?? 1;
     if (opacity <= 0) return;
-    const m = checkMatrix(multiply(outerMatrix, props.transform));
+    const use = uses.get(el);
+    // On a use, x and y move the element after its own transform (SVG 2): its content, and its clip path
+    // and mask with it.
+    const own = checkMatrix(multiply(outerMatrix, props.transform));
+    const m = use ? checkMatrix(multiply(own, [1, 0, 0, 1, use.x, use.y])) : own;
     const style = inherit(outerStyle, props);
     let clips = outerClips;
     if (symbol && props.overflow !== 'visible' && props.overflow !== 'auto') {
@@ -1480,19 +1647,30 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
       if (!clip) return;
       clips = [...clips, clip];
     }
+    const mask = props.mask !== undefined ? ids.get(props.mask)! : undefined;
+    if (mask) {
+      maskUses += 1;
+      if (maskUses > MAX_MASK_USES) refuse(`more than ${MAX_MASK_USES} mask uses`);
+    }
     if (SHAPES.has(el.name)) {
-      draw(el, m, style, clips, opacity, out);
+      if (!mask) {
+        draw(el, m, style, clips, opacity, out);
+        return;
+      }
+      // The shape's own opacity goes into the shape (or a group of it), the mask around it.
+      const shape: Shape[] = [];
+      draw(el, m, style, clips, opacity, shape);
+      applyMask(el, mask, m, 1, shape, out);
       return;
     }
-    const inner: Shape[] = opacity < 1 ? [] : out;
-    const use = uses.get(el);
+    const inner: Shape[] = opacity < 1 || mask ? [] : out;
     if (use) {
-      // x and y move the content after the element's own transform.
-      walk(use.target, checkMatrix(multiply(m, [1, 0, 0, 1, use.x, use.y])), style, clips, inner, true);
+      walk(use.target, m, style, clips, inner, true);
     } else {
       for (const child of el.children) walk(child, m, style, clips, inner);
     }
-    if (opacity < 1) close(opacity, inner, out);
+    if (mask) applyMask(el, mask, m, opacity, inner, out);
+    else if (opacity < 1) close(opacity, inner, out);
   };
 
   const viewport: Clip = {
@@ -1507,7 +1685,7 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
     let n = 0;
     list.forEach((shape, k) => {
       if (shape.kind === 'group') {
-        n += written(shape.items);
+        n += written(shape.items) + (shape.mask ? written(shape.mask.items) : 0);
         return;
       }
       const cost = costs.get(shape)!;

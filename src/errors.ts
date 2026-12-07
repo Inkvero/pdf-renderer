@@ -15,16 +15,27 @@ export type RenderErrorCode =
    */
   | 'INTERNAL';
 
+/**
+ * The kind of SVG feature an `ASSET_INVALID` refusal is about, in `details.feature`: `'filter'` for a `filter`
+ * element, any filter primitive (`fe*`) or a `filter` property other than `none`; `'text'` for `text`,
+ * `tspan`, `textPath` and `tref`; `'blend-mode'` for a `mix-blend-mode` other than `normal`. No other
+ * refusal has the key.
+ */
+export type RefusedFeature = 'filter' | 'text' | 'blend-mode';
+
 /** The error thrown for every problem the renderer reports. */
 export class RenderError extends Error {
   readonly code: RenderErrorCode;
-  /** Extra context, for example `{ path: 'content[3].rows[0]' }` or `{ asset: 'logo' }`. */
-  readonly details: Record<string, unknown>;
+  /**
+   * Extra context, for example `{ path: 'content[3].rows[0]' }` or `{ asset: 'logo', reason: '...' }`. An SVG
+   * refused for a filter, live text or a blend mode also has `feature` (see `RefusedFeature`).
+   */
+  readonly details: Record<string, unknown> & { feature?: RefusedFeature };
 
   constructor(code: RenderErrorCode, message: string, details: Record<string, unknown> = {}) {
     super(message);
     this.name = 'RenderError';
     this.code = code;
-    this.details = details;
+    this.details = details as RenderError['details'];
   }
 }

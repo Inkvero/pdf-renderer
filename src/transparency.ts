@@ -17,6 +17,8 @@ import type { PDFReference } from 'pdfkit';
 
 /** The group attributes of a form drawn as an isolated transparency group in DeviceRGB. */
 const GROUP = { Type: 'Group', S: 'Transparency', CS: 'DeviceRGB', I: true } as const;
+/** The group attributes of the form of a soft mask: composited over the mask's backdrop, black, in DeviceRGB. */
+const MASK_GROUP = { Type: 'Group', S: 'Transparency', CS: 'DeviceRGB' } as const;
 
 /**
  * Forms and graphics states of one document. Names come from counters of the document, in drawing order,
@@ -25,6 +27,7 @@ const GROUP = { Type: 'Group', S: 'Transparency', CS: 'DeviceRGB', I: true } as 
  */
 export class Transparency {
   private forms = 0;
+  private masks = 0;
   private readonly states = new Map<string, { name: string; ref: PDFReference }>();
   private readonly doc: PDFDocument;
 
@@ -83,6 +86,24 @@ export class Transparency {
     }
     this.doc.page.ext_gstates[state.name] = state.ref;
     return state.name;
+  }
+
+  /**
+   * Draws `body` as a transparency group painted with `opacity` through a soft mask drawn by `mask`: by the
+   * luminance of what `mask` draws over black (`/S /Luminosity`), or by its alpha (`/S /Alpha`). The mask is
+   * drawn first, into a transparency group form of its own; one ExtGState holds the mask and the opacity, so
+   * each masked group makes two forms and one state. The mask is fixed in the coordinates in force where the
+   * state is set: the base level of the run, as for the form.
+   */
+  masked(opacity: number, type: 'luminance' | 'alpha', mask: () => void, body: () => void): void {
+    const maskForm = this.form(MASK_GROUP, mask);
+    const softMask = { Type: 'Mask', S: type === 'alpha' ? 'Alpha' : 'Luminosity', G: this.doc.page.xobjects[maskForm] };
+    const name = this.form(GROUP, body);
+    this.masks += 1;
+    const state = this.state(`mask ${this.masks}`, opacity < 1 ? { SMask: softMask, ca: opacity, CA: opacity } : { SMask: softMask });
+    this.doc.save();
+    this.doc.addContent(`/${state} gs /${name} Do`);
+    this.doc.restore();
   }
 
   /** Draws `body` as a transparency group painted with `opacity`, from 0 to 1. */

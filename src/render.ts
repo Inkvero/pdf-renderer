@@ -175,7 +175,7 @@ function messageOf(thrown: unknown): string {
 }
 
 /** A `RenderError` as it is; anything else as `INTERNAL`, keeping only its message. */
-function typed(thrown: unknown): RenderError {
+export function typed(thrown: unknown): RenderError {
   try {
     if (thrown instanceof RenderError) return thrown;
   } catch {

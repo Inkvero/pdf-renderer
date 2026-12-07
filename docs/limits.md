@@ -22,7 +22,7 @@ Each limit is a whole number of at least 0. Misspelt names are not ignored: an u
 | `maxDocumentImagePixels` | 8,388,608 | Pixels of all PNG assets together: two images of 2048 by 2048. Every asset passed is counted, used or not, since each is decompressed to be checked; the same bytes under two names count once. |
 | `maxPathSegments` | 250,000 | Segments (move, line, curve, close) of the SVG paths and clip paths in the PDF, for every placement on every page. Each placement of a drawing is charged while the document is laid out, before its shapes are copied, and the writer counts again what it writes. |
 | `maxShapedCharacters` | 5,000,000 | Characters handed to the text shaper, in all. Text measured again in the same style is usually remembered and not counted again. A backstop for runaway text work, not a measure of document size. |
-| `maxItems` | 30,000 | Positioned items and tag elements the layout makes: every text run, rectangle, line, image, SVG shape and SVG transparency group on every page (header and footer content, repeated table header rows and blocks placed on every page counted once per page they are drawn on), and every element of the tag tree. An SVG transparency group counts 7 (it is written as a form XObject of its own) and a shape painted with a gradient with stop opacity counts 20 more, plus 2 for each of its stops (it is written with a soft mask, a second shading and a page-sized pattern). Charged while the document is laid out, before the items are made. |
+| `maxItems` | 30,000 | Positioned items and tag elements the layout makes: every text run, rectangle, line, image, SVG shape and SVG transparency group on every page (header and footer content, repeated table header rows and blocks placed on every page counted once per page they are drawn on), and every element of the tag tree. An SVG transparency group counts 7 (it is written as a form XObject of its own), a masked one 9 more (its mask is a second form, with a soft mask; see [Masks](#masks)) and a shape painted with a gradient with stop opacity counts 20 more, plus 2 for each of its stops (it is written with a soft mask, a second shading and a page-sized pattern). Charged while the document is laid out, before the items are made. |
 
 Notes on the defaults:
 
@@ -67,7 +67,7 @@ Long documents are slow (see the timings in the [README](../README.md#timings)).
 | --- | --- | --- |
 | `DOCUMENT_INVALID` | The document tree or the options are malformed or outside their bounds, or the options have an unknown key; a font cannot be read, is a variable font or a collection, or is registered twice; no face is registered for a family, weight and style that the text uses; a QR payload cannot be encoded, or its modules would be smaller than 0.1 point. | `path`: in the tree relative to the document (`meta.title`, `content[0].rows[1][0]`, `page.header.content[0]`), in the options starting with `options.` (`options.limits.maxPages`, `options.fonts[0].data`, `options.assets.logo.data`, `options.timeoutMs`, `options.signal`). `family` and `reason` for a font file; `family`, `weight` and `italic` for a missing face. |
 | `MISSING_GLYPH` | A character that is drawn is not in the font used for it. | `char` (for example `U+20AC`) and `font` (for example `Inter-400-normal`). |
-| `ASSET_INVALID` | An asset is malformed, outside the accepted PNG or SVG subset, over `maxImagePixels`, or named by an image but not passed; or an SVG drawing is too large or too small for the image block that places it. | `asset` and `reason`; for an SVG refused where it is placed, also the `path` of the image block. |
+| `ASSET_INVALID` | An asset is malformed, outside the accepted PNG or SVG subset, over `maxImagePixels`, or named by an image but not passed; or an SVG drawing is too large or too small for the image block that places it. | `asset` and `reason`; for an SVG refused where it is placed, also the `path` of the image block; for an SVG refused for a filter, live text or a blend mode, also `feature` (see [Refusals with a feature](#refusals-with-a-feature)). |
 | `LIMIT_EXCEEDED` | A limit or a fixed bound is passed. | `limit` (a field of `Limits`, or `maxFonts` or `maxAssets`) and `value`. |
 | `TIMEOUT` | The render took longer than `timeoutMs`. | `timeoutMs`. |
 | `ABORTED` | The signal was aborted. | none. |
@@ -110,7 +110,7 @@ The renderer reads a small subset of SVG, meant for logos and similar drawings. 
 
 Accepted:
 
-- the elements `svg`, `g`, `path`, `rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon`, `defs`, `linearGradient`, `radialGradient`, `stop`, `clipPath`, `use`, `symbol`, `style`, `title` and `desc`;
+- the elements `svg`, `g`, `path`, `rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon`, `defs`, `linearGradient`, `radialGradient`, `stop`, `clipPath`, `mask`, `use`, `symbol`, `style`, `title` and `desc`;
 - the size from `viewBox`, or else from `width` and `height` (plain numbers or `px`);
 - properties as presentation attributes, in an inline `style` attribute and in style sheets, all checked against one table (below);
 - colours as `#rgb`, `#rrggbb`, `rgb(r, g, b)` with whole numbers or percentages, the 16 basic colour names and `currentColor` (the value of the `color` property, black by default);
@@ -118,6 +118,7 @@ Accepted:
 - linear and radial gradients in both unit modes (`objectBoundingBox`, `userSpaceOnUse`) with `gradientTransform`, and clip paths in user space;
 - a gradient that names another gradient of the same file with `href` or `xlink:href` (`#id`), inheriting what it does not set itself: the units, the spread method and the transform from any gradient, the coordinates from a gradient of its own kind, and the stops when it has none (at most 8 references one after another; inherited stops count against the stop bounds like its own);
 - transparency: `opacity`, `fill-opacity`, `stroke-opacity` and `stop-opacity`, as a number from 0 to 1 or a percentage (values outside are clamped to that range, as CSS does);
+- masks, by luminance and by alpha (see [Masks](#masks));
 - the five predefined entities and numeric character references.
 
 The drawing is scaled to the size of the image block; its own size only gives the aspect ratio.
@@ -128,12 +129,12 @@ One table decides every property, whether it is given as a presentation attribut
 
 | Kind | Properties | Treatment |
 | --- | --- | --- |
-| Applied | `fill`, `stroke`, `stroke-width`, `stroke-linecap`, `stroke-linejoin`, `stroke-miterlimit`, `fill-rule`, `clip-rule`, `clip-path`, `display`, `visibility`, `color`, `stop-color`, `opacity`, `fill-opacity`, `stroke-opacity`, `stop-opacity`, `overflow` | Drawn. `overflow` is accepted with any keyword on the root (which is always clipped to its view box), on `use` (where it changes nothing) and on `symbol` (`visible` and `auto` draw the symbol unclipped); elsewhere only `visible`. |
+| Applied | `fill`, `stroke`, `stroke-width`, `stroke-linecap`, `stroke-linejoin`, `stroke-miterlimit`, `fill-rule`, `clip-rule`, `clip-path`, `display`, `visibility`, `color`, `stop-color`, `opacity`, `fill-opacity`, `stroke-opacity`, `stop-opacity`, `overflow`, `mask`, `mask-type` | Drawn. `overflow` is accepted with any keyword on the root (which is always clipped to its view box), on `use` (where it changes nothing) and on `symbol` (`visible` and `auto` draw the symbol unclipped); elsewhere only `visible`. `mask` is `none` or `url(#id)` naming a `mask` element, on shapes, `g` and `use`; `mask-type` (`luminance` or `alpha`) is read on `mask` elements and changes nothing elsewhere. |
 | Ignored | `enable-background`, `xml:space`, `shape-rendering`, `text-rendering`, `image-rendering`, `color-rendering`, `color-interpolation`, `pointer-events`, `cursor`; the font and text properties `font`, `font-*`, `text-*`, `letter-spacing`, `word-spacing`, `line-height`, `inline-size`, `white-space`, `writing-mode`, `direction`, `dominant-baseline`, `alignment-baseline`, `baseline-shift`, `kerning`, `unicode-bidi`, `glyph-orientation-horizontal`, `glyph-orientation-vertical`; custom properties (`--*`); properties of editors and browsers (`-inkscape-*`, `-webkit-*`, `-moz-*`, `-ms-*`) | Accepted with any value; they cannot change what is drawn (no text is drawn). |
-| Initial value only | `stroke-dasharray` (`none`), `stroke-dashoffset` (`0`), `marker`, `marker-start`, `marker-mid`, `marker-end` (`none`), `paint-order` (`normal`), `mix-blend-mode` (`normal`), `isolation` (`auto`), `filter` (`none`), `mask` (`none`), `vector-effect` (`none`) | Any other value is refused. |
-| Anything else | for example `transform` or `x` in CSS, `flood-color`, `mask-type`, `transform-origin` | Refused. |
+| Initial value only | `stroke-dasharray` (`none`), `stroke-dashoffset` (`0`), `marker`, `marker-start`, `marker-mid`, `marker-end` (`none`), `paint-order` (`normal`), `mix-blend-mode` (`normal`), `isolation` (`auto`), `filter` (`none`), `vector-effect` (`none`) | Any other value is refused. |
+| Anything else | for example `transform` or `x` in CSS, `flood-color`, `transform-origin` | Refused. |
 
-`inherit` is accepted for every property. A value is at most 4,096 characters long in each of the three places, checked before it is read; keywords are matched as written, in lower case (`display` takes exactly `inline`, `block`, `list-item`, `run-in`, `compact`, `marker`, `table`, `inline-table`, `table-row-group`, `table-header-group`, `table-footer-group`, `table-row`, `table-column-group`, `table-column`, `table-cell`, `table-caption`, `inline-block`, `flex`, `inline-flex`, `grid`, `inline-grid`, `flow-root`, `contents` and `none`, and `inherit`; every other value is refused, including `initial`, `unset`, `revert`, two-keyword values such as `inline list-item` and prefixed ones such as `-webkit-box`; every value but `none` draws the element). An attribute that is not a property (`id`, `class`, `data-*`, attributes of editors such as `inkscape:label`) is ignored, as before; an attribute named like a presentation attribute of SVG goes through the table.
+`inherit` takes the parent's value for the properties SVG and CSS inherit (`fill`, `fill-opacity`, `fill-rule`, `stroke`, `stroke-width`, `stroke-opacity`, `stroke-linecap`, `stroke-linejoin`, `stroke-miterlimit`, `clip-rule`, `visibility`, `color`, and the properties accepted only at their initial value) and for `display`, where it draws the same as the initial value. For the applied properties that are not inherited (`opacity`, `stop-color`, `stop-opacity`, `overflow`, `clip-path`, `mask`, `mask-type`) it is refused. `initial`, `unset` and `revert` are refused for every applied property. A value is at most 4,096 characters long in each of the three places, checked before it is read; keywords are matched as written, in lower case (`display` takes exactly `inline`, `block`, `list-item`, `run-in`, `compact`, `marker`, `table`, `inline-table`, `table-row-group`, `table-header-group`, `table-footer-group`, `table-row`, `table-column-group`, `table-column`, `table-cell`, `table-caption`, `inline-block`, `flex`, `inline-flex`, `grid`, `inline-grid`, `flow-root`, `contents` and `none`, and `inherit`; every other value is refused, including `initial`, `unset`, `revert`, two-keyword values such as `inline list-item` and prefixed ones such as `-webkit-box`; every value but `none` draws the element). An attribute that is not a property (`id`, `class`, `data-*`, attributes of editors such as `inkscape:label`) is ignored, as before; an attribute named like a presentation attribute of SVG goes through the table.
 
 ### Style sheets
 
@@ -141,29 +142,65 @@ A `style` element holds rules in a fixed form: a comma list of selectors, each `
 
 ### use and symbol
 
-A `use` element draws a shape, a `g` or a `symbol` of the same file, named by `href` or `xlink:href` as `#id`. `x` and `y` move the content after the element's own transform; the properties of the `use` are inherited by what it draws. `width` and `height` on a `use` of a shape or a `g` are ignored, as they have no effect there; on a `use` of a `symbol` they are refused. Inside a `clipPath`, a `use` draws a shape. A `symbol` is drawn only through `use`, clipped to a viewport of the drawing's size where the `use` puts it unless its `overflow` is `visible` or `auto`.
+A `use` element draws a shape, a `g` or a `symbol` of the same file, named by `href` or `xlink:href` as `#id`. `x` and `y` move the element after its own transform, as one more translation (SVG 2): its content, and its `clip-path` and `mask` with it; the properties of the `use` are inherited by what it draws. `width` and `height` on a `use` of a shape or a `g` are ignored, as they have no effect there; on a `use` of a `symbol` they are refused. Inside a `clipPath`, a `use` draws a shape. A `symbol` is drawn only through `use`, clipped to a viewport of the drawing's size where the `use` puts it unless its `overflow` is `visible` or `auto`.
 
 ### Transparency
 
 A shape with only a fill or only a stroke takes `opacity` into that paint. `opacity` on a `g`, on a `use`, or on a shape with both fill and stroke draws its content as a transparency group, so that where its parts overlap the result is not darker. The PDF uses PDF's own transparency (the opacity of the graphics state, soft masks of gradients with `stop-opacity`, and transparency group XObjects), which PDF/A-2 allows.
+
+### Masks
+
+`mask="url(#id)"` (as an attribute, in a `style` attribute or in a style sheet) on a shape, a `g` or a `use` draws the element through the `mask` element it names:
+
+- The content of the `mask` element is what a `g` may hold (shapes, `g`, `use`, with gradients, clip paths and opacity). It is drawn in the user space of the masked element, that element's own `transform` included, and inherits the properties of the `mask` element and its ancestors. A `mask` element is never drawn where it stands.
+- `mask-type` (as an attribute or a property of the `mask` element) is `luminance`, the default, or `alpha`. A luminance mask takes the luminance of its content, 0.2125 R + 0.7154 G + 0.0721 B of the sRGB values (as librsvg reads it), times its opacity; an alpha mask takes the opacity alone.
+- The mask region clips the result: `x`, `y`, `width` and `height` of the `mask` element, -10 %, -10 %, 120 % and 120 % by default. With `maskUnits="objectBoundingBox"` (the default) they are fractions or percentages of the bounding box of what the masked element draws, in its own coordinates; with `maskUnits="userSpaceOnUse"` they are lengths, or percentages of the drawing's width and height.
+- `maskContentUnits` must be `userSpaceOnUse`, the default.
+- A mask whose content draws nothing hides the element.
+
+The PDF uses soft masks (`/S /Luminosity` and `/S /Alpha`) over transparency groups in DeviceRGB, which PDF/A-2 allows. A luminance mask's content is written in grey of the luminance above, so every viewer reads the same mask.
+
+Bounds and how masks are counted:
+
+- At most 64 `mask` elements in a drawing, and 256 uses of masks: every element drawn with a mask counts each time it is drawn (through `use` too).
+- Mask content counts against the 20,000 elements after expansion and the 500,000 path segments once for every use, charged before it is drawn: its elements when `use` elements are counted, its segments (and the 5 of the region, for each of its shapes) as it is drawn.
+- `mask` and `mask-type` are properties, so their values are held to the 4,096 characters of every property value. `maskUnits`, `maskContentUnits`, `x`, `y`, `width` and `height` are attributes of the `mask` element, not properties: the units are compared as written, and a number of the region may have at most 64 characters (no number needs more). All of them are read by scanning, without regular expressions. Keywords (`mask-type`, `maskUnits`, `maskContentUnits`, `none`, `url(`) are case-sensitive.
+- Each masked element is one of the 256 transparency groups (written as two forms: its content and its mask), and the groups inside mask content count once per use. A masked element is nested one level above both its content and its mask, within the 8 levels allowed.
+- A region in `objectBoundingBox` units needs the bounding box of the masked element: for a shape it is computed once from its outline, which is read once whatever uses it; for a `g` or `use` it is taken from the outlines it drew, without reading text again, and their segments are charged once more against the 500,000 before the box is computed.
+- In the document, each placement of a masked element counts 16 against `maxItems` (7 as a transparency group and 9 for its mask), besides the shapes of its content and its mask: the writer makes two forms and a graphics state for it, about 70 KB of memory while the PDF is written. With the defaults, about 1,600 placements of a one-mask drawing fit (measured at a peak of about 230 MB for the whole process), and drawings that mix masks with groups or with gradients of stop opacity stay below about 245 MB.
+
+### Refusals with a feature
+
+Three kinds of SVG feature are refused with `details.feature` next to the reason, so a caller can tell them apart without reading the reason (type `RefusedFeature`):
+
+| `feature` | Refusals |
+| --- | --- |
+| `'filter'` | a `filter` element, any filter primitive (an element whose name starts with `fe` and an upper-case letter, such as `feGaussianBlur`), a `filter` property other than `none` |
+| `'text'` | a `text`, `tspan`, `textPath` or `tref` element |
+| `'blend-mode'` | a `mix-blend-mode` property other than `normal` |
+
+No other refusal has the key.
 
 ### Bounds
 
 | Bound | Value |
 | --- | --- |
 | File size | 512 KB |
-| Elements | 20,000, and 20,000 once every `use` is replaced by what it draws, counted before anything is expanded (a `use` of a group of 1,000 elements counts 1,000 more) |
+| Elements | 20,000, and 20,000 once every `use` is replaced by what it draws and every masked element by its mask's content as well, counted before anything is expanded (a `use` of a group of 1,000 elements counts 1,000 more) |
 | Nesting of elements | 64 levels |
 | Nesting of `use` inside the content of `use` | 8 levels |
+| Nesting of elements once every `use` and mask is expanded | 128 levels, the root counted, checked before the drawing is walked and before mask content is searched; gradient references are followed earlier, at most 8 one after another |
 | Gradient references one after another | 8 |
 | Style elements | 8, with 64 KB of text (UTF-8) in all |
 | Style rules | 2,000 in all; 64 selectors and 64 declarations in one rule |
 | Classes in the `class` attribute of one element | 16 |
-| Transparency groups | 256 in one drawing, nested at most 8 deep |
+| Transparency groups | 256 in one drawing, nested at most 8 deep; a masked element is one, the groups in mask content count once per use |
+| Masks | 64 `mask` elements; 256 uses, each element drawn with a mask counted every time it is drawn |
 | Gradient stops | 256 in one gradient; 2,000 used in one drawing, each stop counted once per fill or stroke that uses it |
 | Path segments | 500,000 in one drawing |
 | Numbers | at most 10,000,000 in magnitude, also after transforms |
 | One property value | 4,096 characters; path data, points and transforms are bounded by the file size and read once per element |
+| One number of a mask region | 64 characters |
 
 One refusal below depends on the image block as well as on the file: a drawing whose transforms reach millions of times its own size, scaled up to its block, would put numbers into the PDF that PDF/A does not allow (no integer beyond 2,147,483,647), so it is refused with `the drawing is too large or too small for the place it is drawn`. The same file can be accepted in a smaller block.
 
@@ -173,7 +210,7 @@ Refused with `ASSET_INVALID`, among others. Where the reason names an element, a
 
 | Case | `reason` |
 | --- | --- |
-| any other element, for example `script`, `image`, `text`, `filter`, `mask`, `pattern`, `marker`, `foreignObject` | `element <script> is not supported` (the element name in angle brackets) |
+| any other element, for example `script`, `image`, `text`, `filter`, `pattern`, `marker`, `foreignObject` | `element <script> is not supported` (the element name in angle brackets); `feature` `'filter'` or `'text'` where [it applies](#refusals-with-a-feature) |
 | a nested `svg` element | `nested <svg> is not supported` |
 | `href` or `xlink:href` on any element but `use` and the gradients, any other `xlink:` attribute, any event attribute (`onload`, ...) | `attribute onload is not supported`, `attribute xlink:href is not supported` (the attribute name as written) |
 | a `use` or gradient reference that is not `#id` | `only same-document references #id are supported` |
@@ -184,9 +221,23 @@ Refused with `ASSET_INVALID`, among others. Where the reason names an element, a
 | a `url()` that is not a reference to an element of the same document | `only same-document references url(#id) are supported` |
 | a reference to an id that does not exist | `reference #sky not found` |
 | a property outside the table | `property flood-color is not supported` |
-| a property value longer than 4,096 characters | `the value of fill is longer than 4096 characters` |
+| a property value longer than 4,096 characters | `the value of fill is longer than 4096 characters` (for `filter` and `mix-blend-mode`, with their `feature`) |
 | a keyword outside a property's list, also in another case | `display NONE is not supported`, `fill-rule winding is not supported` |
-| a property accepted only at its initial value, at another value | `mix-blend-mode multiply is not supported`, `filter url(#f) is not supported`, `paint-order stroke is not supported` |
+| a property accepted only at its initial value, at another value | `mix-blend-mode multiply is not supported` (`feature` `'blend-mode'`), `filter url(#f) is not supported` (`feature` `'filter'`), `paint-order stroke is not supported` |
+| a `mask` that is not `none` or one `url(#id)` | `invalid mask`; a `url()` naming anything outside the file is refused before, with `only same-document references url(#id) are supported` |
+| `inherit` for an applied property that is not inherited: `opacity`, `stop-color`, `stop-opacity`, `overflow`, `clip-path`, `mask`, `mask-type` | `opacity inherit is not supported` (the property's name) |
+| `initial`, `unset` or `revert` for an applied property | the property's refusal of an unknown value, for example `invalid number "initial"`, `colour "unset" is not supported`, `invalid mask` |
+| a `mask` reference to an element that is not a `mask` | `#logo is not a mask` |
+| a `mask` on an element other than a shape, `g` or `use` | `mask on <svg> is not supported`, `mask on <symbol> is not supported`, `mask on <clipPath> is not supported` |
+| a `mask` on an element inside a `clipPath`, also on a shape a `use` inside the `clipPath` draws | `mask inside a clipPath is not supported` |
+| a `mask` on a `mask` element | `mask on a mask element is not supported` |
+| a `mask` on anything a mask draws, directly, deeper or through `use` (which also refuses every cycle through masks); every `mask` element is checked, used or not | `mask inside a mask is not supported` |
+| `transform`, `clip-path` or an `opacity` below 1 on a `mask` element | `transform on mask is not supported`, `clip-path on mask is not supported`, `opacity on mask is not supported` |
+| `maskUnits` other than `objectBoundingBox` and `userSpaceOnUse`; `maskContentUnits` other than `userSpaceOnUse` | `maskUnits viewport is not supported`, `maskContentUnits objectBoundingBox is not supported` |
+| `mask-type` other than `luminance` and `alpha` | `mask-type shape is not supported` |
+| a number of the mask region longer than 64 characters | `invalid number "…"` with the first 64 characters |
+| a mask region of zero or negative width or height | `a mask region of zero or negative size is not supported` |
+| a mask in `objectBoundingBox` units on an element whose bounding box has no width or no height (a horizontal line, for example) | `a mask in objectBoundingBox units on an element with an empty bounding box is not supported` |
 | `overflow` other than `visible` where it is not accepted | `overflow hidden is not supported` |
 | an @-rule in a style sheet | `@-rule @media is not supported` |
 | a selector with a combinator (`g rect`, `g > rect`) | `selector combinators are not supported` |
@@ -220,20 +271,34 @@ Refused with `ASSET_INVALID`, among others. Where the reason names an element, a
 | placed by an image block, a number of the drawing's transforms or gradients, scaled to the block, larger than 1,000,000,000 | `the drawing is too large or too small for the place it is drawn` (`details` also has the `path` of the image block) |
 | more than 512 KB | `larger than 512 KB` |
 | more than 20,000 elements | `more than 20000 elements` |
-| more than 20,000 elements once `use` elements are expanded | `more than 20000 elements after use elements are expanded` |
+| more than 20,000 elements once `use` elements and mask content are expanded | `more than 20000 elements after use elements are expanded` |
 | nested deeper than 64 levels | `nested deeper than 64 levels` |
 | `use` nested deeper than 8 levels | `use elements nested deeper than 8 levels` |
+| elements nested deeper than 128 levels once every `use` and mask is expanded | `nested deeper than 128 levels once use elements are expanded` |
 | more than 8 style elements | `more than 8 style elements` |
 | more than 64 KB of style text | `style sheets larger than 64 KB` |
 | more than 2,000 style rules | `more than 2000 style rules` |
 | more than 64 selectors or 64 declarations in one rule | `a style rule has more than 64 selectors`, `a style rule has more than 64 declarations` |
 | more than 16 classes on one element | `an element has more than 16 classes` |
 | more than 256 transparency groups | `more than 256 transparency groups` |
+| more than 64 `mask` elements | `more than 64 mask elements` |
+| more than 256 uses of masks | `more than 256 mask uses` |
 | transparency groups nested deeper than 8 levels | `transparency groups nested deeper than 8 levels` |
 | more than 256 stops in one gradient | `a gradient has more than 256 stops` |
 | more than 2,000 gradient stops used in one drawing, each stop counted once per fill or stroke that uses it | `the drawing uses too many gradient stops` |
 | more than 500,000 path segments in one drawing | `the drawing is too complex` |
 | UTF-16, or bytes that are not UTF-8 | `UTF-16 is not supported`, `not valid UTF-8` |
+
+## Checking an asset before a render
+
+`checkAsset(data, options)` runs the reader a render runs for an asset on one file, and tells at once whether the file can be printed (see [render.md](render.md#checkasset)). It uses the same code, the same bounds and the same checkpoints, so for the same bytes and the same `maxImagePixels` it accepts what a render accepts and refuses with the same error, `reason` and `feature`.
+
+What it does not cover, found by `render` only:
+
+- refusals that depend on where the image is placed: a drawing whose transforms, scaled to its image block, are too large for the PDF (`the drawing is too large or too small for the place it is drawn`);
+- the limits of the whole document: `maxPathSegments` (250,000 by default, below the 500,000 segments one drawing may have), `maxGradients`, `maxGradientStops`, `maxItems`, `maxPages`, `maxDocumentImagePixels` with the other assets, and `maxInputBytes` with the fonts, the document tree and the other assets counted. `checkAsset` counts the file alone against the default `maxInputBytes` and `maxDocumentImagePixels`.
+
+So a file `checkAsset` accepts may still be refused by every render at the default limits: one drawing may have up to 500,000 path segments, twice the default `maxPathSegments`, and one drawing can need more than `maxItems` on its own (masked groups count 16, transparency groups 7, see [Limits](#limits)). In practice, a logo repeated in a header counts its own shapes on every page and 16 more for each of its masks: 48 to 112 for a logo with 3 to 7 masks. Whether it reaches all 200 pages the default `maxPages` allows depends on its shapes as much as on its masks; a logo with 17 masks and few shapes reaches about 96 pages at the default `maxItems`. Raise `maxItems` for long documents with such logos.
 
 ## Determinism
 
