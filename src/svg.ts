@@ -15,7 +15,7 @@ import type { GroupShape, Paint, PathShape, PathStroke, Shape, SvgDrawing } from
 import { IDENTITY, formatPath, invert, multiply, pathBounds, transformPath } from './path.ts';
 import type { Bounds, Matrix, PathCommand } from './path.ts';
 import { PRESENTATION_ATTRIBUTES, isDefaultValue, propertyKind } from './svg-properties.ts';
-import { MAX_MASK_USES, MAX_MASKS, drawnBounds, maskRegion, readMaskSettings, toLuminance } from './svg-mask.ts';
+import { MAX_MASK_USES, MAX_MASKS, drawnBounds, maskRegion, readMaskReference, readMaskSettings, readMaskType, toLuminance } from './svg-mask.ts';
 import type { MaskSettings } from './svg-mask.ts';
 import { Refused, elementFeature, propertyFeature, refuse, shown } from './svg-refusal.ts';
 import { StyleIndex, parseStyleAttribute, parseStyleSheet } from './svg-style.ts';
@@ -465,15 +465,13 @@ function splitReference(text: string): { id: string; fallback?: string } | null 
 }
 
 /** The id of a same-document reference that must name an element `kind` accepts. */
-function reference(value: string, ids: Map<string, Element>, kind: 'gradient' | 'clipPath' | 'mask'): { id: string; fallback?: string } {
+function reference(value: string, ids: Map<string, Element>, kind: 'gradient' | 'clipPath'): { id: string; fallback?: string } {
   const m = splitReference(value.trim());
-  if (!m || (kind === 'mask' && m.fallback !== undefined)) {
-    return refuse(kind === 'gradient' ? `colour "${shown(value)}" is not supported` : `invalid ${kind === 'mask' ? 'mask' : 'clip-path'}`);
-  }
+  if (!m) return refuse(kind === 'clipPath' ? 'invalid clip-path' : `colour "${shown(value)}" is not supported`);
   const target = ids.get(m.id);
   if (!target) return refuse(`reference #${shown(m.id)} not found`);
-  const ok = kind === 'gradient' ? target.name === 'linearGradient' || target.name === 'radialGradient' : target.name === kind;
-  if (!ok) refuse(`#${shown(m.id)} is not a ${kind === 'gradient' ? 'gradient' : kind}`);
+  const ok = kind === 'clipPath' ? target.name === 'clipPath' : target.name === 'linearGradient' || target.name === 'radialGradient';
+  if (!ok) refuse(`#${shown(m.id)} is not a ${kind === 'clipPath' ? 'clipPath' : 'gradient'}`);
   return m;
 }
 
@@ -548,9 +546,12 @@ function parseValue(name: string, value: string, ids: Map<string, Element>): unk
     case 'overflow':
       return oneOf(name, value, OVERFLOW);
     case 'mask':
-      return value === 'none' ? undefined : reference(value, ids, 'mask').id;
+      return readMaskReference(value, (id) => {
+        const target = ids.get(id);
+        return target === undefined ? undefined : target.name === 'mask' ? 'mask' : 'other';
+      });
     case 'mask-type':
-      return oneOf(name, value, ['luminance', 'alpha'] as const);
+      return readMaskType(value);
     default:
       // display: any keyword but none shows the element.
       return oneOf(name, value, DISPLAY) !== 'none';
@@ -1481,6 +1482,10 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
 
   const depthOf = (list: Shape[]): number => list.reduce((n, shape) => Math.max(n, shape.kind === 'group' ? nesting.get(shape)! : 0), 0);
 
+  /** The segments of the paths in `list`, groups included, as `draw` counted their outlines. */
+  const outlineCost = (list: Shape[]): number =>
+    list.reduce((n, shape) => n + (shape.kind === 'group' ? outlineCost(shape.items) : costs.get(shape)!.outline), 0);
+
   let maskUses = 0;
   const maskStyles = new Map<Element, Inherited>();
   /** What the content of a mask inherits: the properties of the mask element and its ancestors. */
@@ -1506,7 +1511,11 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
     let box: Bounds | null = null;
     if (settings.boundingBox) {
       const inverse = invert(m);
-      if (inverse) box = drawnBounds(inner, inverse, checkpoint);
+      // Reading the paths again for their bounding box is charged first, like drawing them.
+      if (inverse) {
+        spend(outlineCost(inner));
+        box = drawnBounds(inner, inverse, checkpoint);
+      }
     }
     const [x, y, w, h] = maskRegion(settings, box, size);
     const region: Clip = { commands: transformPath(rect(inRange(x), inRange(y), inRange(w), inRange(h), 0, 0), m), rule: 'nonzero' };

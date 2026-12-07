@@ -228,6 +228,51 @@ describe('the mask element', () => {
   });
 });
 
+describe('long and odd values', () => {
+  const long = 'a'.repeat(400_000);
+  const shown = `${'a'.repeat(64)}…`;
+  const use = `<rect mask="url(#m)" ${RECT}/>`;
+
+  it('refuses long values quickly, echoing at most 64 characters, through every route', () => {
+    const cases: [string, string][] = [
+      [`<mask id="m" maskUnits="${long}"/>${use}`, `maskUnits ${shown} is not supported`],
+      [`<mask id="m" maskContentUnits="${long}"/>${use}`, `maskContentUnits ${shown} is not supported`],
+      [`<mask id="m" mask-type="${long}"/>${use}`, `mask-type ${shown} is not supported`],
+      [`<mask id="m" style="mask-type: ${long}"/>${use}`, `mask-type ${shown} is not supported`],
+      // Style sheets hold at most 64 KB.
+      [`<style>mask { mask-type: ${long.slice(0, 60_000)} }</style><mask id="m"/>${use}`, `mask-type ${shown} is not supported`],
+      [`<mask id="m" x="${'1'.repeat(400_000)}"/>${use}`, `invalid number "${'1'.repeat(64)}…"`],
+      [`<mask id="m" height="1${' '.repeat(400_000)}x"/>${use}`, `invalid number "1${' '.repeat(63)}…"`],
+      [`${WHITE}<rect mask="url(#m)${' '.repeat(400_000)}x" ${RECT}/>`, 'invalid mask'],
+      [`${WHITE}<rect style="mask: url(#${long})" ${RECT}/>`, `reference #${shown} not found`],
+      [`${WHITE}<style>rect { mask: url(${' '.repeat(60_000)}#m) x }</style><rect ${RECT}/>`, 'invalid mask'],
+    ];
+    for (const [body, reason] of cases) {
+      const started = performance.now();
+      expect(refusal(body)).toBe(reason);
+      expect(performance.now() - started).toBeLessThan(500);
+    }
+  });
+
+  it('reads keywords case-sensitively', () => {
+    expect(refusal(`<mask id="m" maskUnits="UserSpaceOnUse"/>${use}`)).toBe('maskUnits UserSpaceOnUse is not supported');
+    expect(refusal(`<mask id="m" maskContentUnits="userspaceonuse"/>${use}`)).toBe('maskContentUnits userspaceonuse is not supported');
+    expect(refusal(`<mask id="m" mask-type="Alpha"/>${use}`)).toBe('mask-type Alpha is not supported');
+    expect(refusal(`${WHITE}<rect mask="URL(#m)" ${RECT}/>`)).toMatch(/^(invalid mask|only same-document references url\(#id\) are supported)$/);
+    expect(refusal(`${WHITE}<rect mask="None" ${RECT}/>`)).toBe('invalid mask');
+  });
+
+  it('reads url() with quotes and spaces as other references are read', () => {
+    for (const value of ['url(#m)', 'url( #m )', "url('#m')", 'url("#m")', '  url(#m)  ']) {
+      expect(masked(`${WHITE}<rect mask='${value.replace(/'/g, '&apos;')}' ${RECT}/>`).mask).toBeDefined();
+    }
+    // Some are refused earlier, by the check every attribute gets for references.
+    for (const value of ['url(#m', 'url(m)', "url('#m)", 'url(#m m)', 'url()', 'url(#)', 'url(#m))']) {
+      expect(refusal(`${WHITE}<rect mask="${value}" ${RECT}/>`)).toMatch(/^(invalid mask|only same-document references url\(#id\) are supported)$/);
+    }
+  });
+});
+
 describe('bounds on masks', () => {
   const content = '<rect width="10" height="10" fill="white"/>';
   it('takes 64 mask elements, not 65', () => {
@@ -275,5 +320,15 @@ describe('bounds on masks', () => {
     // The mask's path (10,000 segments) and its region (5) on top of the rect.
     expect(one.segments).toBe(plain.segments + 10_000 + 5);
     expect(refusal(`${mask}${`<rect mask="url(#m)" ${RECT}/>`.repeat(50)}`)).toBe('the drawing is too complex');
+  });
+
+  it('charges the bounding box of a bounding-box region: the segments of what is masked, once more', () => {
+    const d = `M 0 0 ${'L 1 1 '.repeat(9_998)}Z`;
+    const uses = (n: number, units = ''): string =>
+      `<mask id="m" ${units}><rect width="9" height="9" fill="white"/></mask><defs><path id="p" d="${d}" fill="red"/></defs>${'<use href="#p" mask="url(#m)"/>'.repeat(n)}`;
+    // Each use: 10,000 drawn, 10,000 read again for the bounding box, 10 for the mask's rect and its region.
+    expect(shapes(uses(24))).toHaveLength(24);
+    expect(refusal(uses(25))).toBe('the drawing is too complex');
+    expect(shapes(uses(25, 'maskUnits="userSpaceOnUse"'))).toHaveLength(25);
   });
 });

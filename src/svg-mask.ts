@@ -19,6 +19,45 @@ export const MAX_MASKS = 64;
 /** Masks a drawing may apply, each element drawn with a mask counted every time it is drawn. */
 export const MAX_MASK_USES = 256;
 
+/** At most this many characters of a value are repeated in a reason. */
+const SHOWN = 64;
+
+/** A value as a reason repeats it: at most `SHOWN` characters, then an ellipsis. */
+export const shown = (value: string): string => (value.length > SHOWN ? `${value.slice(0, SHOWN)}…` : value);
+
+/** Characters an id in a reference cannot hold. */
+const NOT_IN_ID = new Set(["'", '"', '(', ')', ' ', '\t', '\n', '\r', '\f']);
+
+/**
+ * The id a `mask` value names, or `undefined` for `none`: `url(#id)`, the id optionally quoted, spaces
+ * allowed inside the parentheses, nothing after them. Read by scanning, in time linear in the value;
+ * keywords are case-sensitive. `exists` tells whether an id names an element and whether it is a mask.
+ */
+export function readMaskReference(value: string, target: (id: string) => 'mask' | 'other' | undefined): string | undefined {
+  const text = value.trim();
+  if (text === 'none') return undefined;
+  if (!text.startsWith('url(') || !text.endsWith(')')) return refuse('invalid mask');
+  let inner = text.slice(4, -1).trim();
+  const quote = inner[0];
+  if (quote === "'" || quote === '"') {
+    if (inner.length < 2 || inner[inner.length - 1] !== quote) return refuse('invalid mask');
+    inner = inner.slice(1, -1);
+  }
+  if (inner[0] !== '#' || inner.length < 2) return refuse('invalid mask');
+  const id = inner.slice(1);
+  for (const c of id) if (NOT_IN_ID.has(c)) return refuse('invalid mask');
+  const kind = target(id);
+  if (kind === undefined) return refuse(`reference #${shown(id)} not found`);
+  if (kind !== 'mask') refuse(`#${shown(id)} is not a mask`);
+  return id;
+}
+
+/** The value of `mask-type`: `luminance` or `alpha`, case-sensitive. */
+export function readMaskType(value: string): 'luminance' | 'alpha' {
+  if (value === 'luminance' || value === 'alpha') return value;
+  return refuse(`mask-type ${shown(value)} is not supported`);
+}
+
 /** A coordinate of the region: a number, a fraction (`objectBoundingBox` or `%`), as written. */
 interface RegionValue {
   n: number;
@@ -51,13 +90,15 @@ export function readMaskSettings(
   parseNumber: (value: string, units: string[]) => { n: number; unit: string },
 ): MaskSettings {
   const units = attrs.get('maskUnits')?.trim() ?? 'objectBoundingBox';
-  if (units !== 'objectBoundingBox' && units !== 'userSpaceOnUse') refuse(`maskUnits ${units} is not supported`);
+  if (units !== 'objectBoundingBox' && units !== 'userSpaceOnUse') refuse(`maskUnits ${shown(units)} is not supported`);
   const contentUnits = attrs.get('maskContentUnits')?.trim() ?? 'userSpaceOnUse';
-  if (contentUnits !== 'userSpaceOnUse') refuse(`maskContentUnits ${contentUnits} is not supported`);
+  if (contentUnits !== 'userSpaceOnUse') refuse(`maskContentUnits ${shown(contentUnits)} is not supported`);
   const boundingBox = units === 'objectBoundingBox';
   const value = (name: string): RegionValue => {
     const raw = attrs.get(name);
     if (raw === undefined) return DEFAULT_REGION[name]!;
+    // No number of the region needs more; a longer value is refused before it is read.
+    if (raw.length > SHOWN) refuse(`invalid number "${shown(raw)}"`);
     const { n, unit } = parseNumber(raw, boundingBox ? ['%'] : ['px', '%']);
     return { n, percent: unit === '%' };
   };
