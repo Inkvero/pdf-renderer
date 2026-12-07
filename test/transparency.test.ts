@@ -9,8 +9,10 @@ import { PDFArray, PDFDict, PDFDocument as PdfLib, PDFName, PDFNumber, PDFRawStr
 import { describe, expect, it } from 'vitest';
 import { image, paragraph, render } from '../src/index.ts';
 import type { DocumentNode, RenderOptions } from '../src/index.ts';
-import { GROUP_COST, SOFT_MASK_COST, SOFT_MASK_STOP_COST } from '../src/layout/items.ts';
+import { GROUP_COST, SOFT_MASK_COST, SOFT_MASK_STOP_COST, countItems, translate } from '../src/layout/items.ts';
+import type { GroupShape, Item, LaidOut, PathShape } from '../src/layout/items.ts';
 import { Transparency } from '../src/transparency.ts';
+import { PdfkitWriter } from '../src/writer-pdfkit.ts';
 import type { Block } from '../src/tree.ts';
 import { checkPdf } from './support/checks.ts';
 import { basicFixture } from './support/fixtures.ts';
@@ -173,6 +175,73 @@ describe('Transparency', () => {
     ).toThrow('stop');
     expect(Object.hasOwn(doc, 'addContent')).toBe(false);
     doc.end();
+  });
+
+  it('draws a soft mask and its content into two forms, painted under one ExtGState, nothing on the page meanwhile', () => {
+    const doc = new PDFDocument({ autoFirstPage: false, compress: false });
+    doc.addPage({ size: [100, 100], margin: 0 });
+    const page = (doc.page as unknown as { content: { uncompressedLength: number } }).content;
+    const groups = new Transparency(doc);
+    const before = page.uncompressedLength;
+    let during = -1;
+    groups.masked(
+      0.5,
+      'alpha',
+      () => {
+        doc.rect(0, 0, 50, 50).fill('#ffffff');
+        during = page.uncompressedLength;
+      },
+      () => {
+        doc.rect(0, 0, 100, 100).fill('#ff0000');
+        expect(page.uncompressedLength).toBe(before);
+      },
+    );
+    expect(during).toBe(before);
+    expect(Object.hasOwn(doc, 'addContent')).toBe(false);
+    // The mask first, then the content; one state with the mask and the opacity.
+    expect(Object.keys(doc.page.xobjects)).toEqual(['Xg1', 'Xg2']);
+    expect(Object.keys(doc.page.ext_gstates)).toEqual(['Eg1']);
+    doc.end();
+  });
+
+  it('writes luminance and alpha masks as valid PDF/A-2a, the same bytes every time', { timeout: 120_000 }, async () => {
+    const square = (fill: string, x: number): PathShape => ({ kind: 'path', d: `M ${x} 20 L ${x + 60} 20 L ${x + 60} 80 L ${x} 80 Z`, transform: [1, 0, 0, 1, 0, 0], fill });
+    const masked = (type: 'luminance' | 'alpha', opacity: number): Item => ({
+      kind: 'group',
+      opacity,
+      items: [square('#c00000', 20), square('#0000c0', 50)],
+      mask: { type, items: [{ ...square('#ffffff', 30), fillOpacity: 0.5 }, { kind: 'group', opacity: 0.5, items: [square('#808080', 60)] }] },
+      tag: 1,
+    });
+    const laidOut: LaidOut = {
+      pages: [{ width: 200, height: 100, items: [masked('luminance', 1), { ...masked('alpha', 0.5), tag: 2 }] }],
+      tags: [
+        { id: 0, type: 'Document', parent: null, lang: 'en' },
+        { id: 1, type: 'Figure', parent: 0, alt: 'Luminance' },
+        { id: 2, type: 'Figure', parent: 0, alt: 'Alpha' },
+      ],
+    };
+    const write = (): Promise<Uint8Array> =>
+      new PdfkitWriter().write(laidOut, { title: 'Masks', author: 'a', lang: 'en', creationDate: '2026-12-01', producer: 'p' });
+    const pdf = await write();
+    expect(Buffer.from(await write()).equals(Buffer.from(pdf))).toBe(true);
+    const { names, content } = await inspect(pdf);
+    expect(names.has('Luminosity')).toBe(true);
+    expect(names.has('Alpha')).toBe(true);
+    expect(names.has('BM')).toBe(false);
+    expect(names.has('TR')).toBe(false);
+    expect(content).toMatch(/\/Figure <<\s*\/MCID \d+\s*>> BDC[^]*?\/Eg\d+ gs \/Xg\d+ Do[^]*?EMC/);
+    await checkPdf(pdf);
+  });
+
+  it('counts and moves the shapes of a mask with those of its group', () => {
+    const shape: PathShape = { kind: 'path', d: 'M 0 0 L 1 1', transform: [1, 0, 0, 1, 2, 3], stroke: { width: 1, color: '#000000' } };
+    const group: Item = { kind: 'group', opacity: 1, items: [shape], mask: { type: 'alpha', items: [shape, shape] }, artifact: 'layout' };
+    expect(countItems([group])).toBe(1 + GROUP_COST + 1 + 2);
+    const moved = translate(group, 10, 20) as GroupShape;
+    expect((moved.items[0] as PathShape).transform).toEqual([1, 0, 0, 1, 12, 23]);
+    expect(moved.mask!.items.map((s) => (s as PathShape).transform)).toEqual([[1, 0, 0, 1, 12, 23], [1, 0, 0, 1, 12, 23]]);
+    expect(moved.mask!.type).toBe('alpha');
   });
 
   it('writes the opacity into the ExtGState as ca and CA', async () => {

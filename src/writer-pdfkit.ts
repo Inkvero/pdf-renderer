@@ -293,9 +293,22 @@ interface Shared {
   transparency: Transparency;
 }
 
-/** A group's shapes drawn into a transparency group, painted with its opacity, at the base level of the run. */
+/**
+ * A group's shapes drawn into a transparency group, painted with its opacity and through its soft mask if it
+ * has one, at the base level of the run.
+ */
 const drawGroup = (doc: PDFDocument, shared: Shared, group: GroupShape): void => {
-  shared.transparency.group(group.opacity, () => drawAll(doc, shared, group.items));
+  const { mask } = group;
+  if (!mask) {
+    shared.transparency.group(group.opacity, () => drawAll(doc, shared, group.items));
+    return;
+  }
+  shared.transparency.masked(
+    group.opacity,
+    mask.type,
+    () => drawAll(doc, shared, mask.items),
+    () => drawAll(doc, shared, group.items),
+  );
 };
 
 const draw = (doc: PDFDocument, shared: Shared, item: Item | Shape): void => {

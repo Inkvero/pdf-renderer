@@ -87,13 +87,21 @@ export interface PathShape {
  * as at the top level, so the group needs none; it holds no structure of its own, and the structure element
  * or artifact of the group covers all of it.
  *
- * Built so that a soft mask can join it: a `mask` would hold the mask content as shapes in the same page
- * coordinates (drawn in the masked element's user space), applied to the group as a whole.
+ * With `mask`, the group is drawn through a soft mask applied to it as a whole: the mask's shapes, in the
+ * same page coordinates as the group's, give the mask by their luminance (drawn in grey, see the reader) or
+ * by their alpha; where they draw nothing, the group is not shown.
  */
 export interface GroupShape {
   kind: 'group';
   /** From 0 to 1. */
   opacity: number;
+  items: Shape[];
+  mask?: SoftMask;
+}
+
+/** The content of a soft mask and how it is read: by luminance or by alpha. */
+export interface SoftMask {
+  type: 'luminance' | 'alpha';
   items: Shape[];
 }
 
@@ -196,20 +204,24 @@ const paintCost = (paint: Paint | undefined): number =>
     : 0;
 
 /**
- * The positioned items and the shapes inside groups that `items` hold, as charged against `maxItems`: a
+ * The positioned items and the shapes inside groups and their masks that `items` hold, as charged against `maxItems`: a
  * transparency group and a paint with stop opacity count for what they cost to write (`GROUP_COST`,
  * `SOFT_MASK_COST`).
  */
 export const countItems = (items: readonly (Item | Shape)[]): number =>
   items.reduce((n, item) => {
-    if (item.kind === 'group') return n + 1 + GROUP_COST + countItems(item.items);
+    if (item.kind === 'group') return n + 1 + GROUP_COST + countItems(item.items) + (item.mask ? countItems(item.mask.items) : 0);
     if (item.kind === 'path') return n + 1 + paintCost(item.fill) + paintCost(item.stroke?.color);
     return n + 1;
   }, 0);
 
 /** A shape moved by `dx` to the right and `dy` down. */
 const translateShape = <T extends Shape>(shape: T, dx: number, dy: number): T => {
-  if (shape.kind === 'group') return { ...shape, items: shape.items.map((inner) => translateShape(inner, dx, dy)) };
+  if (shape.kind === 'group') {
+    const moved: GroupShape = { ...shape, items: shape.items.map((inner) => translateShape(inner, dx, dy)) };
+    if (shape.mask) moved.mask = { type: shape.mask.type, items: shape.mask.items.map((inner) => translateShape(inner, dx, dy)) };
+    return moved as T;
+  }
   const [a = 1, b = 0, c = 0, d = 1, e = 0, f = 0] = shape.transform;
   return { ...shape, transform: [a, b, c, d, e + dx, f + dy] };
 };
