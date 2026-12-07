@@ -45,6 +45,8 @@ export interface PngSpec {
   trns?: number[];
   /** The samples of one pixel, each in the range of the bit depth. */
   pixel: (x: number, y: number) => number[];
+  /** The filter type of each scanline, by its index in its pass; 0 (none) when not given. */
+  filter?: (row: number) => 0 | 1 | 2 | 3 | 4;
 }
 
 /** Adam7: start x, start y, step x, step y of each pass. */
@@ -58,33 +60,56 @@ const PASSES = [
   [0, 1, 1, 2],
 ] as const;
 
-/** The scanlines of a (sub)image, each with filter type 0 in front. */
+/** The Paeth predictor of the PNG specification. */
+const paeth = (a: number, b: number, c: number): number => {
+  const p = a + b - c;
+  const [pa, pb, pc] = [Math.abs(p - a), Math.abs(p - b), Math.abs(p - c)];
+  return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+};
+
+/** One scanline filtered with `type` against the previous scanline of its pass (zeros for the first). */
+function filterRow(type: number, row: number[], previous: number[], bpp: number): number[] {
+  return row.map((x, i) => {
+    const a = i >= bpp ? row[i - bpp]! : 0;
+    const b = previous[i] ?? 0;
+    const c = i >= bpp ? (previous[i - bpp] ?? 0) : 0;
+    const predicted = [0, a, b, (a + b) >> 1, paeth(a, b, c)][type]!;
+    return (x - predicted) & 0xff;
+  });
+}
+
+/** The scanlines of a (sub)image, each with its filter type in front. */
 function scanlines(spec: PngSpec, xs: number[], ys: number[]): number[] {
   const depth = spec.bitDepth ?? 8;
+  const bpp = Math.max(1, Math.ceil((CHANNELS[spec.colorType]! * depth) / 8));
   const out: number[] = [];
-  for (const y of ys) {
-    out.push(0);
+  let previous: number[] = [];
+  ys.forEach((y, index) => {
+    const row: number[] = [];
     let acc = 0;
     let bits = 0;
     for (const x of xs) {
       for (const sample of spec.pixel(x, y)) {
         if (depth === 16) {
-          out.push(sample >> 8, sample & 0xff);
+          row.push(sample >> 8, sample & 0xff);
         } else if (depth === 8) {
-          out.push(sample);
+          row.push(sample);
         } else {
           acc = (acc << depth) | sample;
           bits += depth;
           if (bits === 8) {
-            out.push(acc);
+            row.push(acc);
             acc = 0;
             bits = 0;
           }
         }
       }
     }
-    if (bits > 0) out.push(acc << (8 - bits));
-  }
+    if (bits > 0) row.push(acc << (8 - bits));
+    const type = spec.filter?.(index) ?? 0;
+    out.push(type, ...filterRow(type, row, previous, bpp));
+    previous = row;
+  });
   return out;
 }
 
@@ -139,4 +164,67 @@ export function encodeLargePng(width: number, height: number, colorType: 0 | 2 |
     for (let i = 0; i < rowBytes; i += 1) raw[at + 1 + i] = (i + y + seed * 37) & 0xff;
   }
   return concat([PNG_SIGNATURE, chunk('IHDR', ihdr(width, height, 8, colorType)), chunk('IDAT', deflateSync(raw)), chunk('IEND')]);
+}
+
+/** A small seeded random number generator (xorshift), so that test images are the same on every run. */
+const randomBits = (seed: number): (() => number) => {
+  let state = seed >>> 0 || 1;
+  return () => {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    state >>>= 0;
+    return state;
+  };
+};
+
+/** The length of the image data of an interlaced image: every non-empty pass, each row with its filter byte. */
+const interlacedLength = (width: number, height: number, bitsPerPixel: number): number =>
+  PASSES.reduce((n, [x0, y0, dx, dy]) => {
+    const w = width > x0 ? Math.ceil((width - x0) / dx) : 0;
+    const h = height > y0 ? Math.ceil((height - y0) / dy) : 0;
+    return w > 0 && h > 0 ? n + h * (1 + Math.ceil((w * bitsPerPixel) / 8)) : n;
+  }, 0);
+
+/**
+ * A 16-bit RGBA, interlaced PNG of `width` by `height` whose samples are 0 or 65535 at random. It compresses
+ * to well under 8 MB, and is the most memory-hungry kind of image measured for converting and embedding:
+ * the writer has to split and compress 16 MB of two-valued RGBA.
+ */
+export function encodeTwoValued16BitPng(width: number, height: number, seed = 3): Uint8Array {
+  const next = randomBits(seed);
+  const raw = new Uint8Array(interlacedLength(width, height, 64));
+  let at = 0;
+  for (const [x0, y0, dx, dy] of PASSES) {
+    const w = width > x0 ? Math.ceil((width - x0) / dx) : 0;
+    const h = height > y0 ? Math.ceil((height - y0) / dy) : 0;
+    if (w === 0 || h === 0) continue;
+    for (let row = 0; row < h; row += 1) {
+      // Filter type 0, then both bytes of each sample alike.
+      at += 1;
+      for (let i = 0; i < w * 4; i += 1, at += 2) raw[at] = raw[at + 1] = next() & 1 ? 0xff : 0;
+    }
+  }
+  return concat([PNG_SIGNATURE, chunk('IHDR', ihdr(width, height, 16, 6, 1)), chunk('IDAT', deflateSync(raw, { level: 1 })), chunk('IEND')]);
+}
+
+/**
+ * A 1-bit palette, interlaced PNG of `width` by `height` of random black and white pixels. It is cheap to
+ * decode, but becomes 3 bytes a pixel of two-valued RGB once rewritten: the case where compressing the
+ * rewritten file costs the most, and where zlib's higher levels take many seconds.
+ */
+export function encodeTwoValuedPalettePng(width: number, height: number, seed = 5): Uint8Array {
+  const next = randomBits(seed);
+  const raw = new Uint8Array(interlacedLength(width, height, 1));
+  for (let i = 0; i < raw.length; i += 1) raw[i] = next() & 0xff;
+  // Every filter byte is 0 (None); random bytes there would be invalid filter types.
+  let at = 0;
+  for (const [x0, y0, dx, dy] of PASSES) {
+    const w = width > x0 ? Math.ceil((width - x0) / dx) : 0;
+    const h = height > y0 ? Math.ceil((height - y0) / dy) : 0;
+    if (w === 0 || h === 0) continue;
+    for (let row = 0; row < h; row += 1, at += 1 + Math.ceil(w / 8)) raw[at] = 0;
+  }
+  const palette = chunk('PLTE', Uint8Array.of(0, 0, 0, 255, 255, 255));
+  return concat([PNG_SIGNATURE, chunk('IHDR', ihdr(width, height, 1, 3, 1)), palette, chunk('IDAT', deflateSync(raw, { level: 1 })), chunk('IEND')]);
 }
