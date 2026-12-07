@@ -7,8 +7,8 @@ import { pathBounds } from '../path.ts';
 import type { Block, Column } from '../tree.ts';
 import { avoidBreak, layoutBlock, naturalWidth, onOnePage, stack } from './blocks.ts';
 import type { Fragment, LayoutContext, TagParent } from './blocks.ts';
-import { asLayoutArtifact, translate } from './items.ts';
-import type { Item } from './items.ts';
+import { asLayoutArtifact, countItems, translate } from './items.ts';
+import type { Item, Shape } from './items.ts';
 import { spaceAfterOf } from './style.ts';
 
 type TableBlock = Extract<Block, { type: 'table' }>;
@@ -86,7 +86,7 @@ function columnGeometry(
 }
 
 /** The right edge of what an item draws. */
-function rightEdge(item: Item, book: FontBook): number {
+function rightEdge(item: Item | Shape, book: FontBook): number {
   switch (item.kind) {
     case 'text':
       return item.x + book.measure(item.face, item.text, item.size, item.features);
@@ -102,6 +102,8 @@ function rightEdge(item: Item, book: FontBook): number {
       const half = item.stroke ? (item.stroke.width * Math.max(Math.hypot(a, b), Math.hypot(c, d))) / 2 : 0;
       return Math.min(right(item.d) + half, ...(item.clip ?? []).map((clip) => right(clip.d)));
     }
+    case 'group':
+      return item.items.reduce((edge, shape) => Math.max(edge, rightEdge(shape, book)), -Infinity);
   }
 }
 
@@ -186,7 +188,7 @@ export function layoutTable(block: TableBlock, width: number, ctx: LayoutContext
   for (const head of heads) head.keepPath = ctx.path;
   if (heads.length > 0 && rows.length > 0) {
     avoidBreak(rows[0]!);
-    ctx.charge(heads.reduce((n, head) => n + head.items.length, 0));
+    ctx.charge(heads.reduce((n, head) => n + countItems(head.items), 0));
     const repeat = heads.map((head): Fragment => ({ ...head, items: head.items.map(asLayoutArtifact), path: ctx.path }));
     for (const row of rows) row.repeat = repeat;
   }

@@ -8,9 +8,10 @@ import type { Face } from './fonts.ts';
 import type { Guard } from './guard.ts';
 import { sha256 } from './hash.ts';
 import { sameClip } from './layout/items.ts';
-import type { Item, LaidOut, Paint, TagRef } from './layout/items.ts';
+import type { GroupShape, Item, LaidOut, Paint, PathShape, Shape, TagRef } from './layout/items.ts';
 import { parsePath } from './path.ts';
 import type { PathCommand } from './path.ts';
+import { Transparency } from './transparency.ts';
 import type { Writer, WriterMeta } from './writer.ts';
 
 const ARTIFACT_TYPES = { layout: 'Layout', pagination: 'Pagination' } as const;
@@ -113,12 +114,15 @@ const paintOf = (doc: PDFDocument, shared: Shared, paint: Paint, transform: numb
   const gradient = paint.gradient === 'linear' ? doc.linearGradient(a, b, c, d) : doc.radialGradient(a, b, c, d, e, f);
   const [m11 = 1, m12 = 0, m21 = 0, m22 = 1, dx = 0, dy = 0] = paint.transform;
   gradient.setTransform(m11, m12, m21, m22, dx, dy);
-  for (const stop of paint.stops) gradient.stop(stop.offset, stop.color);
+  for (const stop of paint.stops) {
+    if (stop.opacity === undefined) gradient.stop(stop.offset, stop.color);
+    else gradient.stop(stop.offset, stop.color, stop.opacity);
+  }
   shared.gradients.set(key, gradient);
   return gradient;
 };
 
-type PathItem = Extract<Item, { kind: 'path' }>;
+type PathItem = PathShape;
 
 /** The clip paths of an item read back into commands. */
 const clipsOf = (item: PathItem): { commands: PathCommand[]; rule: 'nonzero' | 'evenodd' }[] =>
@@ -152,6 +156,9 @@ const enter = (doc: PDFDocument, item: PathItem, clips: ReturnType<typeof clipsO
 /** The item's own path, stroke settings and paint, in the coordinates and clip already set. */
 const paintPath = (doc: PDFDocument, shared: Shared, item: PathItem, commands: PathCommand[]): void => {
   const { fill, stroke } = item;
+  // Graphics state before the path: PDF allows no state change between building a path and painting it.
+  if (item.fillOpacity !== undefined) doc.fillOpacity(item.fillOpacity);
+  if (item.strokeOpacity !== undefined) doc.strokeOpacity(item.strokeOpacity);
   trace(doc, commands);
   const rule = item.fillRule ?? 'nonzero';
   if (stroke) {
@@ -166,7 +173,7 @@ const paintPath = (doc: PDFDocument, shared: Shared, item: PathItem, commands: P
   else doc.stroke(paint(stroke!.color));
 };
 
-const isDrawn = (item: Item): item is PathItem => item.kind === 'path' && (Boolean(item.fill) || Boolean(item.stroke));
+const isDrawn = (item: Item | Shape): item is PathItem => item.kind === 'path' && (Boolean(item.fill) || Boolean(item.stroke));
 
 const drawPath = (doc: PDFDocument, shared: Shared, item: PathItem): void => {
   if (!isDrawn(item)) return;
@@ -256,7 +263,7 @@ export class LayoutMemory {
 }
 
 /** A rect drawn as a plain fill: these are batched, so that touching rectangles leave no seam between them. */
-const isPlainFill = (item: Item): item is Extract<Item, { kind: 'rect' }> & { fill: string } =>
+const isPlainFill = (item: Item | Shape): item is Extract<Item, { kind: 'rect' }> & { fill: string } =>
   item.kind === 'rect' && item.fill !== undefined && !item.stroke && !item.radius;
 
 /** Gradients, their stops and path segments written so far in the document, and the limits on them. */
@@ -282,9 +289,16 @@ interface Shared {
   checkpoint: () => void;
   /** Reuses pdfkit's layout of a drawn text (see `LayoutMemory`); absent when switched off. */
   layouts: LayoutMemory | undefined;
+  /** The transparency groups of the document. */
+  transparency: Transparency;
 }
 
-const draw = (doc: PDFDocument, shared: Shared, item: Item): void => {
+/** A group's shapes drawn into a transparency group, painted with its opacity, at the base level of the run. */
+const drawGroup = (doc: PDFDocument, shared: Shared, group: GroupShape): void => {
+  shared.transparency.group(group.opacity, () => drawAll(doc, shared, group.items));
+};
+
+const draw = (doc: PDFDocument, shared: Shared, item: Item | Shape): void => {
   switch (item.kind) {
     case 'text':
       if (item.text === '') return;
@@ -313,6 +327,9 @@ const draw = (doc: PDFDocument, shared: Shared, item: Item): void => {
     case 'path':
       drawPath(doc, shared, item);
       return;
+    case 'group':
+      drawGroup(doc, shared, item);
+      return;
     case 'png':
       shared.images.draw(item);
       return;
@@ -324,7 +341,7 @@ const draw = (doc: PDFDocument, shared: Shared, item: Item): void => {
  * as one path: separate fills of touching rectangles show hairline gaps when rasterised with anti-aliasing.
  * Consecutive paths with the same transform and clip are drawn with the clip set once.
  */
-const drawAll = (doc: PDFDocument, shared: Shared, items: Item[]): void => {
+function drawAll(doc: PDFDocument, shared: Shared, items: readonly (Item | Shape)[]): void {
   for (let i = 0; i < items.length; ) {
     shared.checkpoint();
     const item = items[i]!;
@@ -357,7 +374,7 @@ const drawAll = (doc: PDFDocument, shared: Shared, items: Item[]): void => {
     }
     i = j;
   }
-};
+}
 
 /** Writes tagged PDF/A-2a through pdfkit. */
 export class PdfkitWriter implements Writer {
@@ -463,6 +480,7 @@ export class PdfkitWriter implements Writer {
 
     const images = new Images(doc);
     const layouts = this.reuseLayouts ? new LayoutMemory() : undefined;
+    const transparency = new Transparency(doc);
     const budget: DrawingBudget = {
       gradients: 0,
       stops: 0,
@@ -474,7 +492,7 @@ export class PdfkitWriter implements Writer {
     try {
       for (const page of laidOut.pages) {
         doc.addPage({ size: [page.width, page.height], margin: 0 });
-        const shared: Shared = { images, gradients: new Map(), budget, checkpoint, layouts };
+        const shared: Shared = { images, gradients: new Map(), budget, checkpoint, layouts, transparency };
         for (const group of groupByRef(page.items)) {
           const ref = group[0]!;
           if ('tag' in ref) {

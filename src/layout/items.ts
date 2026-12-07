@@ -51,18 +51,8 @@ export type Item =
       stroke?: { width: number; color: string };
     } & TagRef)
   | ({ kind: 'line'; x1: number; y1: number; x2: number; y2: number; thickness: number; color: string } & TagRef)
-  | ({
-      kind: 'path';
-      /** Normalised path data (see `src/path.ts`) in the item's own coordinates. */
-      d: string;
-      /** Maps the item's own coordinates to the page: `[a, b, c, d, e, f]`. */
-      transform: number[];
-      fill?: Paint;
-      fillRule?: 'evenodd';
-      stroke?: PathStroke;
-      /** Clip paths in the item's own coordinates, all applied: what is drawn lies inside every one. */
-      clip?: { d: string; rule: 'nonzero' | 'evenodd' }[];
-    } & TagRef)
+  | (PathShape & TagRef)
+  | (GroupShape & TagRef)
   | ({
       kind: 'png';
       x: number;
@@ -73,6 +63,42 @@ export type Item =
       /** The name of the asset, for errors. */
       asset: string;
     } & TagRef);
+
+/** A path of an SVG drawing. */
+export interface PathShape {
+  kind: 'path';
+  /** Normalised path data (see `src/path.ts`) in the item's own coordinates. */
+  d: string;
+  /** Maps the item's own coordinates to the page: `[a, b, c, d, e, f]`. */
+  transform: number[];
+  fill?: Paint;
+  fillRule?: 'evenodd';
+  stroke?: PathStroke;
+  /** Clip paths in the item's own coordinates, all applied: what is drawn lies inside every one. */
+  clip?: { d: string; rule: 'nonzero' | 'evenodd' }[];
+  /** The opacity of the fill and of the stroke, from 0 to 1; absent is 1. */
+  fillOpacity?: number;
+  strokeOpacity?: number;
+}
+
+/**
+ * Shapes drawn together into a transparency group, which is then painted with `opacity`: where its shapes
+ * overlap, the result is not darker than one of them. The shapes carry their own transforms to the page,
+ * as at the top level, so the group needs none; it holds no structure of its own, and the structure element
+ * or artifact of the group covers all of it.
+ *
+ * Built so that a soft mask can join it: a `mask` would hold the mask content as shapes in the same page
+ * coordinates (drawn in the masked element's user space), applied to the group as a whole.
+ */
+export interface GroupShape {
+  kind: 'group';
+  /** From 0 to 1. */
+  opacity: number;
+  items: Shape[];
+}
+
+/** What an SVG drawing is made of. */
+export type Shape = PathShape | GroupShape;
 
 /** The stroke of a path, in the item's own coordinates. Without `cap` or `join` they are butt and miter. */
 export interface PathStroke {
@@ -97,7 +123,13 @@ export interface TokenLine {
  */
 export type Paint =
   | string
-  | { gradient: 'linear' | 'radial'; coords: number[]; transform: number[]; stops: { offset: number; color: string }[] };
+  | {
+      gradient: 'linear' | 'radial';
+      coords: number[];
+      transform: number[];
+      /** `opacity`, from 0 to 1, only where it is below 1. */
+      stops: { offset: number; color: string; opacity?: number }[];
+    };
 
 export interface Page {
   width: number;
@@ -110,11 +142,11 @@ export interface LaidOut {
   tags: TagNode[];
 }
 
-/** A drawing read from an SVG asset: its size and its paths, positioned from its top left, clipped to its size. */
+/** A drawing read from an SVG asset: its size and its shapes, positioned from its top left, clipped to its size. */
 export interface SvgDrawing {
   width: number;
   height: number;
-  items: Extract<Item, { kind: 'path' }>[];
+  items: (Shape & TagRef)[];
   /**
    * The segments of path data one placement of the drawing writes, counted as the writer counts them: the
    * path of every item, and its clip paths unless the item before it has the same transform and clips.
@@ -132,7 +164,7 @@ export type ResolvedAssets = Record<
  * Same transform and same, non-empty clip paths: the clip set for one path item holds for the other. The
  * writer sets such a clip once for consecutive items.
  */
-export const sameClip = (a: Extract<Item, { kind: 'path' }>, b: Extract<Item, { kind: 'path' }>): boolean => {
+export const sameClip = (a: PathShape, b: PathShape): boolean => {
   const [ca = [], cb = []] = [a.clip, b.clip];
   return (
     ca.length > 0 &&
@@ -141,6 +173,45 @@ export const sameClip = (a: Extract<Item, { kind: 'path' }>, b: Extract<Item, { 
     a.transform.every((v, k) => v === b.transform[k]) &&
     ca.every((clip, k) => clip.d === cb[k]!.d && clip.rule === cb[k]!.rule)
   );
+};
+
+/**
+ * What a transparency group costs beyond its own item, in items: its form XObject and compressed stream,
+ * measured at about 17 to 25 KB from layout to the written file, against about 4.5 KB for a path. Chosen so
+ * that the largest drawings of groups the default `maxItems` lets through stay under about 300 MB.
+ */
+export const GROUP_COST = 6;
+/**
+ * What a paint with stop opacity costs beyond its path, in items: pdfkit writes a soft mask, a second
+ * shading with its functions and a page-sized pattern, measured at about 90 KB for a few stops; each stop,
+ * written twice, adds up to about 8 KB and counts `SOFT_MASK_STOP_COST` more.
+ */
+export const SOFT_MASK_COST = 20;
+export const SOFT_MASK_STOP_COST = 2;
+
+/** The cost of a paint beyond the path it paints: a gradient with stop opacity has a soft mask. */
+const paintCost = (paint: Paint | undefined): number =>
+  typeof paint === 'object' && paint.stops.some((stop) => stop.opacity !== undefined)
+    ? SOFT_MASK_COST + SOFT_MASK_STOP_COST * paint.stops.length
+    : 0;
+
+/**
+ * The positioned items and the shapes inside groups that `items` hold, as charged against `maxItems`: a
+ * transparency group and a paint with stop opacity count for what they cost to write (`GROUP_COST`,
+ * `SOFT_MASK_COST`).
+ */
+export const countItems = (items: readonly (Item | Shape)[]): number =>
+  items.reduce((n, item) => {
+    if (item.kind === 'group') return n + 1 + GROUP_COST + countItems(item.items);
+    if (item.kind === 'path') return n + 1 + paintCost(item.fill) + paintCost(item.stroke?.color);
+    return n + 1;
+  }, 0);
+
+/** A shape moved by `dx` to the right and `dy` down. */
+const translateShape = <T extends Shape>(shape: T, dx: number, dy: number): T => {
+  if (shape.kind === 'group') return { ...shape, items: shape.items.map((inner) => translateShape(inner, dx, dy)) };
+  const [a = 1, b = 0, c = 0, d = 1, e = 0, f = 0] = shape.transform;
+  return { ...shape, transform: [a, b, c, d, e + dx, f + dy] };
 };
 
 /** The item moved by `dx` to the right and `dy` down. */
@@ -153,10 +224,9 @@ export function translate(item: Item, dx: number, dy: number): Item {
       return { ...item, x: item.x + dx, y: item.y + dy };
     case 'line':
       return { ...item, x1: item.x1 + dx, y1: item.y1 + dy, x2: item.x2 + dx, y2: item.y2 + dy };
-    case 'path': {
-      const [a = 1, b = 0, c = 0, d = 1, e = 0, f = 0] = item.transform;
-      return { ...item, transform: [a, b, c, d, e + dx, f + dy] };
-    }
+    case 'path':
+    case 'group':
+      return translateShape(item, dx, dy);
   }
 }
 

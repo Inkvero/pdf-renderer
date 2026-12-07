@@ -10,8 +10,8 @@ import type { TextBound } from '../text/lines.ts';
 import type { Run } from '../text/lines.ts';
 import type { Block, DocumentNode } from '../tree.ts';
 import { mm } from '../units.ts';
-import { translate } from './items.ts';
-import type { Item, ResolvedAssets, TagNode, TagRef, TagType, TokenLine } from './items.ts';
+import { countItems, translate } from './items.ts';
+import type { Item, ResolvedAssets, Shape, TagNode, TagRef, TagType, TokenLine } from './items.ts';
 import { documentStyle, resolveStyle, spaceAfterOf } from './style.ts';
 import type { ResolvedStyle } from './style.ts';
 import { gridNaturalWidth, layoutGrid, layoutTable } from './table.ts';
@@ -597,25 +597,29 @@ function layoutImage(block: ImageBlock, width: number, ctx: LayoutContext): Frag
     items = [{ kind: 'png', x, y: 0, width: size.width, height: size.height, data: asset.data, asset: block.asset, ...ref }];
   } else {
     const placement = [size.scale, 0, 0, size.scale, x, 0];
-    // Every placement copies the drawing's shapes: charged before they are copied.
-    ctx.charge(asset.drawing.items.length, asset.drawing.segments);
+    // Every placement copies the drawing's shapes, those inside groups too: charged before they are copied.
+    ctx.charge(countItems(asset.drawing.items), asset.drawing.segments);
     const refuse = (): RenderError =>
       new RenderError('ASSET_INVALID', `asset "${block.asset}" at ${ctx.path}: ${PLACEMENT_REASON}`, {
         asset: block.asset,
         reason: PLACEMENT_REASON,
         path: ctx.path,
       });
-    items = asset.drawing.items.map((item): Item => {
+    const place = (shape: Shape): Shape => {
       ctx.checkpoint();
-      const transform = multiply(placement, item.transform);
+      if (shape.kind === 'group') return { kind: 'group', opacity: shape.opacity, items: shape.items.map(place) };
+      const transform = multiply(placement, shape.transform);
       if (!placedNumberInRange(transform)) throw refuse();
-      for (const paint of [item.fill, item.stroke?.color]) {
+      for (const paint of [shape.fill, shape.stroke?.color]) {
         if (typeof paint === 'object' && !placedNumberInRange(multiply(transform, paint.transform))) throw refuse();
       }
-      const path: Record<string, unknown> = { ...item, transform };
-      delete path.artifact;
-      delete path.tag;
-      return { ...path, ...ref } as Item;
+      return { ...shape, transform };
+    };
+    items = asset.drawing.items.map((item): Item => {
+      const placed: Record<string, unknown> = { ...place(item) };
+      delete placed.artifact;
+      delete placed.tag;
+      return { ...placed, ...ref } as Item;
     });
   }
   return [{ height: size.height, items, breakBefore: 'allowed', spaceAfter: spaceAfterOf(ctx.style), path: ctx.path }];

@@ -7,7 +7,7 @@ import { runSteps } from '../guard.ts';
 import type { Band, DocumentNode } from '../tree.ts';
 import { avoidBreak, layoutBlock, layoutBlocks } from './blocks.ts';
 import type { Fragment, LayoutContext } from './blocks.ts';
-import { asLayoutArtifact, translate } from './items.ts';
+import { asLayoutArtifact, countItems, translate } from './items.ts';
 import type { Item, LaidOut, Page, TokenLine } from './items.ts';
 
 /** Rounding slack when comparing lengths. */
@@ -123,9 +123,9 @@ export function* paginateSteps(doc: DocumentNode, ctx: LayoutContext, options: P
     const footer = first && doc.page.firstFooter ? bands.firstFooter : bands.footer;
     // What is drawn on this page again: the bands, the header rows a table repeats and, after the first
     // page, the blocks placed on every page. Charged before the page's items are made.
-    let repeated = (header?.length ?? 0) + (footer?.length ?? 0);
-    for (const { fragment, index: at } of placed) if (fragment !== fragments[at]) repeated += fragment.items.length;
-    if (!first) for (const drawing of ctx.placed) if (drawing.pages === 'all') repeated += drawing.items.length;
+    let repeated = countItems(header ?? []) + countItems(footer ?? []);
+    for (const { fragment, index: at } of placed) if (fragment !== fragments[at]) repeated += countItems(fragment.items);
+    if (!first) for (const drawing of ctx.placed) if (drawing.pages === 'all') repeated += countItems(drawing.items);
     ctx.charge(repeated);
     const body = placed.flatMap(({ fragment, y }) =>
       fragment.items.map((item) => translate(item, margins.left, margins.top + y)),

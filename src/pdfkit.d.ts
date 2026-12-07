@@ -15,8 +15,23 @@ declare module 'pdfkit' {
 
   /** A shading made by `linearGradient` or `radialGradient`, used as a fill or stroke colour. */
   export interface PDFGradient {
-    stop(offset: number, color: string): this;
+    stop(offset: number, color: string, opacity?: number): this;
     setTransform(m11: number, m12: number, m21: number, m22: number, dx: number, dy: number): this;
+  }
+
+  /** An indirect object of the PDF; a stream when written to. */
+  export interface PDFReference {
+    write(data: string): void;
+    end(): void;
+  }
+
+  /** The current page, with its resource dictionary and the named resources in it. */
+  export interface PDFPage {
+    readonly width: number;
+    readonly height: number;
+    readonly resources: PDFReference;
+    readonly xobjects: Record<string, PDFReference>;
+    readonly ext_gstates: Record<string, PDFReference>;
   }
 
   /** An image opened once and drawn any number of times. */
@@ -51,6 +66,13 @@ declare module 'pdfkit' {
 
   export default class PDFDocument {
     constructor(options?: DocumentOptions);
+    readonly page: PDFPage;
+    /** A new indirect object holding `data`. */
+    ref(data: Record<string, unknown>): PDFReference;
+    /** Writes operators to the current page's content stream; every drawing operation writes through it. */
+    addContent(data: string): this;
+    fillOpacity(opacity: number): this;
+    strokeOpacity(opacity: number): this;
     on(event: 'data', listener: (chunk: Uint8Array) => void): this;
     on(event: 'end', listener: () => void): this;
     on(event: 'error', listener: (error: Error) => void): this;
