@@ -156,7 +156,7 @@ Bounds and how masks are counted:
 
 - At most 64 `mask` elements in a drawing, and 256 uses of masks: every element drawn with a mask counts each time it is drawn (through `use` too).
 - Mask content counts against the 20,000 elements after expansion and the 500,000 path segments once for every use, charged before it is drawn: its elements when `use` elements are counted, its segments (and the 5 of the region, for each of its shapes) as it is drawn.
-- Values of the mask settings are read without regular expressions; a number of the region may have at most 64 characters, and a reason repeats at most 64 characters of a value, then `…`. Keywords (`mask-type`, `maskUnits`, `maskContentUnits`, `none`, `url(`) are case-sensitive.
+- `mask` and `mask-type` are properties, so their values are held to the 4,096 characters of every property value. `maskUnits`, `maskContentUnits`, `x`, `y`, `width` and `height` are attributes of the `mask` element, not properties: the units are compared as written, and a number of the region may have at most 64 characters (no number needs more). All of them are read by scanning, without regular expressions. Keywords (`mask-type`, `maskUnits`, `maskContentUnits`, `none`, `url(`) are case-sensitive.
 - Each masked element is one of the 256 transparency groups (written as two forms: its content and its mask), and the groups inside mask content count once per use. A masked element is nested one level above both its content and its mask, within the 8 levels allowed.
 - A region in `objectBoundingBox` units reads the paths of the masked element again for their bounding box: their segments are charged once more against the 500,000.
 - In the document, each placement of a masked element counts 16 against `maxItems` (7 as a transparency group and 9 for its mask), besides the shapes of its content and its mask: the writer makes two forms and a graphics state for it, about 70 KB of memory while the PDF is written. With the defaults, about 1,700 masked placements fit, measured at a peak of about 250 MB for the whole process.
@@ -191,6 +191,7 @@ No other refusal has the key.
 | Path segments | 500,000 in one drawing |
 | Numbers | at most 10,000,000 in magnitude, also after transforms |
 | One property value | 4,096 characters; path data, points and transforms are bounded by the file size and read once per element |
+| One number of a mask region | 64 characters |
 
 One refusal below depends on the image block as well as on the file: a drawing whose transforms reach millions of times its own size, scaled up to its block, would put numbers into the PDF that PDF/A does not allow (no integer beyond 2,147,483,647), so it is refused with `the drawing is too large or too small for the place it is drawn`. The same file can be accepted in a smaller block.
 
