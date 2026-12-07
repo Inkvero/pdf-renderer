@@ -196,6 +196,13 @@ export const GROUP_COST = 6;
  */
 export const SOFT_MASK_COST = 20;
 export const SOFT_MASK_STOP_COST = 2;
+/**
+ * What a masked group costs beyond a group, in items: the writer makes a second form XObject (the mask) and
+ * a graphics state with the soft mask for each placement, measured at about 70 KB in all for the masked
+ * group from layout to the written file. Chosen, as `GROUP_COST`, so that the largest drawings of masks the
+ * default `maxItems` lets through stay under about 300 MB.
+ */
+export const MASK_COST = 9;
 
 /** The cost of a paint beyond the path it paints: a gradient with stop opacity has a soft mask. */
 const paintCost = (paint: Paint | undefined): number =>
@@ -205,12 +212,15 @@ const paintCost = (paint: Paint | undefined): number =>
 
 /**
  * The positioned items and the shapes inside groups and their masks that `items` hold, as charged against `maxItems`: a
- * transparency group and a paint with stop opacity count for what they cost to write (`GROUP_COST`,
- * `SOFT_MASK_COST`).
+ * transparency group, a mask and a paint with stop opacity count for what they cost to write (`GROUP_COST`,
+ * `MASK_COST`, `SOFT_MASK_COST`).
  */
 export const countItems = (items: readonly (Item | Shape)[]): number =>
   items.reduce((n, item) => {
-    if (item.kind === 'group') return n + 1 + GROUP_COST + countItems(item.items) + (item.mask ? countItems(item.mask.items) : 0);
+    if (item.kind === 'group') {
+      const mask = item.mask ? MASK_COST + countItems(item.mask.items) : 0;
+      return n + 1 + GROUP_COST + mask + countItems(item.items);
+    }
     if (item.kind === 'path') return n + 1 + paintCost(item.fill) + paintCost(item.stroke?.color);
     return n + 1;
   }, 0);

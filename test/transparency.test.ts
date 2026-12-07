@@ -9,7 +9,7 @@ import { PDFArray, PDFDict, PDFDocument as PdfLib, PDFName, PDFNumber, PDFRawStr
 import { describe, expect, it } from 'vitest';
 import { image, paragraph, render } from '../src/index.ts';
 import type { DocumentNode, RenderOptions } from '../src/index.ts';
-import { GROUP_COST, SOFT_MASK_COST, SOFT_MASK_STOP_COST, countItems, translate } from '../src/layout/items.ts';
+import { GROUP_COST, MASK_COST, SOFT_MASK_COST, SOFT_MASK_STOP_COST, countItems, translate } from '../src/layout/items.ts';
 import type { GroupShape, Item, LaidOut, PathShape } from '../src/layout/items.ts';
 import { Transparency } from '../src/transparency.ts';
 import { PdfkitWriter } from '../src/writer-pdfkit.ts';
@@ -136,6 +136,12 @@ describe('transparency in the written PDF', () => {
     const plain = await needed(`${gradient('')}${painted}`);
     expect(plain).toBe(flat);
     expect(await needed(`${gradient('stop-opacity="0.5"')}${painted}`)).toBe(flat + SOFT_MASK_COST + 2 * SOFT_MASK_STOP_COST);
+    // A masked group counts as a group and MASK_COST more, plus the shapes of its content and its mask.
+    const mask = '<mask id="m"><rect width="10" height="10" fill="white"/></mask>';
+    expect(await needed(`${mask}<g mask="url(#m)">${pair}</g>`)).toBe(flat + 1 + GROUP_COST + MASK_COST + 1);
+    expect(await needed(`${mask}<g mask="url(#m)" opacity="0.5">${pair}</g><g opacity="0.5">${pair}</g>`)).toBe(
+      flat + 20 + 2 * (1 + GROUP_COST) + MASK_COST + 1,
+    );
   });
 });
 
@@ -239,7 +245,7 @@ describe('Transparency', () => {
   it('counts and moves the shapes of a mask with those of its group', () => {
     const shape: PathShape = { kind: 'path', d: 'M 0 0 L 1 1', transform: [1, 0, 0, 1, 2, 3], stroke: { width: 1, color: '#000000' } };
     const group: Item = { kind: 'group', opacity: 1, items: [shape], mask: { type: 'alpha', items: [shape, shape] }, artifact: 'layout' };
-    expect(countItems([group])).toBe(1 + GROUP_COST + 1 + 2);
+    expect(countItems([group])).toBe(1 + GROUP_COST + MASK_COST + 1 + 2);
     const moved = translate(group, 10, 20) as GroupShape;
     expect((moved.items[0] as PathShape).transform).toEqual([1, 0, 0, 1, 12, 23]);
     expect(moved.mask!.items.map((s) => (s as PathShape).transform)).toEqual([[1, 0, 0, 1, 12, 23], [1, 0, 0, 1, 12, 23]]);
