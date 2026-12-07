@@ -261,7 +261,13 @@ describe('long and odd values', () => {
     }
   });
 
-  it('reads keywords case-sensitively', () => {
+  it('takes a number of the mask region of 64 characters, not 65', () => {
+    const number = (length: number): string => `${'0'.repeat(length - 2)}.5`;
+    expect(masked(`<mask id="m" x="${number(64)}"><rect width="100" height="50" fill="white"/></mask>${use}`).mask).toBeDefined();
+    expect(refusal(`<mask id="m" x="${number(65)}"/>${use}`)).toBe(`invalid number "${number(65).slice(0, 64)}…"`);
+  });
+
+    it('reads keywords case-sensitively', () => {
     expect(refusal(`<mask id="m" maskUnits="UserSpaceOnUse"/>${use}`)).toBe('maskUnits UserSpaceOnUse is not supported');
     expect(refusal(`<mask id="m" maskContentUnits="userspaceonuse"/>${use}`)).toBe('maskContentUnits userspaceonuse is not supported');
     expect(refusal(`<mask id="m" mask-type="Alpha"/>${use}`)).toBe('mask-type Alpha is not supported');
@@ -277,6 +283,53 @@ describe('long and odd values', () => {
     for (const value of ['url(#m', 'url(m)', "url('#m)", 'url(#m m)', 'url()', 'url(#)', 'url(#m))']) {
       expect(refusal(`${WHITE}<rect mask="${value}" ${RECT}/>`)).toMatch(/^(invalid mask|only same-document references url\(#id\) are supported)$/);
     }
+  });
+});
+
+describe('x and y of a use move its clip path and mask with it', () => {
+  // SVG 2: x and y are one more translation of the use element, after its own transform.
+  const defs =
+    '<defs><g id="pair"><rect width="20" height="20" fill="#c00000"/><circle cx="25" cy="10" r="10" fill="navy"/></g></defs>' +
+    '<clipPath id="c"><rect x="5" y="5" width="20" height="10"/></clipPath>';
+  const masks = {
+    bbox: '<mask id="m" x="0.1" y="0" width="0.5" height="1"><rect width="100" height="50" fill="white"/></mask>',
+    user: '<mask id="m" maskUnits="userSpaceOnUse" x="5" y="0" width="20" height="50"><rect width="100" height="50" fill="white"/></mask>',
+  };
+  const effects = { mask: 'mask="url(#m)"', clip: 'clip-path="url(#c)"', both: 'mask="url(#m)" clip-path="url(#c)"' };
+  const transforms = ['', 'transform="rotate(10) scale(1.5)"'];
+  for (const [units, mask] of Object.entries(masks)) {
+    for (const [effect, attrs] of Object.entries(effects)) {
+      for (const transform of transforms) {
+        it(`draws a use with x and y and ${effect} (${units} units${transform ? ', its own transform' : ''}) as a translated use`, () => {
+          const moved = shapes(`${defs}${mask}<use href="#pair" x="30" y="7" ${transform} ${attrs}/>`);
+          const translated = shapes(`${defs}${mask}<use href="#pair" transform="${transform ? 'rotate(10) scale(1.5) ' : ''}translate(30 7)" ${attrs}/>`);
+          expect(moved).toEqual(translated);
+        });
+      }
+    }
+  }
+
+  it('does the same for a use inside a transformed group', () => {
+    const inside = (use: string): Shape[] => shapes(`${defs}${masks.bbox}<g transform="translate(3 4) rotate(5)">${use}</g>`);
+    expect(inside('<use href="#pair" x="30" y="7" mask="url(#m)" clip-path="url(#c)"/>')).toEqual(
+      inside('<use href="#pair" transform="translate(30 7)" mask="url(#m)" clip-path="url(#c)"/>'),
+    );
+  });
+});
+
+describe('inherit, and masks inside clip paths through use', () => {
+  it('refuses inherit for mask and clip-path, through every route', () => {
+    for (const name of ['mask', 'clip-path']) {
+      expect(refusal(`${WHITE}<g ${name}="url(#m)"><rect ${name}="inherit" ${RECT}/></g>`.replace(`${name}="url(#m)"`, name === 'mask' ? 'mask="url(#m)"' : ''))).toBe(`${name} inherit is not supported`);
+      expect(refusal(`${WHITE}<rect style="${name}: inherit" ${RECT}/>`)).toBe(`${name} inherit is not supported`);
+      expect(refusal(`${WHITE}<style>rect { ${name}: inherit }</style><rect ${RECT}/>`)).toBe(`${name} inherit is not supported`);
+    }
+  });
+
+  it('refuses a masked shape drawn through use inside a clip path', () => {
+    expect(refusal(`${WHITE}<rect id="r" mask="url(#m)" ${RECT}/><clipPath id="c"><use href="#r"/></clipPath><rect clip-path="url(#c)" ${RECT}/>`)).toBe(
+      'mask inside a clipPath is not supported',
+    );
   });
 });
 

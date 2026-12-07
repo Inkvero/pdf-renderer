@@ -581,6 +581,8 @@ function checkDeclaration(name: string, value: string, ids: Map<string, Element>
       if (!isDefaultValue(name, value)) refuse(`${name} ${shown(value.trim())} is not supported`, propertyFeature(name));
       return false;
     default:
+      // A clip path or mask is not inherited: `inherit` would apply the parent's again, in other coordinates.
+      if (value.trim() === 'inherit' && (name === 'mask' || name === 'clip-path')) refuse(`${name} inherit is not supported`);
       if (value.trim() !== 'inherit') parseValue(name, value.trim(), ids);
       return true;
   }
@@ -1448,6 +1450,7 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
       const own = shape.props!;
       if (use && !SHAPES.has(shape.name)) refuse(`use of <${shape.name}> inside a clipPath is not supported`);
       if (use && own.clip !== undefined) refuse('clip-path inside a clipPath is not supported');
+      if (use && own.mask !== undefined) refuse('mask inside a clipPath is not supported');
       if (!SHAPES.has(shape.name) || !props.displayed || !own.displayed || (own.visible ?? props.visible) === false) continue;
       const outline = outlineOf(shape);
       if (!outline) continue;
@@ -1626,7 +1629,11 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
     if (!symbol && (!props.displayed || NOT_DRAWN.has(el.name))) return;
     const opacity = props.opacity ?? 1;
     if (opacity <= 0) return;
-    const m = checkMatrix(multiply(outerMatrix, props.transform));
+    const use = uses.get(el);
+    // On a use, x and y move the element after its own transform (SVG 2): its content, and its clip path
+    // and mask with it.
+    const own = checkMatrix(multiply(outerMatrix, props.transform));
+    const m = use ? checkMatrix(multiply(own, [1, 0, 0, 1, use.x, use.y])) : own;
     const style = inherit(outerStyle, props);
     let clips = outerClips;
     if (symbol && props.overflow !== 'visible' && props.overflow !== 'auto') {
@@ -1657,10 +1664,8 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
       return;
     }
     const inner: Shape[] = opacity < 1 || mask ? [] : out;
-    const use = uses.get(el);
     if (use) {
-      // x and y move the content after the element's own transform.
-      walk(use.target, checkMatrix(multiply(m, [1, 0, 0, 1, use.x, use.y])), style, clips, inner, true);
+      walk(use.target, m, style, clips, inner, true);
     } else {
       for (const child of el.children) walk(child, m, style, clips, inner);
     }
