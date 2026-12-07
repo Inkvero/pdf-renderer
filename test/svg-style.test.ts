@@ -72,6 +72,8 @@ describe('the property table, the same for attributes, style attributes and styl
     ['stop-opacity', '0.5'],
     ['color', 'red'],
     ['overflow', 'visible'],
+    ['mask', 'none'],
+    ['mask-type', 'alpha'],
   ];
   it.each(applied)('applies %s the same way through every route', (name, value) => {
     // A stroke, so that the stroke properties show; in the stroke's own case, its value.
@@ -140,7 +142,6 @@ describe('the property table, the same for attributes, style attributes and styl
     ['mix-blend-mode', 'normal', 'multiply'],
     ['isolation', 'auto', 'isolate'],
     ['filter', 'none', 'url(#f)'],
-    ['mask', 'none', 'url(#m)'],
     ['vector-effect', 'none', 'non-scaling-stroke'],
   ];
   it.each(defaults)('accepts %s only at %s, through every route', (name, initial, other) => {
@@ -152,7 +153,6 @@ describe('the property table, the same for attributes, style attributes and styl
     ['transform', 'scale(2)'],
     ['x', '5'],
     ['fill-color', 'red'],
-    ['mask-type', 'alpha'],
     ['flood-color', 'red'],
   ])('refuses the property %s in a style attribute and a style sheet', (name, value) => {
     for (const [route, body] of routes(name, value)) {

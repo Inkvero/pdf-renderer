@@ -27,6 +27,9 @@ export const APPLIED = new Set([
   'color',
   // Read per element: `visible` everywhere, any keyword on the root, `use` and `symbol` (see the reader).
   'overflow',
+  // On shapes, groups and use; `mask-type` is read on mask elements and changes nothing elsewhere.
+  'mask',
+  'mask-type',
 ]);
 
 /** Properties that only affect text, rendering hints or interaction: no text is drawn and hints change nothing. */
@@ -72,7 +75,6 @@ const DEFAULT_ONLY: Record<string, readonly string[]> = {
   'mix-blend-mode': ['normal'],
   isolation: ['auto'],
   filter: ['none'],
-  mask: ['none'],
   'vector-effect': ['none'],
 };
 

@@ -1,0 +1,120 @@
+// Copyright 2026 The Inkvero Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// The `mask` element of the SVG reader: its settings, the region that clips its result, and the content of a
+// luminance mask drawn in grey.
+//
+// A mask is drawn in the user space of the element it masks (its own transform included); the content is
+// in user units only (`maskContentUnits="userSpaceOnUse"`). The region is in the element's bounding box
+// (`maskUnits="objectBoundingBox"`, the default) or in user units. Outside the region the mask is empty, so
+// clipping the content to the region gives the same result.
+
+import type { Paint, Shape } from './layout/items.ts';
+import { refuse } from './svg-refusal.ts';
+
+/** Mask elements a drawing may have. */
+export const MAX_MASKS = 64;
+/** Masks a drawing may apply, each element drawn with a mask counted every time it is drawn. */
+export const MAX_MASK_USES = 256;
+
+/** A coordinate of the region: a number, a fraction (`objectBoundingBox` or `%`), as written. */
+interface RegionValue {
+  n: number;
+  percent: boolean;
+}
+
+/** The settings of a mask element. */
+export interface MaskSettings {
+  /** Whether the region is in the bounding box of the masked element. */
+  boundingBox: boolean;
+  /** x, y, width and height of the region. */
+  region: [RegionValue, RegionValue, RegionValue, RegionValue];
+}
+
+/** The region of a mask by default, in either unit mode: -10 % to 120 % in both directions. */
+const DEFAULT_REGION: Record<string, RegionValue> = {
+  x: { n: -10, percent: true },
+  y: { n: -10, percent: true },
+  width: { n: 120, percent: true },
+  height: { n: 120, percent: true },
+};
+
+/**
+ * Reads the settings of a mask element. `parseNumber` reads a number with one of the units given (and
+ * refuses any other); in bounding-box units a coordinate is a fraction or a percentage, in user space a
+ * length or a percentage of the drawing.
+ */
+export function readMaskSettings(
+  attrs: Map<string, string>,
+  parseNumber: (value: string, units: string[]) => { n: number; unit: string },
+): MaskSettings {
+  const units = attrs.get('maskUnits')?.trim() ?? 'objectBoundingBox';
+  if (units !== 'objectBoundingBox' && units !== 'userSpaceOnUse') refuse(`maskUnits ${units} is not supported`);
+  const contentUnits = attrs.get('maskContentUnits')?.trim() ?? 'userSpaceOnUse';
+  if (contentUnits !== 'userSpaceOnUse') refuse(`maskContentUnits ${contentUnits} is not supported`);
+  const boundingBox = units === 'objectBoundingBox';
+  const value = (name: string): RegionValue => {
+    const raw = attrs.get(name);
+    if (raw === undefined) return DEFAULT_REGION[name]!;
+    const { n, unit } = parseNumber(raw, boundingBox ? ['%'] : ['px', '%']);
+    return { n, percent: unit === '%' };
+  };
+  const region: MaskSettings['region'] = [value('x'), value('y'), value('width'), value('height')];
+  if (region[2].n <= 0 || region[3].n <= 0) refuse('a mask region of zero or negative size is not supported');
+  return { boundingBox, region };
+}
+
+/**
+ * The region of a mask as `[x, y, width, height]` in the user space of the masked element: in its bounding
+ * box `box`, or in user units with percentages of the drawing's `size`. Refuses a bounding-box region on an
+ * element whose bounding box is empty (`null`, or of no width or height).
+ */
+export function maskRegion(
+  settings: MaskSettings,
+  box: { minX: number; minY: number; maxX: number; maxY: number } | null,
+  size: { width: number; height: number },
+): [number, number, number, number] {
+  const [x, y, w, h] = settings.region;
+  if (settings.boundingBox) {
+    if (!box || !(box.maxX - box.minX > 0) || !(box.maxY - box.minY > 0)) {
+      return refuse('a mask in objectBoundingBox units on an element with an empty bounding box is not supported');
+    }
+    const [bw, bh] = [box.maxX - box.minX, box.maxY - box.minY];
+    const fraction = (v: RegionValue): number => (v.percent ? v.n / 100 : v.n);
+    return [box.minX + fraction(x) * bw, box.minY + fraction(y) * bh, fraction(w) * bw, fraction(h) * bh];
+  }
+  const along = (v: RegionValue, length: number): number => (v.percent ? (v.n / 100) * length : v.n);
+  return [along(x, size.width), along(y, size.height), along(w, size.width), along(h, size.height)];
+}
+
+/**
+ * A colour `#rrggbb` as the grey of its luminance, with the coefficients of SVG's luminance-to-alpha
+ * (0.2125, 0.7154, 0.0721) applied to the sRGB values, as librsvg does. A luminance soft mask in the PDF then
+ * reads the same value whatever luminance formula the viewer uses for colours.
+ */
+export const greyOf = (colour: string): string => {
+  const [r, g, b] = [1, 3, 5].map((at) => parseInt(colour.slice(at, at + 2), 16)) as [number, number, number];
+  const hex = Math.round(0.2125 * r + 0.7154 * g + 0.0721 * b)
+    .toString(16)
+    .padStart(2, '0');
+  return `#${hex}${hex}${hex}`;
+};
+
+const greyPaint = (paint: Paint): Paint => {
+  if (typeof paint === 'string') return greyOf(paint);
+  for (const stop of paint.stops) stop.color = greyOf(stop.color);
+  return paint;
+};
+
+/** Draws the content of a luminance mask in grey, in place: every colour, of fills, strokes and gradient stops. */
+export function toLuminance(shapes: Shape[], checkpoint: () => void): void {
+  for (const shape of shapes) {
+    checkpoint();
+    if (shape.kind === 'group') {
+      toLuminance(shape.items, checkpoint);
+      continue;
+    }
+    if (shape.fill !== undefined) shape.fill = greyPaint(shape.fill);
+    if (shape.stroke !== undefined) shape.stroke.color = greyPaint(shape.stroke.color);
+  }
+}

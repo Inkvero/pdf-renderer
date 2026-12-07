@@ -77,7 +77,6 @@ describe('readSvg: refused input', () => {
     ['image', '<image href="http://x" width="10" height="10"/>'],
     ['text', '<text x="1" y="1">Hallo</text>'],
     ['filter', '<filter id="f"/>'],
-    ['mask', '<mask id="m"/>'],
     ['foreignObject', '<foreignObject width="1" height="1"/>'],
     ['a', '<a><rect width="1" height="1"/></a>'],
     ['pattern', '<pattern id="p"/>'],
