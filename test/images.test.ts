@@ -553,6 +553,43 @@ describe('render, images', () => {
   });
 });
 
+describe('render, converted PNG', () => {
+  /** A 16-bit RGBA, interlaced logo: rewritten as plain 8-bit RGBA before the writer sees it. */
+  const logo16 = encodePng({
+    width: 61,
+    height: 37,
+    colorType: 6,
+    bitDepth: 16,
+    interlace: true,
+    pixel: (x, y) => [x * 1000, y * 1700, 40000, x < 30 ? 65535 : (x * 900 + y * 300) % 65536],
+    filter: (row) => (row % 5) as 0 | 1 | 2 | 3 | 4,
+  });
+  const make = async (): Promise<Uint8Array> =>
+    (
+      await render(documentOf([image({ asset: 'logo', maxWidth: 120, maxHeight: 80, alt: 'Logo' })]), {
+        fonts,
+        assets: { logo: pngAsset(logo16) },
+      })
+    ).pdf;
+
+  it('writes a 16-bit interlaced RGBA logo as valid PDF/A, the same bytes every time', { timeout: 90_000 }, async () => {
+    const first = await make();
+    expect(Buffer.from(first).equals(Buffer.from(await make()))).toBe(true);
+    await checkPdf(first);
+  });
+
+  it('embeds the converted file once for two names of the same bytes', async () => {
+    const pdf = (
+      await render(documentOf([image({ asset: 'a', maxWidth: 40, maxHeight: 40, alt: 'A' }), image({ asset: 'b', maxWidth: 40, maxHeight: 40, alt: 'B' })]), {
+        fonts,
+        assets: { a: pngAsset(logo16), b: pngAsset(logo16.slice()) },
+      })
+    ).pdf;
+    // The colour image and its alpha mask, once each.
+    expect(count(pdf, '/Subtype /Image')).toBe(2);
+  });
+});
+
 describe('render, footer logo', () => {
   it('writes a gradient logo in the footer of several pages as valid PDF/A, each page with its own gradients', { timeout: 90_000 }, async () => {
     const footer = { offset: 5, content: [image({ asset: 'logo', maxWidth: 60, maxHeight: 30, alt: 'Logo' })] };

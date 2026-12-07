@@ -126,8 +126,8 @@ export async function resolveAssets(
   const resolved: ResolvedAssets = Object.create(null) as ResolvedAssets;
   if (assets === undefined) return resolved;
   const checkpoint = (): void => guard?.checkpoint();
-  /** The size of each PNG read so far, by the SHA-256 of its bytes. */
-  const pngs = new Map<string, { width: number; height: number }>();
+  /** The size and the bytes to embed of each PNG read so far, by the SHA-256 of its bytes. */
+  const pngs = new Map<string, { width: number; height: number; data: Uint8Array }>();
   let pixels = 0;
   const reserve = (n: number): void => {
     pixels += n;
@@ -141,12 +141,13 @@ export async function resolveAssets(
   for (const [name, asset] of Object.entries(assets)) {
     if (asset.type === 'png') {
       const key = sha256(asset.data);
-      let size = pngs.get(key);
-      if (!size) {
-        size = await readPng(asset.data, name, checkpoint, { maxPixels: limits.maxImagePixels, reserve });
-        pngs.set(key, size);
+      let png = pngs.get(key);
+      if (!png) {
+        png = await readPng(asset.data, name, checkpoint, { maxPixels: limits.maxImagePixels, reserve, pause: () => guard?.pause() });
+        pngs.set(key, png);
       }
-      resolved[name] = { type: 'png', ...size, data: asset.data };
+      // The file as given, or its plain 8-bit rewrite when the writer would draw the original wrongly.
+      resolved[name] = { type: 'png', width: png.width, height: png.height, data: png.data };
     } else {
       resolved[name] = { type: 'svg', drawing: readSvg(asset.data, name, checkpoint) };
     }
