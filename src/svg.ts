@@ -15,7 +15,7 @@ import type { GroupShape, Paint, PathShape, PathStroke, Shape, SvgDrawing } from
 import { IDENTITY, formatPath, invert, multiply, pathBounds, transformPath } from './path.ts';
 import type { Matrix, PathCommand } from './path.ts';
 import { PRESENTATION_ATTRIBUTES, isDefaultValue, propertyKind } from './svg-properties.ts';
-import { Refused, refuse, shown } from './svg-refusal.ts';
+import { Refused, elementFeature, propertyFeature, refuse, shown } from './svg-refusal.ts';
 import { StyleIndex, parseStyleAttribute, parseStyleSheet } from './svg-style.ts';
 
 const MAX_BYTES = 512 * 1024;
@@ -77,7 +77,8 @@ export function readSvg(data: Uint8Array, asset: string, checkpoint: () => void 
     return read(data, checkpoint);
   } catch (error) {
     if (!(error instanceof Refused)) throw error;
-    throw new RenderError('ASSET_INVALID', `asset "${asset}": ${error.reason}`, { asset, reason: error.reason });
+    const details = { asset, reason: error.reason, ...(error.feature !== undefined ? { feature: error.feature } : {}) };
+    throw new RenderError('ASSET_INVALID', `asset "${asset}": ${error.reason}`, details);
   }
 }
 
@@ -251,7 +252,7 @@ function parseTree(text: string, ids: Map<string, Element>, checkpoint: () => vo
       if (stack[stack.length - 1]?.element.name === 'style') refuse('elements inside <style> are not supported');
       if (!root && name !== 'svg') refuse('the root element must be <svg>');
       if (root && name === 'svg') refuse('nested <svg> is not supported');
-      if (!ELEMENTS.has(name)) refuse(`element <${shown(name)}> is not supported`);
+      if (!ELEMENTS.has(name)) refuse(`element <${shown(name)}> is not supported`, elementFeature(name));
       count += 1;
       if (count > MAX_ELEMENTS) refuse(`more than ${MAX_ELEMENTS} elements`);
       if (stack.length + 1 > MAX_DEPTH) refuse(`nested deeper than ${MAX_DEPTH} levels`);
@@ -547,14 +548,15 @@ function parseValue(name: string, value: string, ids: Map<string, Element>): unk
  * takes part in the cascade; ignored properties and those at their initial value do not.
  */
 function checkDeclaration(name: string, value: string, ids: Map<string, Element>): boolean {
-  if (value.length > MAX_VALUE) refuse(`the value of ${shown(name)} is longer than ${MAX_VALUE} characters`);
+  // A filter or blend mode this long is not the initial value either: the refusal names its feature too.
+  if (value.length > MAX_VALUE) refuse(`the value of ${shown(name)} is longer than ${MAX_VALUE} characters`, propertyFeature(name));
   switch (propertyKind(name)) {
     case 'unknown':
       return refuse(`property ${shown(name)} is not supported`);
     case 'ignored':
       return false;
     case 'default':
-      if (!isDefaultValue(name, value)) refuse(`${name} ${shown(value.trim())} is not supported`);
+      if (!isDefaultValue(name, value)) refuse(`${name} ${shown(value.trim())} is not supported`, propertyFeature(name));
       return false;
     default:
       if (value.trim() !== 'inherit') parseValue(name, value.trim(), ids);

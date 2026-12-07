@@ -14,7 +14,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 
 /** Every name the public entry exports, values and types, as the published declaration file has it. */
 const PUBLIC = [
-  'A4', 'Band', 'Block', 'Column', 'DocumentNode', 'FontInput', 'Inline', 'Limits', 'PageSetup', 'ParagraphStyle', 'RenderError',
+  'A4', 'Band', 'Block', 'Column', 'DocumentNode', 'FontInput', 'Inline', 'Limits', 'PageSetup', 'ParagraphStyle', 'RefusedFeature', 'RenderError',
   'RenderErrorCode', 'RenderOptions', 'RenderResult', 'Size', 'TextStyle', 'box', 'checkbox', 'grid', 'group', 'heading', 'image',
   'line', 'mm', 'pageBreak', 'pageCount', 'pageNumber', 'paragraph', 'placed', 'qr', 'render', 'section', 'spacer', 'table', 'text',
   'validateDocument', 'version',

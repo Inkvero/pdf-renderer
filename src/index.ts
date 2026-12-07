@@ -5,7 +5,7 @@ export { version } from './version.ts';
 export { render } from './render.ts';
 export type { Limits, RenderOptions, RenderResult } from './render.ts';
 export { RenderError } from './errors.ts';
-export type { RenderErrorCode } from './errors.ts';
+export type { RefusedFeature, RenderErrorCode } from './errors.ts';
 export { A4, mm } from './units.ts';
 export type {
   Band,
