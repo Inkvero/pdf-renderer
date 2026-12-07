@@ -53,7 +53,7 @@ These cannot be changed:
 
 `timeoutMs` measures wall time from the start of the render. Renders that run at the same time share one thread and take turns, so the time limit of each also counts the turns the others take: three 22-page documents started together took about 7.6 s each, against 2.6 s for one alone. Set the time limit for the load you expect, or run fewer renders at once.
 
-Both are checked at checkpoints inside every loop whose length depends on the input: blocks, lines, break opportunities, table rows, pages, assets, the pieces of a decompressed PNG, the elements of an SVG and the items written to the PDF. So a render stops at the first checkpoint after the limit has passed, after a small step of work rather than at the end of the document.
+Both are checked at checkpoints inside every loop whose length depends on the input: blocks, lines, break opportunities, table rows, pages, assets, the pieces of a decompressed PNG, the rows of a PNG being rewritten, the elements of an SVG and the items written to the PDF. So a render stops at the first checkpoint after the limit has passed, after a small step of work rather than at the end of the document.
 
 The render gives way to the event loop every 50 checkpoints, between top-level blocks, pages and assets, so several renders in one process take turns and a timer that aborts the signal gets to run. One very large block (a table of thousands of rows, say) is laid out without giving way: a timer cannot abort it until it is done, but the time limit still stops it, since the clock is read at every checkpoint. A failed render leaves nothing running and no listener on the signal.
 
@@ -78,7 +78,21 @@ Fonts and assets are checked before layout. Glyphs and layout problems are found
 
 ## PNG
 
-Accepted: 8-bit RGB, RGB with alpha (transparency works), greyscale (1, 2, 4 or 8 bits) and greyscale with alpha, and palette images (1, 2, 4 or 8 bits). Transparency in a palette image needs 8 bits per pixel.
+Accepted: every colour type and bit depth of the PNG specification (greyscale, greyscale with alpha, RGB, RGB with alpha and palette images, 1 to 16 bits per sample), interlaced or not, with transparency from an alpha channel, a colour key (`tRNS` in a greyscale or RGB image) or a palette.
+
+Files of 8 bits per sample or fewer, not interlaced, are embedded as they are, except the kinds below. These are first rewritten as plain 8-bit, non-interlaced files with the same pixels, and that file is what the PDF holds:
+
+- 16 bits per sample: reduced to 8 bits, each sample `v` becoming `round(v / 257)`;
+- interlaced files;
+- transparency by colour key: the key becomes an alpha channel, compared at the image's own bit depth;
+- palette transparency below 8 bits per pixel, or a `tRNS` chunk that lists only some entries of a 256-colour palette: the palette becomes RGB with alpha;
+- a suggested palette (`PLTE`) in an RGB or RGBA image: the palette is dropped.
+
+The size checks below are made from the header before any image data is decompressed, and the image data of a rewritten file is decompressed only up to the length its header implies. The rewritten file is compressed at zlib level 4, in slices with a time check between them, so it can be larger than the original: compressing harder takes seconds for images of few distinct colours.
+
+Memory depends on the picture, not only on its size. For a single image of 4,194,304 pixels (the default `maxImagePixels`) that is rewritten, the whole process peaked at 240 to 355 MB (230 to 340 MiB) over repeated runs of smooth, noisy and two-valued pictures and of pictures of a few colours at random. The highest were 16-bit RGBA and RGBA with a suggested palette, of a few colours at random: their rewritten files and PDFs are the largest (PDFs of up to about 15 MB). Two such images in one document, which `maxDocumentImagePixels` allows, peaked at 310 to 337 MB; the same two pictures given as plain 8-bit RGBA files peaked at 270 to 322 MB. Lower `maxImagePixels` or `maxDocumentImagePixels` if that is too much for your process.
+
+Gamma (`gAMA`), chromaticities (`cHRM`), `sRGB` and colour profiles (`iCCP`) are not applied: the samples are drawn as they are, as for every PNG.
 
 Refused with `ASSET_INVALID`, `details.reason` being exactly:
 
@@ -87,14 +101,8 @@ Refused with `ASSET_INVALID`, `details.reason` being exactly:
 | more than 8 MB | `larger than 8 MB` |
 | more than 4,096 pixels on a side | `larger than 4096 pixels on a side` |
 | more pixels than `maxImagePixels` | `more than 4194304 pixels (maxImagePixels)` (with the limit in force) |
-| 16 bits per sample | `16-bit PNG is not supported` |
-| interlaced | `interlaced PNG is not supported` |
-| transparency by colour key (`tRNS` in a greyscale or RGB image) | `transparency by colour key (tRNS) is not supported; use an alpha channel` |
-| palette transparency below 8 bits per pixel | `palette transparency needs 8 bits per pixel` |
-| a `tRNS` chunk that does not list all entries of a 256-colour palette | `palette transparency must list all 256 entries` |
-| a suggested palette (`PLTE`) in an RGB or RGBA image | `a suggested palette (PLTE) in a truecolour PNG is not supported` |
 
-A file that is not a well-formed PNG is refused as well, with reasons such as `not a PNG file`, `chunk CRC mismatch`, `truncated chunk`, `missing IHDR`, `missing IDAT`, `missing IEND`, `invalid PLTE`, `invalid tRNS`, `unknown critical chunk` followed by the chunk type, or `image data is damaged`.
+A file that is not a well-formed PNG is refused as well, with reasons such as `not a PNG file`, `chunk CRC mismatch`, `truncated chunk`, `missing IHDR`, `missing IDAT`, `missing IEND`, `invalid PLTE`, `invalid tRNS`, `unknown critical chunk` followed by the chunk type, or `image data is damaged` (image data that is longer or shorter than its header implies or has an unknown filter type; for a file that is rewritten, also a palette index beyond the palette). A palette file embedded as it is is not checked for indexes beyond its palette, as in earlier versions.
 
 ## SVG
 
