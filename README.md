@@ -50,7 +50,9 @@ In TypeScript, `render` takes a `DocumentNode`. A tree you parsed from JSON goes
 | `timeoutMs` | A time limit in milliseconds; past it the render rejects with `TIMEOUT`. It measures wall time, so renders running at the same time count against each other's limits. |
 | `signal` | An `AbortSignal`; aborting it stops the render with `ABORTED`. |
 
-Any other key is refused, symbol and non-enumerable keys included, so a misspelt option cannot be ignored silently. A problem in the options is reported with a path that starts with `options.`, for example `options.fonts[0].data`. [docs/render.md](docs/render.md) describes the options and the result in full, with an example of passing images, and the other exports (`validateDocument`, `version`, `A4`, `mm`).
+Any other key is refused, symbol and non-enumerable keys included, so a misspelt option cannot be ignored silently. A problem in the options is reported with a path that starts with `options.`, for example `options.fonts[0].data`. [docs/render.md](docs/render.md) describes the options and the result in full, with an example of passing images, and the other exports (`checkAsset`, `validateDocument`, `version`, `A4`, `mm`).
+
+`checkAsset(data, options)` checks one PNG or SVG file the way `render` checks an asset, without a document, and resolves with `{ kind, width, height }` or rejects with the same `RenderError` as `render`: for example to check an uploaded logo at once. What depends on the document, such as the size of the image block and the limits of the whole document, is found by `render` only.
 
 ## What it does
 
@@ -75,7 +77,7 @@ Every node of the document tree is described in [docs/document-tree.md](docs/doc
 
 - **Bytes depend on the runtime's zlib.** The compressed parts of the PDF are compressed by the zlib of the Node.js build that runs the render. See Output below.
 - **Text read through the tag tree** joins the lines of a paragraph without a space and keeps the hyphens of hyphenated line breaks. Text extracted by position on the page is not affected.
-- **SVG from design tools** may carry metadata, editor elements, CDATA sections or style sheets beyond the fixed form the reader accepts (simple selectors only), which are refused by design. Run such a file through an SVG optimiser that removes metadata and inlines styles before you pass it. Filters, masks, text and blend modes are refused.
+- **SVG from design tools** may carry metadata, editor elements, CDATA sections or style sheets beyond the fixed form the reader accepts (simple selectors only), which are refused by design. Run such a file through an SVG optimiser that removes metadata and inlines styles before you pass it. Masks are drawn; filters, live text and blend modes are refused, with `details.feature` set to `'filter'`, `'text'` or `'blend-mode'` so you can tell these apart.
 - **Long words** of more than 100 characters are cut at the line width, never hyphenated.
 - **Bounds on the tree:** lengths are at most 14,400 pt (the largest page side PDF/A allows), font sizes from 0.1 to 2,000 pt, and the title, author, alt texts and template version at most 32,767 bytes as written into the PDF. [docs/document-tree.md](docs/document-tree.md#bounds) lists every bound.
 
@@ -88,7 +90,7 @@ Every node of the document tree is described in [docs/document-tree.md](docs/doc
 
 ## Errors
 
-`render` rejects only with a `RenderError`. It has a `code` (type `RenderErrorCode`), a `message` and `details`. The codes are `DOCUMENT_INVALID` (a malformed tree or options, an unknown option, an unusable font, a missing font face), `MISSING_GLYPH` (a character not in its font), `ASSET_INVALID` (a PNG or SVG outside the accepted subset), `LIMIT_EXCEEDED`, `TIMEOUT`, `ABORTED`, `LAYOUT_IMPOSSIBLE` (content that cannot be placed, such as a table row taller than a page) and `INTERNAL`. `INTERNAL` means a defect in the library or one of its dependencies, not a problem with the input: please [report it](https://github.com/Inkvero/pdf-renderer/issues), with `details.cause`, which holds the original error message. `details` names the place: `path` in the document (or in the options, starting with `options.`), `asset`, `limit`, `char` and `font`. See [docs/limits.md](docs/limits.md#errors).
+`render` rejects only with a `RenderError`. It has a `code` (type `RenderErrorCode`), a `message` and `details`. The codes are `DOCUMENT_INVALID` (a malformed tree or options, an unknown option, an unusable font, a missing font face), `MISSING_GLYPH` (a character not in its font), `ASSET_INVALID` (a PNG or SVG outside the accepted subset; `details.feature` names a filter, live text or a blend mode), `LIMIT_EXCEEDED`, `TIMEOUT`, `ABORTED`, `LAYOUT_IMPOSSIBLE` (content that cannot be placed, such as a table row taller than a page) and `INTERNAL`. `INTERNAL` means a defect in the library or one of its dependencies, not a problem with the input: please [report it](https://github.com/Inkvero/pdf-renderer/issues), with `details.cause`, which holds the original error message. `details` names the place: `path` in the document (or in the options, starting with `options.`), `asset`, `limit`, `char` and `font`. See [docs/limits.md](docs/limits.md#errors).
 
 ## Limits
 

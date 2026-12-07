@@ -1,0 +1,11 @@
+---
+'@inkvero/pdf-renderer': minor
+---
+
+The SVG reader draws masks: `mask="url(#id)"` on shapes, `g` and `use`, by luminance or by alpha (`mask-type`), with the mask region in bounding-box or user units and the content in the user space of the masked element, written as PDF soft masks and valid PDF/A-2a. New bounds: 64 mask elements and 256 mask uses per drawing; mask content counts against the element and segment budgets once per use, and a masked element is one of the 256 transparency groups. A mask inside mask content, content in bounding-box units and a few settings that would move or fade a mask are refused with a reason. See docs/limits.md.
+
+`ASSET_INVALID` details gain an optional `feature`: `'filter'`, `'text'` or `'blend-mode'` for an SVG refused for a filter, live text or a blend mode (type `RefusedFeature`). No other refusal has the key.
+
+New export `checkAsset(data, options)`: checks one PNG or SVG file the way `render` checks an asset, and resolves with its kind and size or rejects with the same `RenderError`. Refusals that depend on where the image is placed and the limits of the whole document are found by `render` only.
+
+Behaviour change: drawings with a `mask` element or a `mask` property other than `none`, refused before, are now drawn. Other drawings accepted before give the same bytes.
