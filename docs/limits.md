@@ -108,6 +108,7 @@ Accepted:
 - colours as `#rgb`, `#rrggbb`, `rgb(r, g, b)` with whole numbers or percentages, the 16 basic colour names and `currentColor` (the value of the `color` property, black by default);
 - `transform` with `matrix`, `translate`, `scale`, `rotate`, `skewX` and `skewY`;
 - linear and radial gradients in both unit modes (`objectBoundingBox`, `userSpaceOnUse`) with `gradientTransform`, and clip paths in user space;
+- a gradient that names another gradient of the same file with `href` or `xlink:href` (`#id`), inheriting what it does not set itself: the units, the spread method and the transform from any gradient, the coordinates from a gradient of its own kind, and the stops when it has none (at most 8 references one after another; inherited stops count against the stop bounds like its own);
 - transparency: `opacity`, `fill-opacity`, `stroke-opacity` and `stop-opacity`, as a number from 0 to 1 or a percentage (values outside are clamped to that range, as CSS does);
 - the five predefined entities and numeric character references.
 
@@ -132,7 +133,7 @@ A `style` element holds rules in a fixed form: a comma list of selectors, each `
 
 ### use and symbol
 
-A `use` element draws a shape, a `g` or a `symbol` of the same file, named by `href` or `xlink:href` as `#id`. `x` and `y` move the content after the element's own transform; the properties of the `use` are inherited by what it draws. Inside a `clipPath`, a `use` draws a shape. A `symbol` is drawn only through `use`, clipped to a viewport of the drawing's size where the `use` puts it unless its `overflow` is `visible` or `auto`.
+A `use` element draws a shape, a `g` or a `symbol` of the same file, named by `href` or `xlink:href` as `#id`. `x` and `y` move the content after the element's own transform; the properties of the `use` are inherited by what it draws. `width` and `height` on a `use` of a shape or a `g` are ignored, as they have no effect there; on a `use` of a `symbol` they are refused. Inside a `clipPath`, a `use` draws a shape. A `symbol` is drawn only through `use`, clipped to a viewport of the drawing's size where the `use` puts it unless its `overflow` is `visible` or `auto`.
 
 ### Transparency
 
@@ -146,6 +147,7 @@ A shape with only a fill or only a stroke takes `opacity` into that paint. `opac
 | Elements | 20,000, and 20,000 once every `use` is replaced by what it draws, counted before anything is expanded (a `use` of a group of 1,000 elements counts 1,000 more) |
 | Nesting of elements | 64 levels |
 | Nesting of `use` inside the content of `use` | 8 levels |
+| Gradient references one after another | 8 |
 | Style elements | 8, with 64 KB of text (UTF-8) in all |
 | Style rules | 2,000 in all; 64 selectors and 64 declarations in one rule |
 | Classes in the `class` attribute of one element | 16 |
@@ -164,8 +166,11 @@ Refused with `ASSET_INVALID`, among others. Where the reason names an element, a
 | --- | --- |
 | any other element, for example `script`, `image`, `text`, `filter`, `mask`, `pattern`, `marker`, `foreignObject` | `element <script> is not supported` (the element name in angle brackets) |
 | a nested `svg` element | `nested <svg> is not supported` |
-| `href` or `xlink:href` on any element but `use`, any other `xlink:` attribute, any event attribute (`onload`, ...) | `attribute onload is not supported`, `attribute xlink:href is not supported` (the attribute name as written) |
-| a `use` reference that is not `#id` | `only same-document references #id are supported` |
+| `href` or `xlink:href` on any element but `use` and the gradients, any other `xlink:` attribute, any event attribute (`onload`, ...) | `attribute onload is not supported`, `attribute xlink:href is not supported` (the attribute name as written) |
+| a `use` or gradient reference that is not `#id` | `only same-document references #id are supported` |
+| a gradient reference to an element that is not a gradient | `#logo is not a gradient` |
+| gradient references that lead back to a gradient already named | `gradient references form a cycle` |
+| more than 8 gradient references one after another | `gradient references nested deeper than 8 levels` |
 | `javascript:` or `data:` in any value or style sheet | `javascript: is not supported`, `data: is not supported` |
 | a `url()` that is not a reference to an element of the same document | `only same-document references url(#id) are supported` |
 | a reference to an id that does not exist | `reference #sky not found` |
@@ -181,8 +186,8 @@ Refused with `ASSET_INVALID`, among others. Where the reason names an element, a
 | a style sheet or `style` attribute that is not well formed | `invalid style sheet`, `invalid style attribute` |
 | a `style` element with another `type` or `media` | `style type text/less is not supported`, `style media print is not supported` |
 | an element inside a `style` element | `elements inside <style> are not supported` |
-| `width` or `height` on `use` | `width and height on use are not supported` |
-| a `use` without a reference, or with `href` and `xlink:href` that differ | `use without a reference is not supported`, `use with two different references is not supported` |
+| `width` or `height` on a `use` of a `symbol` | `width and height on a use of a symbol are not supported` |
+| a `use` without a reference; `href` and `xlink:href` that differ on a `use` or gradient | `use without a reference is not supported`, `use with two different references is not supported` |
 | a `use` of an element other than a shape, `g` or `symbol` | `use of <linearGradient> is not supported`, `use of the root element is not supported` |
 | a `use` of a `g` or `symbol` inside a `clipPath` | `use of <g> inside a clipPath is not supported` |
 | a `use` that draws itself or an element that contains it, directly or through other `use` elements | `use elements form a cycle` |
@@ -198,7 +203,8 @@ Refused with `ASSET_INVALID`, among others. Where the reason names an element, a
 | a size (from the view box, or from `width` and `height`) of 0 or less | `the SVG size must be positive` |
 | a width or a height below 0.01 or above 100,000 units | `the SVG width and height must each be from 0.01 to 100000` |
 | a unit other than `px` (or `%` where allowed) | `the unit in "2mm" is not supported` |
-| a colour outside the list above | `colour "hsl(0, 0%, 0%)" is not supported` |
+| a colour outside the list above, for example `hsl()` or `var()` | `colour "hsl(0, 0%, 0%)" is not supported`, `colour "var(--fill-0, #B88CD9)" is not supported` |
+| a `transform` or `gradientTransform` that is not a list of the functions above with numbers (decimal commas such as `translate(0,5, 0,5)` included) | `invalid transform` |
 | a number larger than 10,000,000, also after transforms | `a number is out of range` |
 | placed by an image block, a number of the drawing's transforms or gradients, scaled to the block, larger than 1,000,000,000 | `the drawing is too large or too small for the place it is drawn` (`details` also has the `path` of the image block) |
 | more than 512 KB | `larger than 512 KB` |

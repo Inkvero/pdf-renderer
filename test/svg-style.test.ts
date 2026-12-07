@@ -315,13 +315,14 @@ describe('use and symbol', () => {
   it.each([
     ['an external reference', '<use href="other.svg#a"/>', 'only same-document references #id are supported'],
     ['a reference with a URL', '<use xlink:href="http://example.org/#a"/>', 'only same-document references #id are supported'],
-    ['href on another element', '<linearGradient id="g" href="#h"/>', 'attribute href is not supported'],
-    ['xlink:href on another element', '<linearGradient id="g" xlink:href="#h"/>', 'attribute xlink:href is not supported'],
+    ['href on another element', `<rect href="#h" ${RECT}/>`, 'attribute href is not supported'],
+    ['xlink:href on another element', '<g xlink:href="#h"/>', 'attribute xlink:href is not supported'],
+    ['a gradient reference to another file', '<linearGradient id="g" href="other.svg#h"/>', 'only same-document references #id are supported'],
     ['another xlink attribute on use', `<rect id="r" ${RECT}/><use href="#r" xlink:title="x"/>`, 'attribute xlink:title is not supported'],
     ['a missing target', '<use href="#nowhere"/>', 'reference #nowhere not found'],
     ['no reference', '<use x="1"/>', 'use without a reference is not supported'],
-    ['width on use', `<rect id="r" ${RECT}/><use href="#r" width="10"/>`, 'width and height on use are not supported'],
-    ['height on use', `<rect id="r" ${RECT}/><use href="#r" height="100%"/>`, 'width and height on use are not supported'],
+    ['width on a use of a symbol', `<symbol id="s"><rect ${RECT}/></symbol><use href="#s" width="10"/>`, 'width and height on a use of a symbol are not supported'],
+    ['height on a use of a symbol', `<symbol id="s"/><use href="#s" height="100%"/>`, 'width and height on a use of a symbol are not supported'],
     ['a gradient', '<linearGradient id="g"/><use href="#g"/>', 'use of <linearGradient> is not supported'],
     ['a clip path', '<clipPath id="c"/><use href="#c"/>', 'use of <clipPath> is not supported'],
     ['the root', '<use href="#root"/>', 'use of the root element is not supported'],
@@ -335,6 +336,12 @@ describe('use and symbol', () => {
   ])('refuses %s', (_name, body, reason) => {
     const text = `<svg ${NS} ${XLINK} id="root" viewBox="0 0 100 50">${body}</svg>`;
     expect(refusal(text, true)).toBe(reason);
+  });
+
+  it('ignores width and height on a use of anything but a symbol', () => {
+    const plain = paths(`<rect id="r" ${RECT}/><use href="#r" x="2"/>`);
+    expect(paths(`<rect id="r" ${RECT}/><use href="#r" x="2" width="10" height="100%"/>`)).toEqual(plain);
+    expect(paths(`<g id="g"><rect ${RECT}/></g><use href="#g" width="5mm"/>`)).toHaveLength(2);
   });
 
   it('takes use nested 8 levels deep, not 9', () => {
@@ -357,6 +364,67 @@ describe('use and symbol', () => {
     expect(refusal(`<defs><g id="l0">${`<rect ${RECT}/>`.repeat(100)}</g>${levels}</defs><use href="#l8"/>`)).toBe(
       'more than 20000 elements after use elements are expanded',
     );
+  });
+});
+
+describe('gradient references', () => {
+  const stops = '<stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/>';
+  const RED_BLUE = [
+    { offset: 0, color: '#ff0000' },
+    { offset: 1, color: '#0000ff' },
+  ];
+
+  it('inherits the stops and the attributes a gradient does not set itself', () => {
+    const item = one(`
+      <linearGradient id="base" gradientUnits="userSpaceOnUse" x1="1" x2="9" gradientTransform="translate(1 2)">${stops}</linearGradient>
+      <linearGradient id="g" xlink:href="#base" x2="5"/>
+      <rect fill="url(#g)" ${RECT}/>`);
+    expect(item.fill).toEqual({ gradient: 'linear', coords: [1, 0, 5, 0], transform: [1, 0, 0, 1, 1, 2], stops: RED_BLUE });
+  });
+
+  it('keeps its own stops and inherits through a chain', () => {
+    const own = one(`<linearGradient id="a">${stops}</linearGradient><linearGradient id="b" href="#a"><stop stop-color="lime"/></linearGradient><rect fill="url(#b)" ${RECT}/>`);
+    expect(own.fill).toBe('#00ff00');
+    const chained = one(`<linearGradient id="a" x2="0.5">${stops}</linearGradient><linearGradient id="b" href="#a"/><linearGradient id="c" href="#b"/><rect fill="url(#c)" ${RECT}/>`);
+    expect(chained.fill).toMatchObject({ coords: [0, 0, 0.5, 0], stops: RED_BLUE });
+  });
+
+  it('takes the common attributes and the stops, not the coordinates, across linear and radial', () => {
+    const item = one(`
+      <linearGradient id="l" gradientUnits="userSpaceOnUse" x1="3" gradientTransform="scale(2)">${stops}</linearGradient>
+      <radialGradient id="r" href="#l" cx="5" cy="5" r="4"/>
+      <rect fill="url(#r)" ${RECT}/>`);
+    expect(item.fill).toEqual({ gradient: 'radial', coords: [5, 5, 0, 5, 5, 4], transform: [2, 0, 0, 2, 0, 0], stops: RED_BLUE });
+    const back = one(`<radialGradient id="r" cx="0.2" spreadMethod="pad">${stops}</radialGradient><linearGradient id="l" href="#r"/><rect fill="url(#l)" ${RECT}/>`);
+    expect(back.fill).toMatchObject({ gradient: 'linear', coords: [0, 0, 1, 0], stops: RED_BLUE });
+  });
+
+  it('refuses inherited settings outside the subset', () => {
+    expect(refusal(`<linearGradient id="a" spreadMethod="reflect"/><linearGradient id="b" href="#a"/>`)).toBe('spreadMethod reflect is not supported');
+  });
+
+  it('takes a chain of 8 references, not 9', () => {
+    const chain = (n: number): string =>
+      `<linearGradient id="g0">${stops}</linearGradient>${Array.from({ length: n }, (_, k) => `<linearGradient id="g${k + 1}" href="#g${k}"/>`).join('')}<rect fill="url(#g${n})" ${RECT}/>`;
+    expect(one(chain(8)).fill).toMatchObject({ stops: RED_BLUE });
+    expect(refusal(chain(9))).toBe('gradient references nested deeper than 8 levels');
+  });
+
+  it.each([
+    ['a self-reference', '<linearGradient id="a" href="#a"/>', 'gradient references form a cycle'],
+    ['a cycle', '<linearGradient id="a" href="#b"/><radialGradient id="b" xlink:href="#a"/>', 'gradient references form a cycle'],
+    ['a shape', `<rect id="r" ${RECT}/><linearGradient id="a" href="#r"/>`, '#r is not a gradient'],
+    ['a missing gradient', '<linearGradient id="a" href="#nowhere"/>', 'reference #nowhere not found'],
+  ])('refuses %s', (_name, body, reason) => {
+    expect(refusal(body)).toBe(reason);
+  });
+
+  it('charges inherited stops to the stop budgets like own stops', () => {
+    const many = Array.from({ length: 256 }, (_, i) => `<stop offset="${(i + 1) / 257}" stop-color="#0000${i.toString(16).padStart(2, '0')}"/>`).join('');
+    const uses = (n: number): string =>
+      `<linearGradient id="a">${many}</linearGradient><linearGradient id="b" href="#a"/>${`<rect fill="url(#b)" ${RECT}/>`.repeat(n)}`;
+    expect(paths(uses(7))).toHaveLength(7);
+    expect(refusal(uses(8))).toBe('the drawing uses too many gradient stops');
   });
 });
 

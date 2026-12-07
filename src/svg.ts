@@ -32,6 +32,8 @@ const MAX_SEGMENTS = 500_000;
 const MAX_STOPS = 256;
 /** Gradient stops a drawing may use in all, each stop counted once per fill or stroke that uses it. */
 const MAX_STOPS_USED = 2_000;
+/** References from a gradient to the gradients it inherits from, followed one after another. */
+const MAX_GRADIENT_REFERENCES = 8;
 /** Style elements, and the UTF-8 bytes of their text in all. */
 const MAX_STYLE_ELEMENTS = 8;
 const MAX_STYLE_BYTES = 64 * 1024;
@@ -122,12 +124,16 @@ function decodeEntities(raw: string): string {
   });
 }
 
-/** A same-document reference as `use` takes it: `#` and an id, nothing else. */
+/** The elements that may name another element of the file with `href` or `xlink:href`. */
+const REFERRING = new Set(['use', 'linearGradient', 'radialGradient']);
+
+/** A same-document reference as `use` and gradients take it: `#` and an id, nothing else. */
 const LOCAL_REFERENCE = /^#([^\s#'"()]+)$/;
 
 /**
  * Refuses the attribute names and values that could reach outside the document or run code. Only `href`
- * and `xlink:href` of a `use` element may name an address, and only one in the same document (`#id`).
+ * and `xlink:href` of a `use` or gradient element may name an address, and only one in the same document
+ * (`#id`).
  */
 function checkAttribute(element: string, name: string, value: string, namespaces: Map<string, string>): void {
   const colon = name.indexOf(':');
@@ -135,7 +141,7 @@ function checkAttribute(element: string, name: string, value: string, namespaces
   const local = colon >= 0 ? name.slice(colon + 1) : name;
   const xlinkPrefix = prefix !== '' && (prefix === 'xlink' || namespaces.get(prefix) === XLINK);
   const useHref =
-    element === 'use' && (name === 'href' || (name === 'xlink:href' && (namespaces.get('xlink') ?? XLINK) === XLINK));
+    REFERRING.has(element) && (name === 'href' || (name === 'xlink:href' && (namespaces.get('xlink') ?? XLINK) === XLINK));
   if (useHref) {
     if (!LOCAL_REFERENCE.test(value.trim())) refuse('only same-document references #id are supported');
   } else if (/^on/i.test(local) || local.toLowerCase() === 'href' || xlinkPrefix) {
@@ -901,16 +907,49 @@ interface Gradient {
   stops: { offset: number; color: string; opacity: number }[];
 }
 
-/** Reads a gradient element; percentages of the view box are used for defaults in user space. */
-function readGradient(el: Element, size: { width: number; height: number }): Gradient {
-  const units = el.attrs.get('gradientUnits')?.trim() ?? 'objectBoundingBox';
+/** The id an element names with `href` or `xlink:href`, if any. */
+function hrefOf(el: Element): string | undefined {
+  const href = el.attrs.get('href');
+  const xlinkHref = el.attrs.get('xlink:href');
+  if (href !== undefined && xlinkHref !== undefined && href.trim() !== xlinkHref.trim()) {
+    refuse(`${el.name} with two different references is not supported`);
+  }
+  return (href ?? xlinkHref)?.trim().slice(1);
+}
+
+/**
+ * The gradient and the gradients it inherits from through `href`, nearest first: at most
+ * `MAX_GRADIENT_REFERENCES` references, no cycle, each naming a gradient.
+ */
+function gradientChain(el: Element, ids: Map<string, Element>): Element[] {
+  const chain = [el];
+  for (let id = hrefOf(el); id !== undefined; id = hrefOf(chain[chain.length - 1]!)) {
+    const target = ids.get(id);
+    if (!target) return refuse(`reference #${id} not found`);
+    if (target.name !== 'linearGradient' && target.name !== 'radialGradient') refuse(`#${id} is not a gradient`);
+    if (chain.includes(target)) refuse('gradient references form a cycle');
+    chain.push(target);
+    if (chain.length - 1 > MAX_GRADIENT_REFERENCES) refuse(`gradient references nested deeper than ${MAX_GRADIENT_REFERENCES} levels`);
+  }
+  return chain;
+}
+
+/**
+ * Reads a gradient element; percentages of the view box are used for defaults in user space. What it does
+ * not set itself it inherits along its references: the units, the spread method and the transform from any
+ * gradient, the coordinates from gradients of its own kind, and the stops from the first one that has any.
+ */
+function readGradient(el: Element, size: { width: number; height: number }, ids: Map<string, Element>): Gradient {
+  const chain = gradientChain(el, ids);
+  const common = (name: string): string | undefined => chain.find((g) => g.attrs.has(name))?.attrs.get(name);
+  const units = common('gradientUnits')?.trim() ?? 'objectBoundingBox';
   if (units !== 'objectBoundingBox' && units !== 'userSpaceOnUse') refuse(`gradientUnits ${units} is not supported`);
-  const spread = el.attrs.get('spreadMethod')?.trim() ?? 'pad';
+  const spread = common('spreadMethod')?.trim() ?? 'pad';
   if (spread !== 'pad') refuse(`spreadMethod ${spread} is not supported`);
   const boundingBox = units === 'objectBoundingBox';
   const diagonal = Math.sqrt((size.width ** 2 + size.height ** 2) / 2);
   const coordinate = (name: string, fallback: number): number => {
-    const value = el.attrs.get(name);
+    const value = chain.find((g) => g.name === el.name && g.attrs.has(name))?.attrs.get(name);
     if (value === undefined) return fallback;
     const { n, unit } = parseNumber(value, boundingBox ? ['%', 'px'] : ['px']);
     return unit === '%' ? n / 100 : n;
@@ -926,7 +965,8 @@ function readGradient(el: Element, size: { width: number; height: number }): Gra
     values = [cx, cy, r, coordinate('fx', cx), coordinate('fy', cy)];
   }
   const stops: Gradient['stops'] = [];
-  for (const child of el.children) {
+  const withStops = chain.find((g) => g.children.some((child) => child.name === 'stop')) ?? el;
+  for (const child of withStops.children) {
     if (child.name !== 'stop' || !child.props?.displayed) continue;
     const raw = child.attrs.get('offset');
     let offset = 0;
@@ -939,7 +979,7 @@ function readGradient(el: Element, size: { width: number; height: number }): Gra
     stops.push({ offset, color: child.props.stopColor ?? '#000000', opacity: child.props.stopOpacity ?? 1 });
     if (stops.length > MAX_STOPS) refuse(`a gradient has more than ${MAX_STOPS} stops`);
   }
-  return { kind, boundingBox, values, transform: parseTransform(el.attrs.get('gradientTransform')), stops };
+  return { kind, boundingBox, values, transform: parseTransform(common('gradientTransform')), stops };
 }
 
 /** A stop of a paint: the opacity only where it is below 1. */
@@ -991,15 +1031,14 @@ interface Use {
 
 /** What a `use` may draw: a shape, a group or a symbol, never the root or the element itself. */
 function readUse(el: Element, ids: Map<string, Element>): Use {
-  if (el.attrs.has('width') || el.attrs.has('height')) refuse('width and height on use are not supported');
-  const href = el.attrs.get('href');
-  const xlinkHref = el.attrs.get('xlink:href');
-  if (href !== undefined && xlinkHref !== undefined && href.trim() !== xlinkHref.trim()) refuse('use with two different references is not supported');
-  const value = (href ?? xlinkHref)?.trim();
-  if (value === undefined) return refuse('use without a reference is not supported');
-  const id = value.slice(1);
+  const id = hrefOf(el);
+  if (id === undefined) return refuse('use without a reference is not supported');
   const target = ids.get(id);
   if (!target) return refuse(`reference #${id} not found`);
+  // They size the viewport of a symbol; on a use of anything else they have no effect.
+  if (target.name === 'symbol' && (el.attrs.has('width') || el.attrs.has('height'))) {
+    refuse('width and height on a use of a symbol are not supported');
+  }
   if (target.name === 'svg') refuse('use of the root element is not supported');
   if (!SHAPES.has(target.name) && target.name !== 'g' && target.name !== 'symbol') refuse(`use of <${target.name}> is not supported`);
   const length = (name: string): number => {
@@ -1157,6 +1196,7 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
   // Every element is checked, drawn or not: its properties, references and, for gradients, clip paths, use
   // and symbol, their settings.
   const gradients = new Map<Element, Gradient>();
+  const gradientElements: Element[] = [];
   const uses = new Map<Element, Use>();
   const prepare = (el: Element, inClipPath: boolean, outerColor: string): void => {
     checkpoint();
@@ -1173,9 +1213,11 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
     if (el.name === 'use') uses.set(el, readUse(el, ids));
     if (el.name === 'symbol') checkSymbol(el);
     for (const child of el.children) prepare(child, inClipPath || el.name === 'clipPath', color);
-    if (el.name === 'linearGradient' || el.name === 'radialGradient') gradients.set(el, readGradient(el, size));
+    if (el.name === 'linearGradient' || el.name === 'radialGradient') gradientElements.push(el);
   };
   prepare(root, false, INITIAL.color);
+  // Gradients once every element is prepared: a gradient may inherit the stops of one later in the file.
+  for (const el of gradientElements) gradients.set(el, readGradient(el, size, ids));
   checkExpansion(root, uses, checkpoint);
 
   let segments = 0;

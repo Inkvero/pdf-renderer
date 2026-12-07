@@ -102,8 +102,8 @@ describe('readSvg: refused input', () => {
   it.each([
     ['onload on the root', `<svg ${NS} viewBox="0 0 1 1" onload="alert(1)"/>`, 'attribute onload is not supported'],
     ['ONCLICK in capitals', svg('<rect ONCLICK="x()" width="1" height="1"/>'), 'attribute ONCLICK is not supported'],
-    ['href', svg('<linearGradient id="g" href="#h"/>'), 'attribute href is not supported'],
-    ['xlink:href', svg('<linearGradient id="g" xlink:href="#h"/>'), 'attribute xlink:href is not supported'],
+    ['href', svg('<rect href="#h" width="1" height="1"/>'), 'attribute href is not supported'],
+    ['xlink:href', svg('<g xlink:href="#h"/>'), 'attribute xlink:href is not supported'],
     ['another xlink attribute', svg('<rect xlink:title="x" width="1" height="1"/>'), 'attribute xlink:title is not supported'],
     [
       'an attribute in the xlink namespace under another prefix',
