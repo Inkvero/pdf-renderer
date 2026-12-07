@@ -5,16 +5,18 @@
 //
 // The reader works only on the bytes it is given. It has no access to files, URLs or the network: nothing
 // here imports such an API, there is no XML library underneath, no DOCTYPE or entity is ever expanded,
-// and every reference must point to an element of the same document (`url(#id)`). Work is bounded by the
-// input size, the element count, the nesting depth and the number of path segments produced.
+// and every reference must point to an element of the same document (`url(#id)`, and `#id` for `use`).
+// Work is bounded by the input size, the element count (also once `use` is expanded, counted before), the
+// nesting depth, the size of style sheets and the number of path segments produced.
 
 import { RenderError } from './errors.ts';
 import { sameClip } from './layout/items.ts';
-import type { Item, Paint, PathStroke, SvgDrawing } from './layout/items.ts';
+import type { GroupShape, Paint, PathShape, PathStroke, Shape, SvgDrawing } from './layout/items.ts';
 import { IDENTITY, formatPath, invert, multiply, pathBounds, transformPath } from './path.ts';
 import type { Matrix, PathCommand } from './path.ts';
-
-type PathItem = Extract<Item, { kind: 'path' }>;
+import { PRESENTATION_ATTRIBUTES, isDefaultValue, propertyKind } from './svg-properties.ts';
+import { Refused, refuse } from './svg-refusal.ts';
+import { StyleIndex, parseStyleAttribute, parseStyleSheet } from './svg-style.ts';
 
 const MAX_BYTES = 512 * 1024;
 const MAX_ELEMENTS = 20_000;
@@ -30,37 +32,33 @@ const MAX_SEGMENTS = 500_000;
 const MAX_STOPS = 256;
 /** Gradient stops a drawing may use in all, each stop counted once per fill or stroke that uses it. */
 const MAX_STOPS_USED = 2_000;
+/** Style elements, and the UTF-8 bytes of their text in all. */
+const MAX_STYLE_ELEMENTS = 8;
+const MAX_STYLE_BYTES = 64 * 1024;
+/** Classes in the `class` attribute of one element. */
+const MAX_CLASSES = 16;
+/** `use` elements inside the content of a `use` element, counted from the outermost. */
+const MAX_USE_DEPTH = 8;
+/** Transparency groups a drawing makes, and how deep they may be nested in one another. */
+const MAX_GROUPS = 256;
+const MAX_GROUP_DEPTH = 8;
 /** 4/3 (sqrt 2 - 1): control point distance for a quarter circle drawn as one cubic curve. */
 const KAPPA = 0.5522847498307936;
 
 const XLINK = 'http://www.w3.org/1999/xlink';
 const SHAPES = new Set(['path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon']);
 const ELEMENTS = new Set([
-  'svg', 'g', 'defs', 'linearGradient', 'radialGradient', 'stop', 'clipPath', 'title', 'desc', ...SHAPES,
+  'svg', 'g', 'defs', 'linearGradient', 'radialGradient', 'stop', 'clipPath', 'title', 'desc', 'style', 'use', 'symbol',
+  ...SHAPES,
 ]);
-/** Containers whose content is never drawn where it stands. */
-const NOT_DRAWN = new Set(['defs', 'linearGradient', 'radialGradient', 'clipPath', 'title', 'desc', 'stop']);
-const OPACITY = new Set(['opacity', 'fill-opacity', 'stroke-opacity', 'stop-opacity']);
+/** Containers whose content is never drawn where it stands; a `symbol` is drawn only through `use`. */
+const NOT_DRAWN = new Set(['defs', 'linearGradient', 'radialGradient', 'clipPath', 'title', 'desc', 'stop', 'style', 'symbol']);
 const BASIC_COLOURS: Record<string, string> = {
   black: '#000000', silver: '#c0c0c0', gray: '#808080', white: '#ffffff', maroon: '#800000', red: '#ff0000',
   purple: '#800080', fuchsia: '#ff00ff', green: '#008000', lime: '#00ff00', olive: '#808000', yellow: '#ffff00',
   navy: '#000080', blue: '#0000ff', teal: '#008080', aqua: '#00ffff',
 };
 const NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/;
-
-/** Why the input is refused; turned into `ASSET_INVALID` for the asset. */
-class Refused extends Error {
-  readonly reason: string;
-
-  constructor(reason: string) {
-    super(reason);
-    this.reason = reason;
-  }
-}
-
-const refuse = (reason: string): never => {
-  throw new Refused(reason);
-};
 
 /**
  * Reads an SVG drawing. Throws `RenderError('ASSET_INVALID', ..., { asset, reason })` for anything outside the
@@ -82,8 +80,6 @@ export function readSvg(data: Uint8Array, asset: string, checkpoint: () => void 
 interface Element {
   name: string;
   attrs: Map<string, string>;
-  /** The declarations of the `style` attribute, names in lower case. */
-  style: Map<string, string>;
   children: Element[];
   props?: Props;
 }
@@ -126,17 +122,34 @@ function decodeEntities(raw: string): string {
   });
 }
 
-/** Refuses the attribute names and values that could reach outside the document or run code. */
-function checkAttribute(name: string, value: string, namespaces: Map<string, string>): void {
+/** A same-document reference as `use` takes it: `#` and an id, nothing else. */
+const LOCAL_REFERENCE = /^#([^\s#'"()]+)$/;
+
+/**
+ * Refuses the attribute names and values that could reach outside the document or run code. Only `href`
+ * and `xlink:href` of a `use` element may name an address, and only one in the same document (`#id`).
+ */
+function checkAttribute(element: string, name: string, value: string, namespaces: Map<string, string>): void {
   const colon = name.indexOf(':');
   const prefix = colon >= 0 ? name.slice(0, colon) : '';
   const local = colon >= 0 ? name.slice(colon + 1) : name;
-  if (/^on/i.test(local) || local.toLowerCase() === 'href' || prefix === 'xlink' || (prefix !== '' && namespaces.get(prefix) === XLINK)) {
+  const xlinkPrefix = prefix !== '' && (prefix === 'xlink' || namespaces.get(prefix) === XLINK);
+  const useHref =
+    element === 'use' && (name === 'href' || (name === 'xlink:href' && (namespaces.get('xlink') ?? XLINK) === XLINK));
+  if (useHref) {
+    if (!LOCAL_REFERENCE.test(value.trim())) refuse('only same-document references #id are supported');
+  } else if (/^on/i.test(local) || local.toLowerCase() === 'href' || xlinkPrefix) {
     refuse(`attribute ${name} is not supported`);
   }
   const lower = value.toLowerCase();
   if (lower.includes('javascript:')) refuse('javascript: is not supported');
   if (lower.includes('data:')) refuse('data: is not supported');
+  checkUrls(value);
+}
+
+/** Refuses a `url()` anywhere in the text that is not a same-document reference `url(#id)`. */
+function checkUrls(value: string): void {
+  const lower = value.toLowerCase();
   for (let at = lower.indexOf('url('); at >= 0; at = lower.indexOf('url(', at + 4)) {
     const reference = /url\(\s*(['"]?)#[^'"()\s]+\1\s*\)/y;
     reference.lastIndex = at;
@@ -144,19 +157,17 @@ function checkAttribute(name: string, value: string, namespaces: Map<string, str
   }
 }
 
-function parseStyle(value: string): Map<string, string> {
-  const style = new Map<string, string>();
-  for (const declaration of value.split(';')) {
-    if (declaration.trim() === '') continue;
-    const colon = declaration.indexOf(':');
-    if (colon <= 0) refuse('invalid style attribute');
-    style.set(declaration.slice(0, colon).trim().toLowerCase(), declaration.slice(colon + 1).trim());
-  }
-  return style;
+/** The document: its root and the text of its style elements, in document order. */
+interface Tree {
+  root: Element;
+  sheets: string[];
 }
 
-/** Parses the document into a tree of the accepted elements; `ids` gets the first element of each id. */
-function parseTree(text: string, ids: Map<string, Element>, checkpoint: () => void): Element {
+/**
+ * Parses the document into a tree of the accepted elements; `ids` gets the first element of each id. The
+ * text of style elements is kept, checked for references like an attribute value.
+ */
+function parseTree(text: string, ids: Map<string, Element>, checkpoint: () => void): Tree {
   let pos = 0;
   if (/^<\?xml[\s?]/.test(text)) {
     const end = text.indexOf('?>');
@@ -166,6 +177,8 @@ function parseTree(text: string, ids: Map<string, Element>, checkpoint: () => vo
   const stack: { element: Element; namespaces: Map<string, string> }[] = [];
   let root: Element | undefined;
   let count = 0;
+  const sheets: string[] = [];
+  let styleBytes = 0;
 
   const readName = (): string => {
     NAME.lastIndex = pos;
@@ -189,7 +202,12 @@ function parseTree(text: string, ids: Map<string, Element>, checkpoint: () => vo
     if (chunk !== '') {
       // Text is never drawn; it is checked for references and must not stand outside the root.
       if (stack.length === 0 && chunk.trim() !== '') refuse(root ? 'content after the root element' : 'the root element must be <svg>');
-      decodeEntities(chunk);
+      const decoded = decodeEntities(chunk);
+      if (stack[stack.length - 1]?.element.name === 'style') {
+        styleBytes += new TextEncoder().encode(decoded).length;
+        if (styleBytes > MAX_STYLE_BYTES) refuse('style sheets larger than 64 KB');
+        sheets[sheets.length - 1] += decoded;
+      }
     }
     if (lt < 0) break;
     pos = lt;
@@ -220,6 +238,7 @@ function parseTree(text: string, ids: Map<string, Element>, checkpoint: () => vo
       pos += 1;
       if (root && stack.length === 0) refuse('content after the root element');
       const name = readName();
+      if (stack[stack.length - 1]?.element.name === 'style') refuse('elements inside <style> are not supported');
       if (!root && name !== 'svg') refuse('the root element must be <svg>');
       if (root && name === 'svg') refuse('nested <svg> is not supported');
       if (!ELEMENTS.has(name)) refuse(`element <${name}> is not supported`);
@@ -265,8 +284,16 @@ function parseTree(text: string, ids: Map<string, Element>, checkpoint: () => vo
           namespaces.set(attr.slice(6), value);
         }
       }
-      for (const [attr, value] of attrs) checkAttribute(attr, value, namespaces);
-      const element: Element = { name, attrs, style: parseStyle(attrs.get('style') ?? ''), children: [] };
+      for (const [attr, value] of attrs) checkAttribute(name, attr, value, namespaces);
+      if (name === 'style') {
+        if (sheets.length + 1 > MAX_STYLE_ELEMENTS) refuse(`more than ${MAX_STYLE_ELEMENTS} style elements`);
+        const type = attrs.get('type')?.trim();
+        if (type !== undefined && type.toLowerCase() !== 'text/css') refuse(`style type ${type} is not supported`);
+        const media = attrs.get('media')?.trim();
+        if (media !== undefined && media.toLowerCase() !== 'all') refuse(`style media ${media} is not supported`);
+        sheets.push('');
+      }
+      const element: Element = { name, attrs, children: [] };
       const id = attrs.get('id');
       if (id !== undefined && !ids.has(id)) ids.set(id, element);
       if (root) stack[stack.length - 1]!.element.children.push(element);
@@ -276,7 +303,13 @@ function parseTree(text: string, ids: Map<string, Element>, checkpoint: () => vo
   }
   if (stack.length > 0) refuse(`unclosed element <${stack[stack.length - 1]!.element.name}>`);
   if (!root) return refuse('the root element must be <svg>');
-  return root;
+  for (const sheet of sheets) {
+    const lower = sheet.toLowerCase();
+    if (lower.includes('javascript:')) refuse('javascript: is not supported');
+    if (lower.includes('data:')) refuse('data: is not supported');
+    checkUrls(sheet);
+  }
+  return { root, sheets };
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -315,10 +348,14 @@ function parseList(value: string): number[] | null {
   return out;
 }
 
+/** Stands for `currentColor` until the `color` property of the element is known. */
+const CURRENT = 'currentColor';
+
+/** A colour as `#rrggbb`, or `CURRENT` for `currentColor`. */
 function parseColour(value: string): string {
   const text = value.trim();
   const lower = text.toLowerCase();
-  if (lower === 'currentcolor') return '#000000';
+  if (lower === 'currentcolor') return CURRENT;
   if (Object.hasOwn(BASIC_COLOURS, lower)) return BASIC_COLOURS[lower]!;
   let m = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/.exec(lower);
   if (m) return `#${m[1]}${m[1]}${m[2]}${m[2]}${m[3]}${m[3]}`;
@@ -386,7 +423,7 @@ const checkMatrix = (m: Matrix): Matrix => {
   return m;
 };
 
-/** A paint: none, a colour, or a reference to a gradient by id. */
+/** A paint: none, a colour (or `CURRENT`), or a reference to a gradient by id. */
 type PaintSpec = { none: true } | { color: string } | { ref: string };
 
 const REFERENCE = /^url\(\s*(['"]?)#([^'"()\s]+)\1\s*\)(?:\s+(.+))?$/i;
@@ -418,6 +455,106 @@ const oneOf = <T extends string>(property: string, value: string, allowed: reado
   return value as T;
 };
 
+/** An opacity: a number or a percentage, clamped to 0 to 1 as CSS does. */
+function parseOpacity(value: string): number {
+  const { n, unit } = parseNumber(value, ['%']);
+  return Math.min(1, Math.max(0, unit === '%' ? n / 100 : n));
+}
+
+const OVERFLOW = ['visible', 'hidden', 'scroll', 'auto'] as const;
+
+/**
+ * The value of an applied property (see `src/svg-properties.ts`), read and checked; refuses a value outside
+ * the subset. Every declaration of an applied property passes here, whichever way it is given.
+ */
+function parseValue(name: string, value: string, ids: Map<string, Element>): unknown {
+  switch (name) {
+    case 'fill':
+    case 'stroke':
+      return parsePaint(value, ids);
+    case 'stroke-width': {
+      const width = parseLength(value);
+      return width < 0 ? refuse(`invalid number "${value}"`) : width;
+    }
+    case 'fill-rule':
+    case 'clip-rule':
+      return oneOf(name, value, ['nonzero', 'evenodd'] as const);
+    case 'stroke-linecap':
+      return oneOf(name, value, ['butt', 'round', 'square'] as const);
+    case 'stroke-linejoin':
+      return oneOf(name, value, ['miter', 'round', 'bevel'] as const);
+    case 'stroke-miterlimit': {
+      const limit = parseNumber(value).n;
+      return limit < 1 ? refuse(`invalid number "${value}"`) : limit;
+    }
+    case 'visibility':
+      return oneOf(name, value, ['visible', 'hidden', 'collapse'] as const) === 'visible';
+    case 'clip-path':
+      return value === 'none' ? undefined : reference(value, ids, 'clipPath').id;
+    case 'stop-color':
+      return parseColour(value);
+    case 'color':
+      // `color: currentColor` is the inherited value.
+      return value.toLowerCase() === 'currentcolor' ? undefined : parseColour(value);
+    case 'opacity':
+    case 'fill-opacity':
+    case 'stroke-opacity':
+    case 'stop-opacity':
+      return parseOpacity(value);
+    case 'overflow':
+      return oneOf(name, value, OVERFLOW);
+    default:
+      // display: anything but none shows the element, as before.
+      return value !== 'none';
+  }
+}
+
+/**
+ * Checks one declaration of a property, given as a presentation attribute, in a `style` attribute or in a
+ * style sheet, against the property table. Returns whether the property is applied, so the declaration
+ * takes part in the cascade; ignored properties and those at their initial value do not.
+ */
+function checkDeclaration(name: string, value: string, ids: Map<string, Element>): boolean {
+  switch (propertyKind(name)) {
+    case 'unknown':
+      return refuse(`property ${name} is not supported`);
+    case 'ignored':
+      return false;
+    case 'default':
+      if (!isDefaultValue(name, value)) refuse(`${name} ${value.trim()} is not supported`);
+      return false;
+    default:
+      if (value.trim() !== 'inherit') parseValue(name, value.trim(), ids);
+      return true;
+  }
+}
+
+/** The classes of an element, at most `MAX_CLASSES`. */
+function classesOf(el: Element): string[] {
+  const value = el.attrs.get('class');
+  if (value === undefined) return [];
+  const classes = value.split(/[ \t\n\r\f]+/).filter((name) => name !== '');
+  if (classes.length > MAX_CLASSES) refuse(`an element has more than ${MAX_CLASSES} classes`);
+  return classes;
+}
+
+/**
+ * The value of each applied property an element declares, after the cascade: presentation attributes,
+ * then the style sheets by specificity and order, then the `style` attribute.
+ */
+function declaredValues(el: Element, ids: Map<string, Element>, sheets: StyleIndex): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const [name, value] of el.attrs) {
+    if (PRESENTATION_ATTRIBUTES.has(name) && checkDeclaration(name, value, ids)) out.set(name, value);
+  }
+  for (const [name, value] of sheets.match(el.name, el.attrs.get('id'), classesOf(el))) out.set(name, value);
+  const style = el.attrs.get('style');
+  if (style !== undefined) {
+    for (const { name, value } of parseStyleAttribute(style)) if (checkDeclaration(name, value, ids)) out.set(name, value);
+  }
+  return out;
+}
+
 /** The presentation properties an element sets itself; `undefined` where it inherits. */
 interface Props {
   fill?: PaintSpec;
@@ -433,48 +570,52 @@ interface Props {
   transform: Matrix;
   /** The id of the clip path, unless none. */
   clip?: string;
+  /** `#rrggbb`; `CURRENT` until `prepare` resolves it. */
   stopColor?: string;
+  stopOpacity?: number;
+  /** The `color` property, which `currentColor` stands for. */
+  color?: string;
+  fillOpacity?: number;
+  strokeOpacity?: number;
+  /** The element's own opacity, not inherited: below 1, what it draws is drawn as a transparency group. */
+  opacity?: number;
+  overflow?: (typeof OVERFLOW)[number];
 }
 
-/** Reads and checks the presentation properties of an element; the style attribute wins over attributes. */
-function readProps(el: Element, ids: Map<string, Element>): Props {
-  const get = (name: string): string | undefined => {
-    const value = el.style.get(name) ?? el.attrs.get(name);
-    return value === undefined || value.trim() === 'inherit' ? undefined : value.trim();
+/** Reads and checks the presentation properties of an element. */
+function readProps(el: Element, ids: Map<string, Element>, sheets: StyleIndex): Props {
+  const declared = declaredValues(el, ids, sheets);
+  const get = <T>(name: string): T | undefined => {
+    const value = declared.get(name)?.trim();
+    return value === undefined || value === 'inherit' ? undefined : (parseValue(name, value, ids) as T);
   };
-  for (const name of OPACITY) {
-    const value = get(name);
-    if (value !== undefined && parseNumber(value, ['%']).n !== (value.endsWith('%') ? 100 : 1)) refuse('transparency is not supported');
+  const props: Props = { displayed: get<boolean>('display') ?? true, transform: parseTransform(el.attrs.get('transform')) };
+  const set = <K extends keyof Props>(key: K, value: Props[K] | undefined): void => {
+    if (value !== undefined) props[key] = value;
+  };
+  set('fill', get('fill'));
+  set('stroke', get('stroke'));
+  set('strokeWidth', get('stroke-width'));
+  set('fillRule', get('fill-rule'));
+  set('clipRule', get('clip-rule'));
+  set('cap', get('stroke-linecap'));
+  set('join', get('stroke-linejoin'));
+  set('miterLimit', get('stroke-miterlimit'));
+  set('visible', get('visibility'));
+  set('clip', get('clip-path'));
+  set('stopColor', get('stop-color'));
+  set('color', get('color'));
+  set('stopOpacity', get('stop-opacity'));
+  set('fillOpacity', get('fill-opacity'));
+  set('strokeOpacity', get('stroke-opacity'));
+  set('opacity', get('opacity'));
+  const overflow = get<Props['overflow']>('overflow');
+  // Overflow changes nothing on the root (always clipped to its view box) or on `use`, and decides the clip
+  // of a `symbol`; elsewhere only its initial value is accepted.
+  if (overflow !== undefined && overflow !== 'visible' && el.name !== 'svg' && el.name !== 'use' && el.name !== 'symbol') {
+    refuse(`overflow ${overflow} is not supported`);
   }
-  const props: Props = { displayed: get('display') !== 'none', transform: parseTransform(el.attrs.get('transform')) };
-  const fill = get('fill');
-  if (fill !== undefined) props.fill = parsePaint(fill, ids);
-  const stroke = get('stroke');
-  if (stroke !== undefined) props.stroke = parsePaint(stroke, ids);
-  const width = get('stroke-width');
-  if (width !== undefined) {
-    props.strokeWidth = parseLength(width);
-    if (props.strokeWidth < 0) refuse(`invalid number "${width}"`);
-  }
-  const fillRule = get('fill-rule');
-  if (fillRule !== undefined) props.fillRule = oneOf('fill-rule', fillRule, ['nonzero', 'evenodd'] as const);
-  const clipRule = get('clip-rule');
-  if (clipRule !== undefined) props.clipRule = oneOf('clip-rule', clipRule, ['nonzero', 'evenodd'] as const);
-  const cap = get('stroke-linecap');
-  if (cap !== undefined) props.cap = oneOf('stroke-linecap', cap, ['butt', 'round', 'square'] as const);
-  const join = get('stroke-linejoin');
-  if (join !== undefined) props.join = oneOf('stroke-linejoin', join, ['miter', 'round', 'bevel'] as const);
-  const miter = get('stroke-miterlimit');
-  if (miter !== undefined) {
-    props.miterLimit = parseNumber(miter).n;
-    if (props.miterLimit < 1) refuse(`invalid number "${miter}"`);
-  }
-  const visibility = get('visibility');
-  if (visibility !== undefined) props.visible = oneOf('visibility', visibility, ['visible', 'hidden', 'collapse'] as const) === 'visible';
-  const clip = get('clip-path');
-  if (clip !== undefined && clip !== 'none') props.clip = reference(clip, ids, 'clipPath').id;
-  const stopColor = get('stop-color');
-  if (stopColor !== undefined) props.stopColor = parseColour(stopColor);
+  set('overflow', overflow);
   return props;
 }
 
@@ -757,7 +898,7 @@ interface Gradient {
   /** Linear: x1 y1 x2 y2; radial: cx cy r fx fy. */
   values: number[];
   transform: Matrix;
-  stops: { offset: number; color: string }[];
+  stops: { offset: number; color: string; opacity: number }[];
 }
 
 /** Reads a gradient element; percentages of the view box are used for defaults in user space. */
@@ -784,7 +925,7 @@ function readGradient(el: Element, size: { width: number; height: number }): Gra
     const r = coordinate('r', boundingBox ? 0.5 : diagonal / 2);
     values = [cx, cy, r, coordinate('fx', cx), coordinate('fy', cy)];
   }
-  const stops: { offset: number; color: string }[] = [];
+  const stops: Gradient['stops'] = [];
   for (const child of el.children) {
     if (child.name !== 'stop' || !child.props?.displayed) continue;
     const raw = child.attrs.get('offset');
@@ -795,18 +936,26 @@ function readGradient(el: Element, size: { width: number; height: number }): Gra
     }
     // Offsets never go back.
     offset = Math.max(offset, stops[stops.length - 1]?.offset ?? 0);
-    stops.push({ offset, color: child.props.stopColor ?? '#000000' });
+    stops.push({ offset, color: child.props.stopColor ?? '#000000', opacity: child.props.stopOpacity ?? 1 });
     if (stops.length > MAX_STOPS) refuse(`a gradient has more than ${MAX_STOPS} stops`);
   }
   return { kind, boundingBox, values, transform: parseTransform(el.attrs.get('gradientTransform')), stops };
 }
 
-/** The paint for a shape with the outline `outline` (in its own coordinates); `undefined` paints nothing. */
-function gradientPaint(gradient: Gradient, outline: PathCommand[]): Paint | undefined {
+/** A stop of a paint: the opacity only where it is below 1. */
+const paintStop = ({ offset, color, opacity }: Gradient['stops'][number]): { offset: number; color: string; opacity?: number } =>
+  opacity < 1 ? { offset, color, opacity } : { offset, color };
+
+/**
+ * The paint for a shape with the outline `outline` (in its own coordinates), and the opacity a plain colour
+ * taken from a stop carries; `undefined` paints nothing.
+ */
+function gradientPaint(gradient: Gradient, outline: PathCommand[]): { paint: Paint; alpha: number } | undefined {
   const { stops } = gradient;
   if (stops.length === 0) return undefined;
-  const last = stops[stops.length - 1]!.color;
-  if (stops.length === 1) return last;
+  const lastStop = stops[stops.length - 1]!;
+  const solid = { paint: lastStop.color, alpha: lastStop.opacity };
+  if (stops.length === 1) return solid;
   let transform = gradient.transform;
   if (gradient.boundingBox) {
     const box = pathBounds(outline, IDENTITY);
@@ -814,20 +963,98 @@ function gradientPaint(gradient: Gradient, outline: PathCommand[]): Paint | unde
     transform = multiply([box.maxX - box.minX, 0, 0, box.maxY - box.minY, box.minX, box.minY], transform);
   }
   const full = [...stops];
-  if (full[0]!.offset > 0) full.unshift({ offset: 0, color: full[0]!.color });
-  if (full[full.length - 1]!.offset < 1) full.push({ offset: 1, color: last });
+  if (full[0]!.offset > 0) full.unshift({ ...full[0]!, offset: 0 });
+  if (full[full.length - 1]!.offset < 1) full.push({ ...lastStop, offset: 1 });
   const v = gradient.values;
   if (gradient.kind === 'linear') {
-    if (v[0] === v[2] && v[1] === v[3]) return last;
-    return { gradient: 'linear', coords: v.slice(0, 4), transform, stops: full };
+    if (v[0] === v[2] && v[1] === v[3]) return solid;
+    return { paint: { gradient: 'linear', coords: v.slice(0, 4), transform, stops: full.map(paintStop) }, alpha: 1 };
   }
   const [cx, cy, r, fx0, fy0] = v as [number, number, number, number, number];
-  if (r <= 0) return last;
+  if (r <= 0) return solid;
   // A focal point outside the circle is moved onto it (just inside, so the shading stays well formed).
   let [fx, fy] = [fx0, fy0];
   const distance = Math.hypot(fx - cx, fy - cy);
   if (distance > r * 0.999) [fx, fy] = [cx + ((fx - cx) * r * 0.999) / distance, cy + ((fy - cy) * r * 0.999) / distance];
-  return { gradient: 'radial', coords: [fx, fy, 0, cx, cy, r], transform, stops: full };
+  return { paint: { gradient: 'radial', coords: [fx, fy, 0, cx, cy, r], transform, stops: full.map(paintStop) }, alpha: 1 };
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// use and symbol
+
+/** A checked `use` element: what it draws and where. */
+interface Use {
+  target: Element;
+  x: number;
+  y: number;
+}
+
+/** What a `use` may draw: a shape, a group or a symbol, never the root or the element itself. */
+function readUse(el: Element, ids: Map<string, Element>): Use {
+  if (el.attrs.has('width') || el.attrs.has('height')) refuse('width and height on use are not supported');
+  const href = el.attrs.get('href');
+  const xlinkHref = el.attrs.get('xlink:href');
+  if (href !== undefined && xlinkHref !== undefined && href.trim() !== xlinkHref.trim()) refuse('use with two different references is not supported');
+  const value = (href ?? xlinkHref)?.trim();
+  if (value === undefined) return refuse('use without a reference is not supported');
+  const id = value.slice(1);
+  const target = ids.get(id);
+  if (!target) return refuse(`reference #${id} not found`);
+  if (target.name === 'svg') refuse('use of the root element is not supported');
+  if (!SHAPES.has(target.name) && target.name !== 'g' && target.name !== 'symbol') refuse(`use of <${target.name}> is not supported`);
+  const length = (name: string): number => {
+    const v = el.attrs.get(name);
+    return v === undefined ? 0 : parseLength(v);
+  };
+  return { target, x: length('x'), y: length('y') };
+}
+
+/** Refuses the settings of a symbol that would give it a viewport of its own. */
+function checkSymbol(el: Element): void {
+  if (el.attrs.has('viewBox')) refuse('symbol with a viewBox is not supported');
+  if (el.attrs.has('preserveAspectRatio')) refuse('symbol with preserveAspectRatio is not supported');
+  for (const name of ['x', 'y', 'width', 'height', 'refX', 'refY']) {
+    if (el.attrs.has(name)) refuse(`${name} on symbol is not supported`);
+  }
+  if (el.attrs.has('transform')) refuse('transform on symbol is not supported');
+}
+
+/**
+ * Checks the `use` elements before anything is expanded: no cycle, no nesting deeper than `MAX_USE_DEPTH`,
+ * and at most `MAX_ELEMENTS` elements once every `use` is replaced by what it draws (a use of a group of
+ * 1,000 elements counts 1,000 more).
+ */
+function checkExpansion(root: Element, uses: Map<Element, Use>, checkpoint: () => void): void {
+  const done = new Map<Element, { size: number; depth: number }>();
+  const open = new Set<Element>();
+  const visit = (el: Element, level: number): { size: number; depth: number } => {
+    const known = done.get(el);
+    if (known) {
+      if (level + known.depth > MAX_USE_DEPTH) refuse(`use elements nested deeper than ${MAX_USE_DEPTH} levels`);
+      return known;
+    }
+    if (open.has(el)) return refuse('use elements form a cycle');
+    open.add(el);
+    checkpoint();
+    let size = 1;
+    let depth = 0;
+    const add = (part: { size: number; depth: number }, nested: number): void => {
+      size += part.size;
+      depth = Math.max(depth, part.depth + nested);
+      if (size > MAX_ELEMENTS) refuse(`more than ${MAX_ELEMENTS} elements after use elements are expanded`);
+    };
+    const use = uses.get(el);
+    if (use) {
+      if (level + 1 > MAX_USE_DEPTH) refuse(`use elements nested deeper than ${MAX_USE_DEPTH} levels`);
+      add(visit(use.target, level + 1), 1);
+    }
+    for (const child of el.children) add(visit(child, level), 0);
+    open.delete(el);
+    const result = { size, depth };
+    done.set(el, result);
+    return result;
+  };
+  visit(root, 0);
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -849,6 +1076,9 @@ interface Inherited {
   join: 'miter' | 'round' | 'bevel';
   miterLimit: number;
   visible: boolean;
+  fillOpacity: number;
+  strokeOpacity: number;
+  color: string;
 }
 
 const INITIAL: Inherited = {
@@ -861,6 +1091,9 @@ const INITIAL: Inherited = {
   join: 'miter',
   miterLimit: 4,
   visible: true,
+  fillOpacity: 1,
+  strokeOpacity: 1,
+  color: '#000000',
 };
 
 const inherit = (outer: Inherited, p: Props): Inherited => ({
@@ -873,6 +1106,9 @@ const inherit = (outer: Inherited, p: Props): Inherited => ({
   join: p.join ?? outer.join,
   miterLimit: p.miterLimit ?? outer.miterLimit,
   visible: p.visible ?? outer.visible,
+  fillOpacity: p.fillOpacity ?? outer.fillOpacity,
+  strokeOpacity: p.strokeOpacity ?? outer.strokeOpacity,
+  color: p.color ?? outer.color,
 });
 
 function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
@@ -886,7 +1122,7 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
   }
 
   const ids = new Map<string, Element>();
-  const root = parseTree(text, ids, checkpoint);
+  const { root, sheets } = parseTree(text, ids, checkpoint);
 
   // Size: the view box, or else width and height.
   let size: { width: number; height: number };
@@ -908,22 +1144,39 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
   const inSize = (n: number): boolean => n >= MIN_SIZE && n <= MAX_SIZE;
   if (!inSize(size.width) || !inSize(size.height)) refuse(`the SVG width and height must each be from ${MIN_SIZE} to ${MAX_SIZE}`);
 
-  // Every element is checked, drawn or not: its properties, references and, for gradients and clip paths,
-  // their settings.
+  // The style sheets, every declaration checked against the property table whether it matches or not.
+  const styles = new StyleIndex();
+  let rules = 0;
+  for (const sheet of sheets) {
+    for (const rule of parseStyleSheet(sheet, rules, checkpoint)) {
+      rules += 1;
+      styles.add(rule, ({ name, value }) => checkDeclaration(name, value, ids));
+    }
+  }
+
+  // Every element is checked, drawn or not: its properties, references and, for gradients, clip paths, use
+  // and symbol, their settings.
   const gradients = new Map<Element, Gradient>();
-  const prepare = (el: Element, inClipPath: boolean): void => {
+  const uses = new Map<Element, Use>();
+  const prepare = (el: Element, inClipPath: boolean, outerColor: string): void => {
     checkpoint();
-    el.props = readProps(el, ids);
+    el.props = readProps(el, ids, styles);
+    const color = el.props.color ?? outerColor;
+    // A stop's currentColor is the colour where the stop stands.
+    if (el.props.stopColor === CURRENT) el.props.stopColor = color;
     if (inClipPath && el.props.clip !== undefined) refuse('clip-path inside a clipPath is not supported');
     if (el.name === 'clipPath' && el.props.clip !== undefined) refuse('clip-path on a clipPath is not supported');
     if (el.name === 'clipPath') {
       const units = el.attrs.get('clipPathUnits')?.trim() ?? 'userSpaceOnUse';
       if (units !== 'userSpaceOnUse') refuse(`clipPathUnits ${units} is not supported`);
     }
-    for (const child of el.children) prepare(child, inClipPath || el.name === 'clipPath');
+    if (el.name === 'use') uses.set(el, readUse(el, ids));
+    if (el.name === 'symbol') checkSymbol(el);
+    for (const child of el.children) prepare(child, inClipPath || el.name === 'clipPath', color);
     if (el.name === 'linearGradient' || el.name === 'radialGradient') gradients.set(el, readGradient(el, size));
   };
-  prepare(root, false);
+  prepare(root, false, INITIAL.color);
+  checkExpansion(root, uses, checkpoint);
 
   let segments = 0;
   const spend = (n: number): void => {
@@ -941,12 +1194,19 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
       spend(1);
       checkpoint();
       const props = child.props!;
-      if (!SHAPES.has(child.name) || !props.displayed || props.visible === false) continue;
-      const outline = geometry(child);
+      // A use inside a clip path draws a shape: the use's transform and x and y, then the shape's own.
+      const use = uses.get(child);
+      const shape = use?.target ?? child;
+      const own = shape.props!;
+      if (use && !SHAPES.has(shape.name)) refuse(`use of <${shape.name}> inside a clipPath is not supported`);
+      if (use && own.clip !== undefined) refuse('clip-path inside a clipPath is not supported');
+      if (!SHAPES.has(shape.name) || !props.displayed || !own.displayed || (own.visible ?? props.visible) === false) continue;
+      const outline = geometry(shape);
       if (!outline) continue;
       spend(outline.length);
-      const rule = props.clipRule ?? el.props!.clipRule ?? 'nonzero';
-      parts.push({ commands: transformPath(outline, checkMatrix(multiply(base, props.transform))), rule });
+      const rule = own.clipRule ?? (use ? props.clipRule : undefined) ?? el.props!.clipRule ?? 'nonzero';
+      const placed = use ? multiply(multiply(props.transform, [1, 0, 0, 1, use.x, use.y]), own.transform) : own.transform;
+      parts.push({ commands: transformPath(outline, checkMatrix(multiply(base, placed))), rule });
     }
     if (parts.length === 0) return null;
     if (parts.length === 1) return parts[0]!;
@@ -955,32 +1215,65 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
   };
 
   let stopsUsed = 0;
-  const paint = (spec: PaintSpec, outline: PathCommand[]): Paint | undefined => {
+  const paint = (spec: PaintSpec, outline: PathCommand[], color: string): { paint: Paint; alpha: number } | undefined => {
     if ('none' in spec) return undefined;
-    if ('color' in spec) return spec.color;
+    if ('color' in spec) return { paint: spec.color === CURRENT ? color : spec.color, alpha: 1 };
     const result = gradientPaint(gradients.get(ids.get(spec.ref)!)!, outline);
     // Every use carries its own copy of the stops into the item and the PDF, so each use is charged.
-    if (typeof result === 'object') {
-      spend(result.stops.length);
-      stopsUsed += result.stops.length;
+    if (result && typeof result.paint === 'object') {
+      spend(result.paint.stops.length);
+      stopsUsed += result.paint.stops.length;
       if (stopsUsed > MAX_STOPS_USED) refuse('the drawing uses too many gradient stops');
     }
     return result;
   };
 
-  const items: PathItem[] = [];
-  /** The segments one placement writes (see `SvgDrawing.segments`). */
-  let written = 0;
-  const draw = (el: Element, m: Matrix, style: Inherited, clips: Clip[]): void => {
+  /** The segments the writer writes for each path: its outline, and its clip paths unless it shares them. */
+  const costs = new WeakMap<PathShape, { outline: number; clip: number }>();
+  /** How deep transparency groups are nested inside each group, the group itself counted. */
+  const nesting = new WeakMap<GroupShape, number>();
+  let groups = 0;
+
+  /**
+   * Adds what an element with `opacity` below 1 drew (`inner`) to `out`. A single path with only a fill or
+   * only a stroke takes the opacity into that paint; anything else becomes a transparency group, so that
+   * where its shapes overlap the result is not darker.
+   */
+  const close = (opacity: number, inner: Shape[], out: Shape[]): void => {
+    if (inner.length === 0) return;
+    const only = inner[0]!;
+    if (inner.length === 1 && only.kind === 'path' && (only.fill === undefined) !== (only.stroke === undefined)) {
+      if (only.fill !== undefined) only.fillOpacity = (only.fillOpacity ?? 1) * opacity;
+      else only.strokeOpacity = (only.strokeOpacity ?? 1) * opacity;
+      out.push(only);
+      return;
+    }
+    const depth = 1 + inner.reduce((n, shape) => Math.max(n, shape.kind === 'group' ? nesting.get(shape)! : 0), 0);
+    if (depth > MAX_GROUP_DEPTH) refuse(`transparency groups nested deeper than ${MAX_GROUP_DEPTH} levels`);
+    groups += 1;
+    if (groups > MAX_GROUPS) refuse(`more than ${MAX_GROUPS} transparency groups`);
+    const group: GroupShape = { kind: 'group', opacity, items: inner };
+    nesting.set(group, depth);
+    out.push(group);
+  };
+
+  const draw = (el: Element, m: Matrix, style: Inherited, clips: Clip[], opacity: number, out: Shape[]): void => {
     const outline = geometry(el);
     if (!outline || !style.visible) return;
-    const fill = el.name === 'line' ? undefined : paint(style.fill, outline);
-    const strokePaint = style.strokeWidth > 0 ? paint(style.stroke, outline) : undefined;
+    let fillOpacity = style.fillOpacity;
+    let strokeOpacity = style.strokeOpacity;
+    const filled = el.name === 'line' || fillOpacity <= 0 ? undefined : paint(style.fill, outline, style.color);
+    const stroked = style.strokeWidth > 0 && strokeOpacity > 0 ? paint(style.stroke, outline, style.color) : undefined;
+    fillOpacity *= filled?.alpha ?? 1;
+    strokeOpacity *= stroked?.alpha ?? 1;
+    const fill = filled !== undefined && fillOpacity > 0 ? filled.paint : undefined;
+    const strokePaint = stroked !== undefined && strokeOpacity > 0 ? stroked.paint : undefined;
     if (fill === undefined && strokePaint === undefined) return;
     const inverse = invert(m);
     // A transform that flattens the shape leaves nothing visible.
     if (!inverse) return;
-    spend(outline.length + clips.reduce((n, clip) => n + clip.commands.length, 0));
+    const clipLength = clips.reduce((n, clip) => n + clip.commands.length, 0);
+    spend(outline.length + clipLength);
     const clip = clips.map(({ commands, rule }) => {
       const local = transformPath(commands, inverse);
       for (const c of local) for (const v of c.points) inRange(v);
@@ -996,7 +1289,13 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
         miterLimit: style.miterLimit,
       };
     }
-    const item: PathItem = {
+    // The shape's own opacity: into the one paint it has, or a group around both.
+    const grouped = opacity < 1 && fill !== undefined && stroke !== undefined;
+    if (opacity < 1 && !grouped) {
+      if (fill !== undefined) fillOpacity *= opacity;
+      else strokeOpacity *= opacity;
+    }
+    const item: PathShape = {
       kind: 'path',
       d: formatPath(outline),
       transform: m,
@@ -1004,33 +1303,76 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
       ...(style.fillRule === 'evenodd' ? { fillRule: 'evenodd' as const } : {}),
       ...(stroke ? { stroke } : {}),
       clip,
-      artifact: 'layout',
+      ...(fill !== undefined && fillOpacity < 1 ? { fillOpacity } : {}),
+      ...(stroke !== undefined && strokeOpacity < 1 ? { strokeOpacity } : {}),
     };
-    const previous = items[items.length - 1];
-    written += outline.length + (previous && sameClip(previous, item) ? 0 : clips.reduce((n, c) => n + c.commands.length, 0));
-    items.push(item);
+    costs.set(item, { outline: outline.length, clip: clipLength });
+    if (grouped) close(opacity, [item], out);
+    else out.push(item);
   };
 
-  const walk = (el: Element, outerMatrix: Matrix, outerStyle: Inherited, outerClips: Clip[]): void => {
+  /** Draws an element; `viaUse` when a `use` draws it, where a symbol is drawn and its display ignored. */
+  const walk = (el: Element, outerMatrix: Matrix, outerStyle: Inherited, outerClips: Clip[], out: Shape[], viaUse = false): void => {
     checkpoint();
     const props = el.props!;
-    if (!props.displayed || NOT_DRAWN.has(el.name)) return;
+    const symbol = viaUse && el.name === 'symbol';
+    if (!symbol && (!props.displayed || NOT_DRAWN.has(el.name))) return;
+    const opacity = props.opacity ?? 1;
+    if (opacity <= 0) return;
     const m = checkMatrix(multiply(outerMatrix, props.transform));
     const style = inherit(outerStyle, props);
     let clips = outerClips;
+    if (symbol && props.overflow !== 'visible' && props.overflow !== 'auto') {
+      // A symbol has a viewport of the drawing's size where the use puts it, and clips to it unless its
+      // overflow is visible.
+      spend(5);
+      clips = [...clips, { commands: transformPath(rect(0, 0, size.width, size.height, 0, 0), m), rule: 'nonzero' }];
+    }
     if (props.clip !== undefined) {
       const clip = clipOf(props.clip, m);
       if (!clip) return;
-      clips = [...outerClips, clip];
+      clips = [...clips, clip];
     }
-    if (SHAPES.has(el.name)) draw(el, m, style, clips);
-    else for (const child of el.children) walk(child, m, style, clips);
+    if (SHAPES.has(el.name)) {
+      draw(el, m, style, clips, opacity, out);
+      return;
+    }
+    const inner: Shape[] = opacity < 1 ? [] : out;
+    const use = uses.get(el);
+    if (use) {
+      // x and y move the content after the element's own transform.
+      walk(use.target, checkMatrix(multiply(m, [1, 0, 0, 1, use.x, use.y])), style, clips, inner, true);
+    } else {
+      for (const child of el.children) walk(child, m, style, clips, inner);
+    }
+    if (opacity < 1) close(opacity, inner, out);
   };
 
   const viewport: Clip = {
     commands: rect(0, 0, size.width, size.height, 0, 0),
     rule: 'nonzero',
   };
-  walk(root, origin, INITIAL, [viewport]);
-  return { width: size.width, height: size.height, items, segments: written };
+  const shapes: Shape[] = [];
+  walk(root, origin, INITIAL, [viewport], shapes);
+
+  /** The segments one placement writes, counted as the writer counts them (see `SvgDrawing.segments`). */
+  const written = (list: Shape[]): number => {
+    let n = 0;
+    list.forEach((shape, k) => {
+      if (shape.kind === 'group') {
+        n += written(shape.items);
+        return;
+      }
+      const cost = costs.get(shape)!;
+      const previous = list[k - 1];
+      n += cost.outline + (previous?.kind === 'path' && sameClip(previous, shape) ? 0 : cost.clip);
+    });
+    return n;
+  };
+  return {
+    width: size.width,
+    height: size.height,
+    items: shapes.map((shape) => ({ ...shape, artifact: 'layout' as const })),
+    segments: written(shapes),
+  };
 }

@@ -15,7 +15,7 @@ const asset = (file: string): Uint8Array => new Uint8Array(readFileSync(new URL(
 const NS = 'xmlns="http://www.w3.org/2000/svg"';
 /** An SVG document with a 100 by 50 view box around `body`. */
 const svg = (body: string, attrs = 'viewBox="0 0 100 50"'): string => `<svg ${NS} ${attrs}>${body}</svg>`;
-const read = (text: string): PathItem[] => readSvg(bytes(text), 'logo').items;
+const read = (text: string): PathItem[] => readSvg(bytes(text), 'logo').items as PathItem[];
 const one = (body: string, attrs?: string): PathItem => {
   const items = read(svg(body, attrs));
   expect(items).toHaveLength(1);
@@ -75,14 +75,11 @@ describe('readSvg: refused input', () => {
   it.each([
     ['script', '<script>alert(1)</script>'],
     ['image', '<image href="http://x" width="10" height="10"/>'],
-    ['use', '<use x="1"/>'],
     ['text', '<text x="1" y="1">Hallo</text>'],
-    ['style', '<style>rect { fill: red }</style>'],
     ['filter', '<filter id="f"/>'],
     ['mask', '<mask id="m"/>'],
     ['foreignObject', '<foreignObject width="1" height="1"/>'],
     ['a', '<a><rect width="1" height="1"/></a>'],
-    ['symbol', '<symbol id="s"/>'],
     ['pattern', '<pattern id="p"/>'],
     ['marker', '<marker id="m"/>'],
     ['metadata', '<metadata/>'],
@@ -150,15 +147,6 @@ describe('readSvg: refused input', () => {
     expect(refusal(svg('<rect clip-path="url(#nowhere)" width="1" height="1"/>'))).toBe('reference #nowhere not found');
     expect(refusal(svg('<clipPath id="c"/><rect fill="url(#c)" width="1" height="1"/>'))).toBe('#c is not a gradient');
     expect(refusal(svg('<linearGradient id="g"/><rect clip-path="url(#g)" width="1" height="1"/>'))).toBe('#g is not a clipPath');
-  });
-
-  it.each([
-    ['opacity', '<rect opacity="0.5" width="1" height="1"/>'],
-    ['fill-opacity', '<rect fill-opacity="0" width="1" height="1"/>'],
-    ['stroke-opacity in style', '<rect style="stroke-opacity: .9" width="1" height="1"/>'],
-    ['stop-opacity', '<linearGradient id="g"><stop offset="0" stop-opacity="0.2"/></linearGradient>'],
-  ])('refuses %s below 1', (_name, body) => {
-    expect(refusal(svg(body))).toBe('transparency is not supported');
   });
 
   it('accepts opacity 1', () => {
@@ -297,7 +285,7 @@ describe('readSvg: accepted input', () => {
   it('takes its size from the view box and moves the view box origin to 0,0', () => {
     const drawing = readSvg(bytes(svg('<rect x="10" y="20" width="5" height="5"/>', 'viewBox="10 20 100 50" width="1cm"')), 'logo');
     expect(drawing).toMatchObject({ width: 100, height: 50 });
-    expect(drawing.items[0]!.transform).toEqual([1, 0, 0, 1, -10, -20]);
+    expect((drawing.items[0] as PathItem).transform).toEqual([1, 0, 0, 1, -10, -20]);
   });
 
   it('takes its size from width and height without a view box', () => {
@@ -537,7 +525,7 @@ describe('readSvg: accepted input', () => {
     expect(drawing).toMatchObject({ width: 200, height: 100 });
     // The ellipse is not displayed.
     expect(drawing.items).toHaveLength(5);
-    const [sky, sun, arc, bar, triangle] = drawing.items;
+    const [sky, sun, arc, bar, triangle] = drawing.items as PathItem[];
     expect(sky!.fill).toMatchObject({ gradient: 'linear', transform: [100, 0, 0, 80, 0, 0] });
     expect(sky!.clip).toHaveLength(2);
     expect(sky!.transform).toEqual([1, 0, 0, 1, 5, 0]);
