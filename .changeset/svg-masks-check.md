@@ -9,3 +9,5 @@ The SVG reader draws masks: `mask="url(#id)"` on shapes, `g` and `use`, by lumin
 New export `checkAsset(data, options)`: checks one PNG or SVG file the way `render` checks an asset, and resolves with its kind and size or rejects with the same `RenderError`. Refusals that depend on where the image is placed and the limits of the whole document are found by `render` only.
 
 Behaviour change: drawings with a `mask` element or a `mask` property other than `none`, refused before, are now drawn. Other drawings accepted before give the same bytes.
+
+Also: `x` and `y` on a `use` now move its `clip-path` (and `mask`) with its content, as SVG 2 defines them; a drawing that clips a `use` with `x` or `y` is drawn differently, now matching browsers. `inherit` is refused for `mask` and `clip-path`, and elements may be nested at most 128 levels deep once `use` and masks are expanded.
