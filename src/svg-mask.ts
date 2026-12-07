@@ -10,6 +10,8 @@
 // clipping the content to the region gives the same result.
 
 import type { Paint, Shape } from './layout/items.ts';
+import { multiply, parsePath, pathBounds } from './path.ts';
+import type { Bounds } from './path.ts';
 import { refuse } from './svg-refusal.ts';
 
 /** Mask elements a drawing may have. */
@@ -71,7 +73,7 @@ export function readMaskSettings(
  */
 export function maskRegion(
   settings: MaskSettings,
-  box: { minX: number; minY: number; maxX: number; maxY: number } | null,
+  box: Bounds | null,
   size: { width: number; height: number },
 ): [number, number, number, number] {
   const [x, y, w, h] = settings.region;
@@ -85,6 +87,30 @@ export function maskRegion(
   }
   const along = (v: RegionValue, length: number): number => (v.percent ? (v.n / 100) * length : v.n);
   return [along(x, size.width), along(y, size.height), along(w, size.width), along(h, size.height)];
+}
+
+/**
+ * The bounding box of the paths `list` draws (in groups too), in the coordinates `inverse` maps the
+ * drawing's coordinates to: the element's own, for a bounding-box region. `null` when nothing is drawn.
+ */
+export function drawnBounds(list: Shape[], inverse: readonly number[], checkpoint: () => void): Bounds | null {
+  let box = null as Bounds | null;
+  const visit = (shapes: Shape[]): void => {
+    for (const shape of shapes) {
+      checkpoint();
+      if (shape.kind === 'group') {
+        visit(shape.items);
+        continue;
+      }
+      const b = pathBounds(parsePath(shape.d), multiply(inverse, shape.transform));
+      if (!b) continue;
+      box = box
+        ? { minX: Math.min(box.minX, b.minX), minY: Math.min(box.minY, b.minY), maxX: Math.max(box.maxX, b.maxX), maxY: Math.max(box.maxY, b.maxY) }
+        : b;
+    }
+  };
+  visit(list);
+  return box;
 }
 
 /**

@@ -12,10 +12,10 @@
 import { RenderError } from './errors.ts';
 import { sameClip } from './layout/items.ts';
 import type { GroupShape, Paint, PathShape, PathStroke, Shape, SvgDrawing } from './layout/items.ts';
-import { IDENTITY, formatPath, invert, multiply, parsePath, pathBounds, transformPath } from './path.ts';
+import { IDENTITY, formatPath, invert, multiply, pathBounds, transformPath } from './path.ts';
 import type { Bounds, Matrix, PathCommand } from './path.ts';
 import { PRESENTATION_ATTRIBUTES, isDefaultValue, propertyKind } from './svg-properties.ts';
-import { MAX_MASK_USES, MAX_MASKS, maskRegion, readMaskSettings, toLuminance } from './svg-mask.ts';
+import { MAX_MASK_USES, MAX_MASKS, drawnBounds, maskRegion, readMaskSettings, toLuminance } from './svg-mask.ts';
 import type { MaskSettings } from './svg-mask.ts';
 import { Refused, elementFeature, propertyFeature, refuse, shown } from './svg-refusal.ts';
 import { StyleIndex, parseStyleAttribute, parseStyleSheet } from './svg-style.ts';
@@ -1481,27 +1481,6 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
 
   const depthOf = (list: Shape[]): number => list.reduce((n, shape) => Math.max(n, shape.kind === 'group' ? nesting.get(shape)! : 0), 0);
 
-  /** The bounding box of the paths in `list` in the coordinates that `inverse` maps the drawing's to. */
-  const drawnBounds = (list: Shape[], inverse: Matrix): Bounds | null => {
-    let box = null as Bounds | null;
-    const visit = (shapes: Shape[]): void => {
-      for (const shape of shapes) {
-        checkpoint();
-        if (shape.kind === 'group') {
-          visit(shape.items);
-          continue;
-        }
-        const b = pathBounds(parsePath(shape.d), multiply(inverse, shape.transform));
-        if (!b) continue;
-        box = box
-          ? { minX: Math.min(box.minX, b.minX), minY: Math.min(box.minY, b.minY), maxX: Math.max(box.maxX, b.maxX), maxY: Math.max(box.maxY, b.maxY) }
-          : b;
-      }
-    };
-    visit(list);
-    return box;
-  };
-
   let maskUses = 0;
   const maskStyles = new Map<Element, Inherited>();
   /** What the content of a mask inherits: the properties of the mask element and its ancestors. */
@@ -1527,7 +1506,7 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
     let box: Bounds | null = null;
     if (settings.boundingBox) {
       const inverse = invert(m);
-      if (inverse) box = drawnBounds(inner, inverse);
+      if (inverse) box = drawnBounds(inner, inverse, checkpoint);
     }
     const [x, y, w, h] = maskRegion(settings, box, size);
     const region: Clip = { commands: transformPath(rect(inRange(x), inRange(y), inRange(w), inRange(h), 0, 0), m), rule: 'nonzero' };
