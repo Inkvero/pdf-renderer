@@ -14,3 +14,9 @@ export class Refused extends Error {
 export const refuse = (reason: string): never => {
   throw new Refused(reason);
 };
+
+/** The longest piece of the input a reason repeats; a longer one is cut and ends with an ellipsis. */
+const SHOWN = 64;
+
+/** A piece of the input as a reason repeats it: as it is, or its first 64 characters and an ellipsis. */
+export const shown = (text: string): string => (text.length > SHOWN ? `${text.slice(0, SHOWN)}…` : text);

@@ -493,3 +493,105 @@ describe('transparency', () => {
     expect(refusal(`<rect opacity="1e300" ${RECT}/>`)).toBe('a number is out of range');
   });
 });
+
+describe('bounded work on hostile input', () => {
+  /** Runs `fn` and returns how long it took, in milliseconds. */
+  const timed = (fn: () => void): number => {
+    const start = performance.now();
+    fn();
+    return performance.now() - start;
+  };
+  const PROPERTIES = [
+    'fill', 'fill-opacity', 'fill-rule', 'stroke', 'stroke-width', 'stroke-opacity', 'stroke-linecap', 'stroke-linejoin',
+    'stroke-miterlimit', 'clip-path', 'clip-rule', 'display', 'visibility', 'opacity', 'stop-color', 'stop-opacity', 'color',
+    'overflow', 'enable-background', 'shape-rendering', 'font-family', 'text-anchor', 'letter-spacing', 'pointer-events',
+    '--brand', '-inkscape-font-specification', 'stroke-dasharray', 'stroke-dashoffset', 'marker', 'marker-end', 'paint-order',
+    'mix-blend-mode', 'isolation', 'filter', 'mask', 'vector-effect', 'flood-color', 'unknown-property',
+  ];
+
+  it.each(PROPERTIES)('refuses a long value of %s through every route, quickly', (name) => {
+    // As long as each route allows: the file is at most 512 KB, the style sheets at most 64 KB.
+    const long = (n: number): string => `0${' '.repeat(n - 2)}0`;
+    const bodies: [string, string][] = [
+      ['attribute', `<rect ${name}="${long(500_000)}" ${RECT}/>`],
+      ['style attribute', `<rect style="${name}: ${long(500_000)}" ${RECT}/>`],
+      ['style sheet', `<style>rect { ${name}: ${long(60_000)} }</style><rect ${RECT}/>`],
+    ];
+    // A name that starts with a hyphen cannot be an attribute; an attribute that is no property is ignored.
+    for (const [route, body] of name.startsWith('-') || name === 'unknown-property' ? bodies.slice(1) : bodies) {
+      let reason = '';
+      const ms = timed(() => {
+        reason = refusal(body);
+      });
+      expect(reason, route).toBe(`the value of ${name} is longer than 4096 characters`);
+      expect(ms, route).toBeLessThan(500);
+    }
+  });
+
+  it('reads stroke-dashoffset zeros in one pass', () => {
+    expect(paths(`<rect stroke-dashoffset="${'0'.repeat(4_000)}" ${RECT}/>`)).toHaveLength(1);
+    const ms = timed(() => expect(refusal(`<rect stroke-dashoffset="${'0'.repeat(4_000)}1" ${RECT}/>`)).toMatch(/^stroke-dashoffset 0{64}… is not supported$/));
+    expect(ms).toBeLessThan(100);
+    expect(paths(`<rect style="stroke-dashoffset: -0.0px" ${RECT}/>`)).toHaveLength(1);
+    expect(refusal(`<rect stroke-dashoffset="0.0.0" ${RECT}/>`)).toBe('stroke-dashoffset 0.0.0 is not supported');
+  });
+
+  it('repeats at most 64 characters of the input in a reason', () => {
+    const name = `x${'y'.repeat(200)}`;
+    expect(refusal(`<rect style="${name}: 1" ${RECT}/>`)).toBe(`property ${name.slice(0, 64)}… is not supported`);
+    expect(refusal(`<rect fill="${'q'.repeat(100)}" ${RECT}/>`)).toBe(`colour "${'q'.repeat(64)}…" is not supported`);
+    expect(refusal(`<${'e'.repeat(100)}/>`)).toBe(`element <${'e'.repeat(64)}…> is not supported`);
+  });
+
+  it('reads the path data of a shape once, however often use draws it', () => {
+    // 440 KB of padding, 3 segments, drawn 9,500 times: each draw used to read the whole text again.
+    for (const pad of [' '.repeat(440 * 1024), ','.repeat(440 * 1024)]) {
+      const body = `<defs><path id="p" d="M0 0${pad}L9 0L9 9Z"/><g id="g">${'<use href="#p"/>'.repeat(100)}</g></defs>${'<use href="#g"/>'.repeat(95)}`;
+      let count = 0;
+      expect(timed(() => (count = paths(body).length))).toBeLessThan(2_000);
+      expect(count).toBe(9_500);
+    }
+    const points = `<defs><polygon id="p" points="0,0${' '.repeat(440 * 1024)}9,0 9,9"/><g id="g">${'<use href="#p"/>'.repeat(100)}</g></defs>${'<use href="#g"/>'.repeat(95)}`;
+    expect(timed(() => paths(points))).toBeLessThan(2_000);
+  });
+
+  it('reads a clip path child once, however often the clip path is applied', () => {
+    const clip = `<clipPath id="c"><path d="M0 0${' '.repeat(440 * 1024)}L9 0L9 9Z"/></clipPath>`;
+    const viaUse = `${clip}<defs><rect id="r" width="5" height="5" clip-path="url(#c)"/><g id="g">${'<use href="#r"/>'.repeat(100)}</g></defs>${'<use href="#g"/>'.repeat(95)}`;
+    expect(timed(() => paths(viaUse))).toBeLessThan(2_000);
+    const direct = `${clip.replace(' '.repeat(440 * 1024), ' '.repeat(400 * 1024))}${'<rect width="5" height="5" clip-path="url(#c)"/>'.repeat(2_000)}`;
+    expect(timed(() => paths(direct))).toBeLessThan(2_000);
+  });
+
+  it('reads 100,000 zero-length arcs into an empty outline, quickly', () => {
+    const arcs = 'a1 1 0 0 0 0 0'.repeat(30_000);
+    let item: PathShape | undefined;
+    expect(timed(() => (item = one(`<path d="M0 0${arcs}L1 1Z"/>`)))).toBeLessThan(1_000);
+    expect(item!.d).toBe('M 0 0 L 1 1 Z');
+    const many = `<defs><path id="p" d="M0 0${arcs}L1 1Z"/><g id="g">${'<use href="#p"/>'.repeat(100)}</g></defs>${'<use href="#g"/>'.repeat(95)}`;
+    expect(timed(() => paths(many))).toBeLessThan(2_000);
+  });
+
+  it('reads the stops of a gradient once, however many gradients inherit them', () => {
+    const body = `<linearGradient id="a">${'<desc/>'.repeat(10_000)}<stop stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient>${Array.from({ length: 9_000 }, (_, k) => `<linearGradient id="b${k}" href="#a"/>`).join('')}<rect fill="url(#b1)" ${RECT}/>`;
+    expect(timed(() => paths(body))).toBeLessThan(2_000);
+  });
+});
+
+describe('display', () => {
+  it('takes the display keywords in lower case and refuses anything else', () => {
+    expect(paths(`<rect display="inline" ${RECT}/><rect style="display: block" ${RECT}/><rect display="none" ${RECT}/>`)).toHaveLength(2);
+    expect(refusal(`<rect display="NONE" ${RECT}/>`)).toBe('display NONE is not supported');
+    expect(refusal(`<rect style="display: maybe" ${RECT}/>`)).toBe('display maybe is not supported');
+    expect(refusal(`<rect visibility="Hidden" ${RECT}/>`)).toBe('visibility Hidden is not supported');
+  });
+});
+
+describe('use depth before the definitions', () => {
+  it('counts use nesting when the use comes before the chain it draws', () => {
+    const chain = (n: number): string =>
+      `<use href="#g${n}"/><defs>${Array.from({ length: n }, (_, k) => `<g id="g${k + 1}"><use href="#g${k}"/></g>`).join('')}<g id="g0"><rect ${RECT}/></g></defs>`;
+    expect(paths(chain(7))).toHaveLength(1);
+    expect(refusal(chain(8))).toBe('use elements nested deeper than 8 levels');
+  });
+});

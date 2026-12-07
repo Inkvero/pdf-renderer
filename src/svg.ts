@@ -15,7 +15,7 @@ import type { GroupShape, Paint, PathShape, PathStroke, Shape, SvgDrawing } from
 import { IDENTITY, formatPath, invert, multiply, pathBounds, transformPath } from './path.ts';
 import type { Matrix, PathCommand } from './path.ts';
 import { PRESENTATION_ATTRIBUTES, isDefaultValue, propertyKind } from './svg-properties.ts';
-import { Refused, refuse } from './svg-refusal.ts';
+import { Refused, refuse, shown } from './svg-refusal.ts';
 import { StyleIndex, parseStyleAttribute, parseStyleSheet } from './svg-style.ts';
 
 const MAX_BYTES = 512 * 1024;
@@ -32,6 +32,11 @@ const MAX_SEGMENTS = 500_000;
 const MAX_STOPS = 256;
 /** Gradient stops a drawing may use in all, each stop counted once per fill or stroke that uses it. */
 const MAX_STOPS_USED = 2_000;
+/**
+ * The longest value of one property declaration, in characters, checked before the value is read: as a
+ * presentation attribute, in a style attribute or in a style sheet.
+ */
+const MAX_VALUE = 4_096;
 /** References from a gradient to the gradients it inherits from, followed one after another. */
 const MAX_GRADIENT_REFERENCES = 8;
 /** Style elements, and the UTF-8 bytes of their text in all. */
@@ -119,7 +124,7 @@ function decodeEntities(raw: string): string {
     if (name.startsWith('#')) return characterReference(name.slice(1), match.endsWith(';'));
     const value = PREDEFINED.get(name);
     if (value !== undefined && match.endsWith(';')) return value;
-    if (/^[A-Za-z_][\w.-]*$/.test(name) && match.endsWith(';')) return refuse(`entity reference &${name}; is not supported`);
+    if (/^[A-Za-z_][\w.-]*$/.test(name) && match.endsWith(';')) return refuse(`entity reference &${shown(name)}; is not supported`);
     return refuse('invalid entity reference');
   });
 }
@@ -145,7 +150,7 @@ function checkAttribute(element: string, name: string, value: string, namespaces
   if (useHref) {
     if (!LOCAL_REFERENCE.test(value.trim())) refuse('only same-document references #id are supported');
   } else if (/^on/i.test(local) || local.toLowerCase() === 'href' || xlinkPrefix) {
-    refuse(`attribute ${name} is not supported`);
+    refuse(`attribute ${shown(name)} is not supported`);
   }
   const lower = value.toLowerCase();
   if (lower.includes('javascript:')) refuse('javascript: is not supported');
@@ -238,8 +243,7 @@ function parseTree(text: string, ids: Map<string, Element>, checkpoint: () => vo
       if (text[pos] !== '>') refuse('malformed tag');
       pos += 1;
       const open = stack.pop();
-      if (!open) refuse(`mismatched closing tag </${name}>`);
-      if (open!.element.name !== name) refuse(`mismatched closing tag </${name}>`);
+      if (!open || open.element.name !== name) refuse(`mismatched closing tag </${shown(name)}>`);
     } else {
       pos += 1;
       if (root && stack.length === 0) refuse('content after the root element');
@@ -247,7 +251,7 @@ function parseTree(text: string, ids: Map<string, Element>, checkpoint: () => vo
       if (stack[stack.length - 1]?.element.name === 'style') refuse('elements inside <style> are not supported');
       if (!root && name !== 'svg') refuse('the root element must be <svg>');
       if (root && name === 'svg') refuse('nested <svg> is not supported');
-      if (!ELEMENTS.has(name)) refuse(`element <${name}> is not supported`);
+      if (!ELEMENTS.has(name)) refuse(`element <${shown(name)}> is not supported`);
       count += 1;
       if (count > MAX_ELEMENTS) refuse(`more than ${MAX_ELEMENTS} elements`);
       if (stack.length + 1 > MAX_DEPTH) refuse(`nested deeper than ${MAX_DEPTH} levels`);
@@ -278,7 +282,7 @@ function parseTree(text: string, ids: Map<string, Element>, checkpoint: () => vo
         const raw = text.slice(pos + 1, end);
         if (raw.includes('<')) refuse('malformed tag');
         pos = end + 1;
-        if (attrs.has(attr)) refuse(`duplicate attribute ${attr}`);
+        if (attrs.has(attr)) refuse(`duplicate attribute ${shown(attr)}`);
         attrs.set(attr, decodeEntities(raw));
       }
 
@@ -294,9 +298,9 @@ function parseTree(text: string, ids: Map<string, Element>, checkpoint: () => vo
       if (name === 'style') {
         if (sheets.length + 1 > MAX_STYLE_ELEMENTS) refuse(`more than ${MAX_STYLE_ELEMENTS} style elements`);
         const type = attrs.get('type')?.trim();
-        if (type !== undefined && type.toLowerCase() !== 'text/css') refuse(`style type ${type} is not supported`);
+        if (type !== undefined && type.toLowerCase() !== 'text/css') refuse(`style type ${shown(type)} is not supported`);
         const media = attrs.get('media')?.trim();
-        if (media !== undefined && media.toLowerCase() !== 'all') refuse(`style media ${media} is not supported`);
+        if (media !== undefined && media.toLowerCase() !== 'all') refuse(`style media ${shown(media)} is not supported`);
         sheets.push('');
       }
       const element: Element = { name, attrs, children: [] };
@@ -307,7 +311,7 @@ function parseTree(text: string, ids: Map<string, Element>, checkpoint: () => vo
       if (!selfClosing) stack.push({ element, namespaces });
     }
   }
-  if (stack.length > 0) refuse(`unclosed element <${stack[stack.length - 1]!.element.name}>`);
+  if (stack.length > 0) refuse(`unclosed element <${shown(stack[stack.length - 1]!.element.name)}>`);
   if (!root) return refuse('the root element must be <svg>');
   for (const sheet of sheets) {
     const lower = sheet.toLowerCase();
@@ -330,10 +334,10 @@ const inRange = (n: number): number => {
 function parseNumber(value: string, units: string[] = []): { n: number; unit: string } {
   const text = value.trim();
   const m = NUMBER.exec(text);
-  if (!m) return refuse(`invalid number "${value}"`);
+  if (!m) return refuse(`invalid number "${shown(value)}"`);
   const unit = text.slice(m[0].length);
   if (unit !== '' && !units.includes(unit)) {
-    return /^[A-Za-z%]+$/.test(unit) ? refuse(`the unit in "${value}" is not supported`) : refuse(`invalid number "${value}"`);
+    return /^[A-Za-z%]+$/.test(unit) ? refuse(`the unit in "${shown(value)}" is not supported`) : refuse(`invalid number "${shown(value)}"`);
   }
   return { n: inRange(Number(m[0])), unit };
 }
@@ -374,7 +378,7 @@ function parseColour(value: string): string {
     const values = percent ? parts.map((p) => Math.round((Number(p.slice(0, -1)) * 255) / 100)) : integer ? parts.map(Number) : [];
     if (values.length === 3 && values.every((v) => v <= 255)) return `#${values.map((v) => v.toString(16).padStart(2, '0')).join('')}`;
   }
-  return refuse(`colour "${value}" is not supported`);
+  return refuse(`colour "${shown(value)}" is not supported`);
 }
 
 const TRANSFORM = /\s*(matrix|translate|scale|rotate|skewX|skewY)\s*\(([^()]*)\)\s*,?/y;
@@ -432,17 +436,33 @@ const checkMatrix = (m: Matrix): Matrix => {
 /** A paint: none, a colour (or `CURRENT`), or a reference to a gradient by id. */
 type PaintSpec = { none: true } | { color: string } | { ref: string };
 
-const REFERENCE = /^url\(\s*(['"]?)#([^'"()\s]+)\1\s*\)(?:\s+(.+))?$/i;
+/** `url(#id)` at the start of a value. */
+const REFERENCE = /^url\(\s*(['"]?)#([^'"()\s]+)\1\s*\)/i;
+
+/** A same-document reference `url(#id)`, then nothing or white space and a fallback on one line. */
+function splitReference(text: string): { id: string; fallback?: string } | null {
+  const m = REFERENCE.exec(text);
+  if (!m) return null;
+  const rest = text.slice(m[0].length);
+  if (rest === '') return { id: m[2]! };
+  // White space, then at least one character, none of them a line break.
+  let at = 0;
+  while (at < rest.length && /\s/.test(rest[at]!)) at += 1;
+  if (at === 0) return null;
+  const fallback = rest.slice(at === rest.length ? at - 1 : at);
+  for (const c of fallback) if (c === '\n' || c === '\r' || c === '\u2028' || c === '\u2029') return null;
+  return { id: m[2]!, fallback };
+}
 
 /** The id of a same-document reference that must name an element `kind` accepts. */
 function reference(value: string, ids: Map<string, Element>, kind: 'gradient' | 'clipPath'): { id: string; fallback?: string } {
-  const m = REFERENCE.exec(value.trim());
-  if (!m) return refuse(kind === 'clipPath' ? 'invalid clip-path' : `colour "${value}" is not supported`);
-  const target = ids.get(m[2]!);
-  if (!target) return refuse(`reference #${m[2]} not found`);
+  const m = splitReference(value.trim());
+  if (!m) return refuse(kind === 'clipPath' ? 'invalid clip-path' : `colour "${shown(value)}" is not supported`);
+  const target = ids.get(m.id);
+  if (!target) return refuse(`reference #${shown(m.id)} not found`);
   const ok = kind === 'clipPath' ? target.name === 'clipPath' : target.name === 'linearGradient' || target.name === 'radialGradient';
-  if (!ok) refuse(`#${m[2]} is not a ${kind === 'clipPath' ? 'clipPath' : 'gradient'}`);
-  return { id: m[2]!, ...(m[3] !== undefined ? { fallback: m[3] } : {}) };
+  if (!ok) refuse(`#${shown(m.id)} is not a ${kind === 'clipPath' ? 'clipPath' : 'gradient'}`);
+  return m;
 }
 
 function parsePaint(value: string, ids: Map<string, Element>): PaintSpec {
@@ -457,7 +477,7 @@ function parsePaint(value: string, ids: Map<string, Element>): PaintSpec {
 }
 
 const oneOf = <T extends string>(property: string, value: string, allowed: readonly T[]): T => {
-  if (!(allowed as readonly string[]).includes(value)) refuse(`${property} ${value} is not supported`);
+  if (!(allowed as readonly string[]).includes(value)) refuse(`${property} ${shown(value)} is not supported`);
   return value as T;
 };
 
@@ -468,6 +488,12 @@ function parseOpacity(value: string): number {
 }
 
 const OVERFLOW = ['visible', 'hidden', 'scroll', 'auto'] as const;
+/** The keywords of `display` in SVG 1.1 and CSS; every one but `none` draws the element. */
+const DISPLAY = [
+  'inline', 'block', 'list-item', 'run-in', 'compact', 'marker', 'table', 'inline-table', 'table-row-group',
+  'table-header-group', 'table-footer-group', 'table-row', 'table-column-group', 'table-column', 'table-cell',
+  'table-caption', 'inline-block', 'flex', 'inline-flex', 'grid', 'inline-grid', 'flow-root', 'contents', 'none',
+] as const;
 
 /**
  * The value of an applied property (see `src/svg-properties.ts`), read and checked; refuses a value outside
@@ -480,7 +506,7 @@ function parseValue(name: string, value: string, ids: Map<string, Element>): unk
       return parsePaint(value, ids);
     case 'stroke-width': {
       const width = parseLength(value);
-      return width < 0 ? refuse(`invalid number "${value}"`) : width;
+      return width < 0 ? refuse(`invalid number "${shown(value)}"`) : width;
     }
     case 'fill-rule':
     case 'clip-rule':
@@ -491,7 +517,7 @@ function parseValue(name: string, value: string, ids: Map<string, Element>): unk
       return oneOf(name, value, ['miter', 'round', 'bevel'] as const);
     case 'stroke-miterlimit': {
       const limit = parseNumber(value).n;
-      return limit < 1 ? refuse(`invalid number "${value}"`) : limit;
+      return limit < 1 ? refuse(`invalid number "${shown(value)}"`) : limit;
     }
     case 'visibility':
       return oneOf(name, value, ['visible', 'hidden', 'collapse'] as const) === 'visible';
@@ -510,8 +536,8 @@ function parseValue(name: string, value: string, ids: Map<string, Element>): unk
     case 'overflow':
       return oneOf(name, value, OVERFLOW);
     default:
-      // display: anything but none shows the element, as before.
-      return value !== 'none';
+      // display: any keyword but none shows the element.
+      return oneOf(name, value, DISPLAY) !== 'none';
   }
 }
 
@@ -521,13 +547,14 @@ function parseValue(name: string, value: string, ids: Map<string, Element>): unk
  * takes part in the cascade; ignored properties and those at their initial value do not.
  */
 function checkDeclaration(name: string, value: string, ids: Map<string, Element>): boolean {
+  if (value.length > MAX_VALUE) refuse(`the value of ${shown(name)} is longer than ${MAX_VALUE} characters`);
   switch (propertyKind(name)) {
     case 'unknown':
-      return refuse(`property ${name} is not supported`);
+      return refuse(`property ${shown(name)} is not supported`);
     case 'ignored':
       return false;
     case 'default':
-      if (!isDefaultValue(name, value)) refuse(`${name} ${value.trim()} is not supported`);
+      if (!isDefaultValue(name, value)) refuse(`${name} ${shown(value.trim())} is not supported`);
       return false;
     default:
       if (value.trim() !== 'inherit') parseValue(name, value.trim(), ids);
@@ -589,11 +616,16 @@ interface Props {
 }
 
 /** Reads and checks the presentation properties of an element. */
-function readProps(el: Element, ids: Map<string, Element>, sheets: StyleIndex): Props {
+function readProps(el: Element, ids: Map<string, Element>, sheets: StyleIndex, parsed: Map<string, Map<string, unknown>>): Props {
   const declared = declaredValues(el, ids, sheets);
   const get = <T>(name: string): T | undefined => {
     const value = declared.get(name)?.trim();
-    return value === undefined || value === 'inherit' ? undefined : (parseValue(name, value, ids) as T);
+    if (value === undefined || value === 'inherit') return undefined;
+    // A value a style sheet gives many elements is read once.
+    let byValue = parsed.get(name);
+    if (!byValue) parsed.set(name, (byValue = new Map()));
+    if (!byValue.has(value)) byValue.set(value, parseValue(name, value, ids));
+    return byValue.get(value) as T;
   };
   const props: Props = { displayed: get<boolean>('display') ?? true, transform: parseTransform(el.attrs.get('transform')) };
   const set = <K extends keyof Props>(key: K, value: Props[K] | undefined): void => {
@@ -845,6 +877,34 @@ function rect(x: number, y: number, w: number, h: number, rx: number, ry: number
   ];
 }
 
+/**
+ * The outlines read so far, by element, and their bounding boxes: the text of a shape is read once,
+ * however often `use` draws it or a clip path applies it, and so is the box an objectBoundingBox gradient
+ * needs.
+ */
+const outlines = new WeakMap<Element, PathCommand[] | null>();
+const boxes = new WeakMap<PathCommand[], ReturnType<typeof pathBounds>>();
+
+/** The outline of a shape element in its own coordinates, or `null` when it draws nothing; read once. */
+function outlineOf(el: Element): PathCommand[] | null {
+  let outline = outlines.get(el);
+  if (outline === undefined) {
+    outline = geometry(el);
+    outlines.set(el, outline);
+  }
+  return outline;
+}
+
+/** The bounding box of an outline in its own coordinates; computed once. */
+function boundsOf(outline: PathCommand[]): ReturnType<typeof pathBounds> {
+  let box = boxes.get(outline);
+  if (box === undefined) {
+    box = pathBounds(outline, IDENTITY);
+    boxes.set(outline, box);
+  }
+  return box;
+}
+
 /** The outline of a shape element in its own coordinates, or `null` when it draws nothing. */
 function geometry(el: Element): PathCommand[] | null {
   const length = (name: string, fallback = 0): number => {
@@ -907,14 +967,58 @@ interface Gradient {
   stops: { offset: number; color: string; opacity: number }[];
 }
 
+/** The stops of each gradient element, read from its own children; `null` when it has no stop element. */
+const stopLists = new WeakMap<Element, Gradient['stops'] | null>();
+
+function stopsOf(el: Element): Gradient['stops'] | null {
+  const known = stopLists.get(el);
+  if (known !== undefined) return known;
+  let stops: Gradient['stops'] | null = null;
+  for (const child of el.children) {
+    if (child.name !== 'stop') continue;
+    stops ??= [];
+    if (!child.props?.displayed) continue;
+    const raw = child.attrs.get('offset');
+    let offset = 0;
+    if (raw !== undefined) {
+      const { n, unit } = parseNumber(raw, ['%']);
+      offset = Math.min(1, Math.max(0, unit === '%' ? n / 100 : n));
+    }
+    // Offsets never go back.
+    offset = Math.max(offset, stops[stops.length - 1]?.offset ?? 0);
+    stops.push({ offset, color: child.props.stopColor ?? '#000000', opacity: child.props.stopOpacity ?? 1 });
+    if (stops.length > MAX_STOPS) refuse(`a gradient has more than ${MAX_STOPS} stops`);
+  }
+  stopLists.set(el, stops);
+  return stops;
+}
+
 /** The id an element names with `href` or `xlink:href`, if any. */
 function hrefOf(el: Element): string | undefined {
-  const href = el.attrs.get('href');
-  const xlinkHref = el.attrs.get('xlink:href');
-  if (href !== undefined && xlinkHref !== undefined && href.trim() !== xlinkHref.trim()) {
-    refuse(`${el.name} with two different references is not supported`);
+  return parsedAttribute(el, 'href', () => {
+    const href = el.attrs.get('href');
+    const xlinkHref = el.attrs.get('xlink:href');
+    if (href !== undefined && xlinkHref !== undefined && href.trim() !== xlinkHref.trim()) {
+      refuse(`${el.name} with two different references is not supported`);
+    }
+    return (href ?? xlinkHref)?.trim().slice(1);
+  });
+}
+
+/**
+ * Attribute values read so far, by element and key: a value that many gradients inherit, or a reference
+ * followed from many places, is read once.
+ */
+const parsedAttributes = new WeakMap<Element, Map<string, unknown>>();
+
+function parsedAttribute<T>(el: Element, key: string, read: () => T): T {
+  let known = parsedAttributes.get(el);
+  if (!known) {
+    known = new Map();
+    parsedAttributes.set(el, known);
   }
-  return (href ?? xlinkHref)?.trim().slice(1);
+  if (!known.has(key)) known.set(key, read());
+  return known.get(key) as T;
 }
 
 /**
@@ -925,8 +1029,8 @@ function gradientChain(el: Element, ids: Map<string, Element>): Element[] {
   const chain = [el];
   for (let id = hrefOf(el); id !== undefined; id = hrefOf(chain[chain.length - 1]!)) {
     const target = ids.get(id);
-    if (!target) return refuse(`reference #${id} not found`);
-    if (target.name !== 'linearGradient' && target.name !== 'radialGradient') refuse(`#${id} is not a gradient`);
+    if (!target) return refuse(`reference #${shown(id)} not found`);
+    if (target.name !== 'linearGradient' && target.name !== 'radialGradient') refuse(`#${shown(id)} is not a gradient`);
     if (chain.includes(target)) refuse('gradient references form a cycle');
     chain.push(target);
     if (chain.length - 1 > MAX_GRADIENT_REFERENCES) refuse(`gradient references nested deeper than ${MAX_GRADIENT_REFERENCES} levels`);
@@ -941,18 +1045,24 @@ function gradientChain(el: Element, ids: Map<string, Element>): Element[] {
  */
 function readGradient(el: Element, size: { width: number; height: number }, ids: Map<string, Element>): Gradient {
   const chain = gradientChain(el, ids);
-  const common = (name: string): string | undefined => chain.find((g) => g.attrs.has(name))?.attrs.get(name);
-  const units = common('gradientUnits')?.trim() ?? 'objectBoundingBox';
-  if (units !== 'objectBoundingBox' && units !== 'userSpaceOnUse') refuse(`gradientUnits ${units} is not supported`);
-  const spread = common('spreadMethod')?.trim() ?? 'pad';
-  if (spread !== 'pad') refuse(`spreadMethod ${spread} is not supported`);
+  /** The value of an attribute any gradient of the chain may give, read once where it stands. */
+  const common = <T>(name: string, read: (value: string) => T): T | undefined => {
+    const source = chain.find((g) => g.attrs.has(name));
+    return source && parsedAttribute(source, name, () => read(source.attrs.get(name)!));
+  };
+  const units = common('gradientUnits', (v) => v.trim()) ?? 'objectBoundingBox';
+  if (units !== 'objectBoundingBox' && units !== 'userSpaceOnUse') refuse(`gradientUnits ${shown(units)} is not supported`);
+  const spread = common('spreadMethod', (v) => v.trim()) ?? 'pad';
+  if (spread !== 'pad') refuse(`spreadMethod ${shown(spread)} is not supported`);
   const boundingBox = units === 'objectBoundingBox';
   const diagonal = Math.sqrt((size.width ** 2 + size.height ** 2) / 2);
   const coordinate = (name: string, fallback: number): number => {
-    const value = chain.find((g) => g.name === el.name && g.attrs.has(name))?.attrs.get(name);
-    if (value === undefined) return fallback;
-    const { n, unit } = parseNumber(value, boundingBox ? ['%', 'px'] : ['px']);
-    return unit === '%' ? n / 100 : n;
+    const source = chain.find((g) => g.name === el.name && g.attrs.has(name));
+    if (source === undefined) return fallback;
+    return parsedAttribute(source, `${name} ${boundingBox}`, () => {
+      const { n, unit } = parseNumber(source.attrs.get(name)!, boundingBox ? ['%', 'px'] : ['px']);
+      return unit === '%' ? n / 100 : n;
+    });
   };
   const kind = el.name === 'linearGradient' ? 'linear' : 'radial';
   let values: number[];
@@ -964,22 +1074,16 @@ function readGradient(el: Element, size: { width: number; height: number }, ids:
     const r = coordinate('r', boundingBox ? 0.5 : diagonal / 2);
     values = [cx, cy, r, coordinate('fx', cx), coordinate('fy', cy)];
   }
-  const stops: Gradient['stops'] = [];
-  const withStops = chain.find((g) => g.children.some((child) => child.name === 'stop')) ?? el;
-  for (const child of withStops.children) {
-    if (child.name !== 'stop' || !child.props?.displayed) continue;
-    const raw = child.attrs.get('offset');
-    let offset = 0;
-    if (raw !== undefined) {
-      const { n, unit } = parseNumber(raw, ['%']);
-      offset = Math.min(1, Math.max(0, unit === '%' ? n / 100 : n));
+  // The first gradient of the chain with stops of its own; each gradient's stops are read once.
+  let stops: Gradient['stops'] = [];
+  for (const g of chain) {
+    const own = stopsOf(g);
+    if (own) {
+      stops = own;
+      break;
     }
-    // Offsets never go back.
-    offset = Math.max(offset, stops[stops.length - 1]?.offset ?? 0);
-    stops.push({ offset, color: child.props.stopColor ?? '#000000', opacity: child.props.stopOpacity ?? 1 });
-    if (stops.length > MAX_STOPS) refuse(`a gradient has more than ${MAX_STOPS} stops`);
   }
-  return { kind, boundingBox, values, transform: parseTransform(common('gradientTransform')), stops };
+  return { kind, boundingBox, values, transform: common('gradientTransform', parseTransform) ?? IDENTITY, stops };
 }
 
 /** A stop of a paint: the opacity only where it is below 1. */
@@ -998,7 +1102,7 @@ function gradientPaint(gradient: Gradient, outline: PathCommand[]): { paint: Pai
   if (stops.length === 1) return solid;
   let transform = gradient.transform;
   if (gradient.boundingBox) {
-    const box = pathBounds(outline, IDENTITY);
+    const box = boundsOf(outline);
     if (!box || box.maxX - box.minX <= 0 || box.maxY - box.minY <= 0) return undefined;
     transform = multiply([box.maxX - box.minX, 0, 0, box.maxY - box.minY, box.minX, box.minY], transform);
   }
@@ -1034,7 +1138,7 @@ function readUse(el: Element, ids: Map<string, Element>): Use {
   const id = hrefOf(el);
   if (id === undefined) return refuse('use without a reference is not supported');
   const target = ids.get(id);
-  if (!target) return refuse(`reference #${id} not found`);
+  if (!target) return refuse(`reference #${shown(id)} not found`);
   // They size the viewport of a symbol; on a use of anything else they have no effect.
   if (target.name === 'symbol' && (el.attrs.has('width') || el.attrs.has('height'))) {
     refuse('width and height on a use of a symbol are not supported');
@@ -1197,10 +1301,11 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
   // and symbol, their settings.
   const gradients = new Map<Element, Gradient>();
   const gradientElements: Element[] = [];
+  const parsedValues = new Map<string, Map<string, unknown>>();
   const uses = new Map<Element, Use>();
   const prepare = (el: Element, inClipPath: boolean, outerColor: string): void => {
     checkpoint();
-    el.props = readProps(el, ids, styles);
+    el.props = readProps(el, ids, styles, parsedValues);
     const color = el.props.color ?? outerColor;
     // A stop's currentColor is the colour where the stop stands.
     if (el.props.stopColor === CURRENT) el.props.stopColor = color;
@@ -1208,7 +1313,7 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
     if (el.name === 'clipPath' && el.props.clip !== undefined) refuse('clip-path on a clipPath is not supported');
     if (el.name === 'clipPath') {
       const units = el.attrs.get('clipPathUnits')?.trim() ?? 'userSpaceOnUse';
-      if (units !== 'userSpaceOnUse') refuse(`clipPathUnits ${units} is not supported`);
+      if (units !== 'userSpaceOnUse') refuse(`clipPathUnits ${shown(units)} is not supported`);
     }
     if (el.name === 'use') uses.set(el, readUse(el, ids));
     if (el.name === 'symbol') checkSymbol(el);
@@ -1243,7 +1348,7 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
       if (use && !SHAPES.has(shape.name)) refuse(`use of <${shape.name}> inside a clipPath is not supported`);
       if (use && own.clip !== undefined) refuse('clip-path inside a clipPath is not supported');
       if (!SHAPES.has(shape.name) || !props.displayed || !own.displayed || (own.visible ?? props.visible) === false) continue;
-      const outline = geometry(shape);
+      const outline = outlineOf(shape);
       if (!outline) continue;
       spend(outline.length);
       const rule = own.clipRule ?? (use ? props.clipRule : undefined) ?? el.props!.clipRule ?? 'nonzero';
@@ -1300,7 +1405,7 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
   };
 
   const draw = (el: Element, m: Matrix, style: Inherited, clips: Clip[], opacity: number, out: Shape[]): void => {
-    const outline = geometry(el);
+    const outline = outlineOf(el);
     if (!outline || !style.visible) return;
     let fillOpacity = style.fillOpacity;
     let strokeOpacity = style.strokeOpacity;

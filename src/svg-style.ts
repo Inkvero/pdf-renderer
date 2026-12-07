@@ -6,7 +6,7 @@
 // declarations. Everything else is refused. The scanners are hand-written and run once over the text, which
 // the reader has already bounded in size.
 
-import { refuse } from './svg-refusal.ts';
+import { refuse, shown } from './svg-refusal.ts';
 
 export const MAX_STYLE_RULES = 2_000;
 export const MAX_SELECTORS = 64;
@@ -142,7 +142,7 @@ export function parseStyleSheet(raw: string, count: number, checkpoint: () => vo
     if (text[at] === '@') {
       let end = at + 1;
       while (end < text.length && /[\w-]/.test(text[end]!)) end += 1;
-      return refuse(`@-rule ${text.slice(at, end)} is not supported`);
+      return refuse(`@-rule ${shown(text.slice(at, end))} is not supported`);
     }
     const open = text.indexOf('{', at);
     if (open < 0) return refuse(INVALID_SHEET);

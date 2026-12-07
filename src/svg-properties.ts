@@ -84,6 +84,16 @@ export const PRESENTATION_ATTRIBUTES = new Set([
   ...APPLIED,
   ...IGNORED,
   ...Object.keys(DEFAULT_ONLY),
+  'font-family',
+  'font-size',
+  'font-size-adjust',
+  'font-stretch',
+  'font-style',
+  'font-variant',
+  'font-weight',
+  'text-anchor',
+  'text-decoration',
+  'text-overflow',
   'clip',
   'color-interpolation-filters',
   'color-profile',
@@ -110,6 +120,19 @@ export function propertyKind(name: string): PropertyKind {
 export function isDefaultValue(name: string, value: string): boolean {
   const lower = value.trim().toLowerCase();
   if (lower === 'inherit') return true;
-  if (name === 'stroke-dashoffset' && /^[+-]?(?:0+\.?0*|\.0+)(?:px)?$/.test(lower)) return true;
+  if (name === 'stroke-dashoffset' && isZero(lower)) return true;
   return DEFAULT_ONLY[name]!.includes(lower);
+}
+
+/** A zero length: a sign, zeros with at most one decimal point, and `px`, in one pass over the text. */
+function isZero(text: string): boolean {
+  const end = text.endsWith('px') ? text.length - 2 : text.length;
+  let zeros = 0;
+  let points = 0;
+  for (let at = text[0] === '+' || text[0] === '-' ? 1 : 0; at < end; at += 1) {
+    if (text[at] === '0') zeros += 1;
+    else if (text[at] === '.') points += 1;
+    else return false;
+  }
+  return zeros > 0 && points <= 1;
 }
