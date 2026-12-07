@@ -48,6 +48,12 @@ const MAX_STYLE_BYTES = 64 * 1024;
 const MAX_CLASSES = 16;
 /** `use` elements inside the content of a `use` element, counted from the outermost. */
 const MAX_USE_DEPTH = 8;
+/**
+ * Elements nested inside one another once every `use` is replaced by what it draws and every masked element
+ * by its mask's content, the root counted: what the drawing walk recurses through, so it stays well inside
+ * a small stack.
+ */
+const MAX_EXPANDED_DEPTH = 128;
 /** Transparency groups a drawing makes, and how deep they may be nested in one another. */
 const MAX_GROUPS = 256;
 const MAX_GROUP_DEPTH = 8;
@@ -1192,12 +1198,23 @@ function checkSymbol(el: Element): void {
  * 1,000 elements counts 1,000 more) and every masked element by its mask's content as well.
  */
 function checkExpansion(root: Element, uses: Map<Element, Use>, ids: Map<string, Element>, checkpoint: () => void): void {
-  const done = new Map<Element, { size: number; depth: number }>();
+  /**
+   * Per element: elements once expanded, then on the deepest path below it the `use` levels, the mask
+   * references and the elements nested in one another, itself included.
+   */
+  type Part = { size: number; depth: number; masks: number; nested: number };
+  const done = new Map<Element, Part>();
   const open = new Set<Element>();
-  const visit = (el: Element, level: number): { size: number; depth: number } => {
+  const tooDeep = (): never => refuse(`nested deeper than ${MAX_EXPANDED_DEPTH} levels once use elements are expanded`);
+  // Every step down is checked before it is taken, so the recursion is never deeper than
+  // `MAX_EXPANDED_DEPTH` elements, whatever the references.
+  const visit = (el: Element, level: number, masked: number, outer: number): Part => {
+    if (outer + 1 > MAX_EXPANDED_DEPTH) tooDeep();
     const known = done.get(el);
     if (known) {
       if (level + known.depth > MAX_USE_DEPTH) refuse(`use elements nested deeper than ${MAX_USE_DEPTH} levels`);
+      if (masked + known.masks > 1) refuse('mask inside a mask is not supported');
+      if (outer + known.nested > MAX_EXPANDED_DEPTH) tooDeep();
       return known;
     }
     if (open.has(el)) return refuse('use elements form a cycle');
@@ -1205,26 +1222,35 @@ function checkExpansion(root: Element, uses: Map<Element, Use>, ids: Map<string,
     checkpoint();
     let size = 1;
     let depth = 0;
-    const add = (part: { size: number; depth: number }, nested: number): void => {
+    let masks = 0;
+    let nested = 1;
+    const add = (part: Part, uses: number, mask: number): void => {
       size += part.size;
-      depth = Math.max(depth, part.depth + nested);
+      depth = Math.max(depth, part.depth + uses);
+      masks = Math.max(masks, part.masks + mask);
+      nested = Math.max(nested, part.nested + 1);
       if (size > MAX_ELEMENTS) refuse(`more than ${MAX_ELEMENTS} elements after use elements are expanded`);
     };
     const use = uses.get(el);
     if (use) {
       if (level + 1 > MAX_USE_DEPTH) refuse(`use elements nested deeper than ${MAX_USE_DEPTH} levels`);
-      add(visit(use.target, level + 1), 1);
+      add(visit(use.target, level + 1, masked, outer + 1), 1, 0);
     }
-    // The content of a mask is drawn again for every element that uses it.
+    // The content of a mask is drawn again for every element that uses it; no path crosses two masks.
     const mask = el.props?.mask;
-    if (mask !== undefined) add(visit(ids.get(mask)!, level), 0);
-    for (const child of el.children) add(visit(child, level), 0);
+    if (mask !== undefined) {
+      const target = ids.get(mask)!;
+      // A mask reached again while its own content is being counted draws its own masked element.
+      if (masked + 1 > 1 || open.has(target)) refuse('mask inside a mask is not supported');
+      add(visit(target, level, masked + 1, outer + 1), 0, 1);
+    }
+    for (const child of el.children) add(visit(child, level, masked, outer + 1), 0, 0);
     open.delete(el);
-    const result = { size, depth };
+    const result = { size, depth, masks, nested };
     done.set(el, result);
     return result;
   };
-  visit(root, 0);
+  visit(root, 0, 0, 0);
 }
 
 /**
@@ -1234,25 +1260,23 @@ function checkExpansion(root: Element, uses: Map<Element, Use>, ids: Map<string,
  * `use`; a cycle of `use` elements is refused by `checkExpansion`.
  */
 function checkMaskContent(masks: Iterable<Element>, uses: Map<Element, Use>, checkpoint: () => void): void {
-  const known = new Map<Element, boolean>();
-  const holdsMask = (el: Element): boolean => {
-    const seen = known.get(el);
-    if (seen !== undefined) return seen;
-    known.set(el, false);
-    checkpoint();
-    const use = uses.get(el);
-    let found = el.props!.mask !== undefined || (use !== undefined && holdsMask(use.target));
-    for (const child of el.children) {
-      if (found) break;
-      if (!NOT_DRAWN.has(child.name)) found = holdsMask(child);
+  // Without recursion: every element is visited at most once, so neither a long chain of references nor a
+  // cycle can make the walk deep or long.
+  const seen = new Set<Element>();
+  const pending: Element[] = [];
+  const reach = (el: Element): void => {
+    if (!seen.has(el)) {
+      seen.add(el);
+      pending.push(el);
     }
-    known.set(el, found);
-    return found;
   };
-  for (const mask of masks) {
-    for (const child of mask.children) {
-      if (!NOT_DRAWN.has(child.name) && holdsMask(child)) refuse('mask inside a mask is not supported');
-    }
+  for (const mask of masks) for (const child of mask.children) if (!NOT_DRAWN.has(child.name)) reach(child);
+  for (let el = pending.pop(); el !== undefined; el = pending.pop()) {
+    checkpoint();
+    if (el.props!.mask !== undefined) refuse('mask inside a mask is not supported');
+    const use = uses.get(el);
+    if (use) reach(use.target);
+    for (const child of el.children) if (!NOT_DRAWN.has(child.name)) reach(child);
   }
 }
 
@@ -1398,8 +1422,9 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
   prepare(root, false, INITIAL.color);
   // Gradients once every element is prepared: a gradient may inherit the stops of one later in the file.
   for (const el of gradientElements) gradients.set(el, readGradient(el, size, ids));
-  checkMaskContent(maskSettings.keys(), uses, checkpoint);
+  // The depth and cycles of references first: no walk over references starts before they are bounded.
   checkExpansion(root, uses, ids, checkpoint);
+  checkMaskContent(maskSettings.keys(), uses, checkpoint);
 
   let segments = 0;
   const spend = (n: number): void => {
