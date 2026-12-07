@@ -35,7 +35,7 @@ const CRC_TABLE = (() => {
 /** CRC-32 as PNG uses it (ISO 3309). */
 export function crc32(bytes: Uint8Array): number {
   let c = 0xffffffff;
-  for (const byte of bytes) c = CRC_TABLE[(c ^ byte) & 0xff]! ^ (c >>> 8);
+  for (let i = 0; i < bytes.length; i += 1) c = CRC_TABLE[(c ^ bytes[i]!) & 0xff]! ^ (c >>> 8);
   return (c ^ 0xffffffff) >>> 0;
 }
 
@@ -48,11 +48,42 @@ export interface PngHeader {
   interlace: 0 | 1;
 }
 
+/**
+ * The image data of all IDAT chunks of `data` as one piece (at most the 8 MB a file may have), without a
+ * copy when there is one chunk. Handed to the decompressor as hundreds of thousands of tiny pieces, the data
+ * of a file split into tiny chunks takes seconds to decompress, with no checkpoint in between.
+ */
+function joinImageData(data: Uint8Array, starts: number[], ends: number[], checkpoint: () => void): Uint8Array {
+  if (starts.length === 1) return data.subarray(starts[0], ends[0]);
+  let length = 0;
+  for (let i = 0; i < starts.length; i += 1) length += ends[i]! - starts[i]!;
+  const joined = new Uint8Array(length);
+  let at = 0;
+  for (let i = 0; i < starts.length; i += 1) {
+    if (i % 65_536 === 0) checkpoint();
+    joined.set(data.subarray(starts[i], ends[i]), at);
+    at += ends[i]! - starts[i]!;
+  }
+  return joined;
+}
+
+/** The image data of all IDAT chunks decompressed, as a stream of pieces; the data is not copied. */
+export function inflateImageData(chunks: Uint8Array[]): ReadableStream<Uint8Array> {
+  const data = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks);
+  const source = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(data);
+      controller.close();
+    },
+  });
+  return source.pipeThrough(new DecompressionStream('deflate') as unknown as TransformStream<Uint8Array, Uint8Array>);
+}
+
 /** Decompresses zlib data and checks that it holds exactly the scanlines of the header, each with a valid filter type. */
 async function checkImageData(chunks: Uint8Array[], header: PngHeader, checkpoint: () => void): Promise<boolean> {
   const rowBytes = Math.ceil((header.width * COLOUR_TYPES[header.colourType]!.channels * header.depth) / 8);
   const expected = header.height * (rowBytes + 1);
-  const stream = new Blob(chunks as Uint8Array<ArrayBuffer>[]).stream().pipeThrough(new DecompressionStream('deflate'));
+  const stream = inflateImageData(chunks);
   const reader = stream.getReader();
   let total = 0;
   /** Where the next scanline starts: its first byte is the filter type, 0 to 4. */
@@ -84,6 +115,11 @@ export interface PngOptions {
    * decompressed, the costly part; may throw to stop.
    */
   reserve?: (pixels: number) => void;
+  /**
+   * A turn of the event loop to await, or `undefined`; asked for between the slices of a file being
+   * rewritten, so that the work of a large one gives way to timers and other renders.
+   */
+  pause?: () => Promise<void> | undefined;
 }
 
 /**
@@ -98,7 +134,7 @@ export async function readPng(
   checkpoint: () => void = () => {},
   options: PngOptions = {},
 ): Promise<{ width: number; height: number; data: Uint8Array }> {
-  const { maxPixels = Infinity, reserve } = options;
+  const { maxPixels = Infinity, reserve, pause } = options;
   const refuse = (reason: string): never => {
     throw new RenderError('ASSET_INVALID', `asset "${asset}": ${reason}`, { asset, reason });
   };
@@ -110,7 +146,12 @@ export async function readPng(
   let palette: Uint8Array | undefined;
   let paletteEntries = 0;
   let transparency: Uint8Array | undefined;
-  const imageData: Uint8Array[] = [];
+  /**
+   * Where the data of each IDAT chunk starts and ends, as numbers: a file may hold hundreds of thousands of
+   * tiny chunks, and a view of each would cost far more memory than the file.
+   */
+  const imageStarts: number[] = [];
+  const imageEnds: number[] = [];
   let ended = false;
   let at = 8;
   while (at < data.length) {
@@ -141,7 +182,7 @@ export async function readPng(
         break;
       }
       case 'PLTE':
-        if (paletteEntries > 0 || imageData.length > 0 || length === 0 || length % 3 !== 0 || length / 3 > 256) refuse('invalid PLTE');
+        if (paletteEntries > 0 || imageStarts.length > 0 || length === 0 || length % 3 !== 0 || length / 3 > 256) refuse('invalid PLTE');
         if (header!.colourType === 0 || header!.colourType === 4) refuse('invalid PLTE');
         // In a truecolour file the palette is only a suggestion; the file is rewritten without it.
         palette = body;
@@ -151,7 +192,8 @@ export async function readPng(
         transparency = body;
         break;
       case 'IDAT':
-        imageData.push(body);
+        imageStarts.push(at - 4 - length);
+        imageEnds.push(at - 4);
         break;
       case 'IEND':
         ended = true;
@@ -162,7 +204,7 @@ export async function readPng(
     }
   }
   if (!header) return refuse('missing IHDR');
-  if (imageData.length === 0) refuse('missing IDAT');
+  if (imageStarts.length === 0) refuse('missing IDAT');
   if (!ended) refuse('missing IEND');
 
   if (header.colourType === 3) {
@@ -181,6 +223,7 @@ export async function readPng(
   }
   const suggestedPalette = header.colourType !== 3 && palette !== undefined;
   reserve?.(header.width * header.height);
+  const imageData = [joinImageData(data, imageStarts, imageEnds, checkpoint)];
   const size = { width: header.width, height: header.height };
   if (!needsConversion(header, hasColourKey, partialPalette, suggestedPalette)) {
     if (!(await checkImageData(imageData, header, checkpoint))) refuse('image data is damaged');
@@ -190,6 +233,7 @@ export async function readPng(
     const converted = await convertPng(
       { header, idat: imageData, palette: header.colourType === 3 ? palette : undefined, transparency },
       checkpoint,
+      pause,
     );
     return { ...size, data: converted };
   } catch (error) {

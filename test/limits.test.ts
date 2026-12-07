@@ -45,7 +45,7 @@ import { readSvg } from '../src/svg.ts';
 import type { Block, PageSetup } from '../src/tree.ts';
 import { PdfkitWriter } from '../src/writer-pdfkit.ts';
 import { basicFixture } from './support/fixtures.ts';
-import { PNG_SIGNATURE, chunk, concat, encodeLarge16BitInterlacedPng, encodeLargePng, encodePng, ihdr } from './support/png.ts';
+import { PNG_SIGNATURE, chunk, concat, encodeLargePng, encodeTwoValued16BitPng, encodePng, encodeTwoValuedPalettePng, ihdr } from './support/png.ts';
 
 type Assets = NonNullable<RenderOptions['assets']>;
 
@@ -937,14 +937,19 @@ describe('image pixels', () => {
 });
 
 describe('converted PNG', () => {
-  /** The worst case for converting at the default limits: 2048 by 2048 pixels, 16-bit RGBA, interlaced. */
-  const worst = encodeLarge16BitInterlacedPng(2048, 2048);
+  /** The most memory-hungry case measured at the default limits: 2048 by 2048 16-bit RGBA, interlaced, two-valued. */
+  const heavy = encodeTwoValued16BitPng(2048, 2048);
+  /**
+   * The costliest case to compress: two-valued pixels at the pixel limit, cheap to decode, rewritten as 12 MB
+   * of two-valued RGB. zlib at level 9, in a single call, took over 8 seconds on one such image.
+   */
+  const twoValued = [encodeTwoValuedPalettePng(2048, 2048, 5), encodeTwoValuedPalettePng(2048, 2048, 6)];
 
   it('renders a 2048 by 2048 16-bit RGBA interlaced PNG within 300 MB for the whole process', { timeout: 120_000 }, async () => {
     const dir = await mkdtemp(join(tmpdir(), 'inkvero-png-'));
     try {
       const file = join(dir, 'logo.png');
-      await writeFile(file, worst);
+      await writeFile(file, heavy);
       const script = fileURLToPath(new URL('./support/png-memory.ts', import.meta.url));
       const flags = process.features.typescript ? ['--no-warnings'] : ['--no-warnings', '--experimental-strip-types'];
       const output = await new Promise<string>((resolve, reject) => {
@@ -960,7 +965,7 @@ describe('converted PNG', () => {
     }
   });
 
-  it('stops converting at a checkpoint, and a render at its time limit', { timeout: 60_000 }, async () => {
+  it('stops converting at a checkpoint', { timeout: 60_000 }, async () => {
     let calls = 0;
     const stop = new RenderError('TIMEOUT', 'too slow');
     const stopping = (): void => {
@@ -968,12 +973,30 @@ describe('converted PNG', () => {
       if (calls === 500) throw stop;
     };
     // Far fewer checkpoints than rows: the stop comes in the middle of the conversion.
-    await expect(readPng(worst, 'logo', stopping)).rejects.toBe(stop);
-    const doc = documentOf([image({ asset: 'logo', maxWidth: 100, maxHeight: 100, alt: 'Logo' })]);
+    await expect(readPng(heavy, 'logo', stopping)).rejects.toBe(stop);
+  });
+
+  it('reaches a checkpoint at least every half second while it converts and compresses', { timeout: 60_000 }, async () => {
+    let last = performance.now();
+    let longest = 0;
+    await readPng(twoValued[0]!, 'logo', () => {
+      const now = performance.now();
+      longest = Math.max(longest, now - last);
+      last = now;
+    });
+    // One zlib call at level 9 over the whole rewritten file went over 8 seconds without a checkpoint; in
+    // slices, the longest stretch measured is under 50 ms.
+    expect(longest).toBeLessThan(500);
+  });
+
+  it('stops a render at its time limit while it converts, soon after the limit', { timeout: 60_000 }, async () => {
+    const doc = documentOf([image({ asset: 'a', maxWidth: 100, maxHeight: 100, alt: 'A' }), image({ asset: 'b', maxWidth: 100, maxHeight: 100, alt: 'B' })]);
+    const assets: Assets = { a: { type: 'png', data: twoValued[0]! }, b: { type: 'png', data: twoValued[1]! } };
+    const timeoutMs = 100;
     const started = performance.now();
-    const error = await errorOf(() => render(doc, { fonts, assets: { logo: { type: 'png', data: worst } }, timeoutMs: 30 }));
+    const error = await errorOf(() => render(doc, { fonts, assets, timeoutMs }));
     expect(error.code).toBe('TIMEOUT');
-    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(performance.now() - started - timeoutMs).toBeLessThan(1_000);
   });
 });
 

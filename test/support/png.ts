@@ -166,36 +166,65 @@ export function encodeLargePng(width: number, height: number, colorType: 0 | 2 |
   return concat([PNG_SIGNATURE, chunk('IHDR', ihdr(width, height, 8, colorType)), chunk('IDAT', deflateSync(raw)), chunk('IEND')]);
 }
 
+/** A small seeded random number generator (xorshift), so that test images are the same on every run. */
+const randomBits = (seed: number): (() => number) => {
+  let state = seed >>> 0 || 1;
+  return () => {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    state >>>= 0;
+    return state;
+  };
+};
+
+/** The length of the image data of an interlaced image: every non-empty pass, each row with its filter byte. */
+const interlacedLength = (width: number, height: number, bitsPerPixel: number): number =>
+  PASSES.reduce((n, [x0, y0, dx, dy]) => {
+    const w = width > x0 ? Math.ceil((width - x0) / dx) : 0;
+    const h = height > y0 ? Math.ceil((height - y0) / dy) : 0;
+    return w > 0 && h > 0 ? n + h * (1 + Math.ceil((w * bitsPerPixel) / 8)) : n;
+  }, 0);
+
 /**
- * A large 16-bit RGBA, interlaced PNG, made quickly: bands of colour whose alpha fades across the image,
- * so that it compresses to well under the 8 MB a file may have. The worst case for converting.
+ * A 16-bit RGBA, interlaced PNG of `width` by `height` whose samples are 0 or 65535 at random. It compresses
+ * to well under 8 MB, and is the most memory-hungry kind of image measured for converting and embedding:
+ * the writer has to split and compress 16 MB of two-valued RGBA.
  */
-export function encodeLarge16BitInterlacedPng(width: number, height: number): Uint8Array {
-  const passes = PASSES.map(([x0, y0, dx, dy]) => ({
-    x0,
-    y0,
-    dx,
-    dy,
-    w: width > x0 ? Math.ceil((width - x0) / dx) : 0,
-    h: height > y0 ? Math.ceil((height - y0) / dy) : 0,
-  })).filter((p) => p.w > 0 && p.h > 0);
-  const raw = new Uint8Array(passes.reduce((n, p) => n + p.h * (1 + p.w * 8), 0));
-  const view = new DataView(raw.buffer);
+export function encodeTwoValued16BitPng(width: number, height: number, seed = 3): Uint8Array {
+  const next = randomBits(seed);
+  const raw = new Uint8Array(interlacedLength(width, height, 64));
   let at = 0;
-  for (const p of passes) {
-    for (let j = 0; j < p.h; j += 1) {
+  for (const [x0, y0, dx, dy] of PASSES) {
+    const w = width > x0 ? Math.ceil((width - x0) / dx) : 0;
+    const h = height > y0 ? Math.ceil((height - y0) / dy) : 0;
+    if (w === 0 || h === 0) continue;
+    for (let row = 0; row < h; row += 1) {
+      // Filter type 0, then both bytes of each sample alike.
       at += 1;
-      const y = p.y0 + j * p.dy;
-      for (let i = 0; i < p.w; i += 1) {
-        const x = p.x0 + i * p.dx;
-        // Bands of 16 pixels in each sample, so the picture compresses well.
-        view.setUint16(at, ((x >> 4) & 0xff) * 257);
-        view.setUint16(at + 2, ((y >> 4) & 0xff) * 257);
-        view.setUint16(at + 4, (((x + y) >> 5) & 0xff) * 257);
-        view.setUint16(at + 6, Math.floor(((x >> 4) / ((width >> 4) + 1)) * 255) * 257);
-        at += 8;
-      }
+      for (let i = 0; i < w * 4; i += 1, at += 2) raw[at] = raw[at + 1] = next() & 1 ? 0xff : 0;
     }
   }
-  return concat([PNG_SIGNATURE, chunk('IHDR', ihdr(width, height, 16, 6, 1)), chunk('IDAT', deflateSync(raw)), chunk('IEND')]);
+  return concat([PNG_SIGNATURE, chunk('IHDR', ihdr(width, height, 16, 6, 1)), chunk('IDAT', deflateSync(raw, { level: 1 })), chunk('IEND')]);
+}
+
+/**
+ * A 1-bit palette, interlaced PNG of `width` by `height` of random black and white pixels. It is cheap to
+ * decode, but becomes 3 bytes a pixel of two-valued RGB once rewritten: the case where compressing the
+ * rewritten file costs the most, and where zlib's higher levels take many seconds.
+ */
+export function encodeTwoValuedPalettePng(width: number, height: number, seed = 5): Uint8Array {
+  const next = randomBits(seed);
+  const raw = new Uint8Array(interlacedLength(width, height, 1));
+  for (let i = 0; i < raw.length; i += 1) raw[i] = next() & 0xff;
+  // Every filter byte is 0 (None); random bytes there would be invalid filter types.
+  let at = 0;
+  for (const [x0, y0, dx, dy] of PASSES) {
+    const w = width > x0 ? Math.ceil((width - x0) / dx) : 0;
+    const h = height > y0 ? Math.ceil((height - y0) / dy) : 0;
+    if (w === 0 || h === 0) continue;
+    for (let row = 0; row < h; row += 1, at += 1 + Math.ceil(w / 8)) raw[at] = 0;
+  }
+  const palette = chunk('PLTE', Uint8Array.of(0, 0, 0, 255, 255, 255));
+  return concat([PNG_SIGNATURE, chunk('IHDR', ihdr(width, height, 1, 3, 1)), palette, chunk('IDAT', deflateSync(raw, { level: 1 })), chunk('IEND')]);
 }

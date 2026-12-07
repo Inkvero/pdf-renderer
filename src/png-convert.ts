@@ -14,8 +14,8 @@
 // comes; only the output and two scanlines are held.
 // Gamma, chromaticities and colour profiles are not applied, as for every other PNG.
 
-import { deflateSync } from 'node:zlib';
-import { crc32 } from './png.ts';
+import { constants, deflateRawSync } from 'node:zlib';
+import { crc32, inflateImageData } from './png.ts';
 import type { PngHeader } from './png.ts';
 
 /** The image data does not fit the header: wrong length, an unknown filter type, or a palette index beyond the palette. */
@@ -122,6 +122,82 @@ function chunk(type: string, data: Uint8Array): Uint8Array {
   return out;
 }
 
+/** 16-bit samples reduced to 8 bits, round(v / 257), by table. */
+const scale16 = Uint8Array.from({ length: 65536 }, (_, v) => Math.round(v / 257));
+
+/**
+ * The zlib compression level of a rewritten file, chosen by measurement. A small valid file can become 16 MB
+ * of rows with only a few distinct values, where zlib's search is slowest: compressing 16 MB of two- to
+ * four-valued data took about 0.2 s at level 1, 0.45 s at level 4, 0.8 to 0.95 s at level 5, 3 s at level 6
+ * and over a minute at level 9. Level 4 keeps the whole conversion of every such case at the limits under
+ * a second; its files were about 20 percent larger than level 9 for logos and 3 percent for PngSuite.
+ */
+export const LEVEL = 4;
+/** Bytes of rows compressed between two checkpoints, see `compress`: under 10 ms of work at level 4 on the slowest data measured. */
+export const SLICE_BYTES = 256 * 1024;
+
+/** Adler-32 of `bytes`, continuing from `adler`, as zlib computes it. */
+function adler32(bytes: Uint8Array, adler: number): number {
+  let a = adler & 0xffff;
+  let b = adler >>> 16;
+  for (let i = 0; i < bytes.length; ) {
+    // 5,552 bytes is the most that can be summed before the sums must be reduced (as in zlib).
+    const end = Math.min(bytes.length, i + 5552);
+    for (; i < end; i += 1) {
+      a += bytes[i]!;
+      b += a;
+    }
+    a %= 65521;
+    b %= 65521;
+  }
+  return ((b << 16) | a) >>> 0;
+}
+
+/**
+ * Compresses the scanlines of a rewritten file as one zlib stream, in slices of whole rows of about
+ * `sliceBytes`, with a checkpoint after each, so that a time limit or an abort stops the work within a
+ * slice. Each slice is deflated on its own and ended with a sync flush, so the bytes depend only on the
+ * rows and the slice size, never on timing; an empty final block, the zlib header and the Adler-32 of all
+ * rows close the stream. A slice does not reach back into the one before, which costs little: the slices
+ * are far longer than the 32 KB that deflate looks back.
+ * After each slice `pause` may hand a turn of the event loop to timers and other renders.
+ */
+export async function compress(
+  rows: Uint8Array,
+  rowBytes: number,
+  checkpoint: () => void,
+  pause: () => Promise<void> | undefined = () => undefined,
+  level: number = LEVEL,
+  sliceBytes: number = SLICE_BYTES,
+): Promise<Uint8Array> {
+  const step = Math.max(1, Math.floor(sliceBytes / rowBytes)) * rowBytes;
+  // CMF: deflate with a 32 KB window; FLG: the level class, and a check value that makes CMF.FLG a multiple of 31.
+  const levelClass = level <= 1 ? 0 : level <= 5 ? 1 : level === 6 ? 2 : 3;
+  const flg = (levelClass << 6) | (31 - (((0x78 << 8) | (levelClass << 6)) % 31));
+  const parts: Uint8Array[] = [Uint8Array.of(0x78, flg)];
+  let adler = 1;
+  for (let at = 0; at < rows.length; at += step) {
+    const slice = rows.subarray(at, Math.min(rows.length, at + step));
+    parts.push(deflateRawSync(slice, { level, finishFlush: constants.Z_SYNC_FLUSH }));
+    adler = adler32(slice, adler);
+    checkpoint();
+    const turn = pause();
+    if (turn) await turn;
+  }
+  // The final block: fixed Huffman codes, no data.
+  parts.push(Uint8Array.of(0x03, 0x00));
+  const trailer = new Uint8Array(4);
+  new DataView(trailer.buffer).setUint32(0, adler);
+  parts.push(trailer);
+  const stream = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let offset = 0;
+  for (const p of parts) {
+    stream.set(p, offset);
+    offset += p.length;
+  }
+  return stream;
+}
+
 const SIGNATURE = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
 
 /**
@@ -134,6 +210,7 @@ const SIGNATURE = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
 export async function convertPng(
   parts: { header: PngHeader; idat: Uint8Array[]; palette?: Uint8Array; transparency?: Uint8Array },
   checkpoint: () => void,
+  pause?: () => Promise<void> | undefined,
 ): Promise<Uint8Array> {
   const { header: h, palette, transparency } = parts;
   const channels = CHANNELS[h.colourType]!;
@@ -152,41 +229,46 @@ export async function convertPng(
   /** Multiplies a low-bit grey sample to 0..255. */
   const stretch = h.depth < 8 ? 255 / (2 ** h.depth - 1) : 1;
   const bpp = Math.max(1, (channels * h.depth) >> 3);
-  const samples = new Array<number>(channels).fill(0);
 
   /** Converts one unfiltered scanline of `pass` (its filter byte first) into its pixels of the output. */
   const convertRow = (pass: Pass, row: number, line: Uint8Array): void => {
-    const y = pass.y0 + row * pass.dy;
-    for (let i = 0; i < pass.width; i += 1) {
-      // The samples of the pixel at the file's own bit depth.
-      for (let c = 0; c < channels; c += 1) {
-        const n = i * channels + c;
-        if (h.depth === 16) samples[c] = (line[1 + 2 * n]! << 8) | line[2 + 2 * n]!;
-        else if (h.depth === 8) samples[c] = line[1 + n]!;
-        else {
-          const bit = n * h.depth;
-          samples[c] = (line[1 + (bit >> 3)]! >> (8 - h.depth - (bit & 7))) & ((1 << h.depth) - 1);
-        }
-      }
-      const target = y * outRow + 1 + (pass.x0 + i * pass.dx) * outChannels;
-      if (h.colourType === 3) {
-        const index = samples[0]!;
+    const step = pass.dx * outChannels;
+    let target = (pass.y0 + row * pass.dy) * outRow + 1 + pass.x0 * outChannels;
+    if (h.colourType === 3) {
+      for (let i = 0; i < pass.width; i += 1, target += step) {
+        const bit = i * h.depth;
+        const index = h.depth === 8 ? line[1 + i]! : (line[1 + (bit >> 3)]! >> (8 - h.depth - (bit & 7))) & ((1 << h.depth) - 1);
         if (index >= paletteEntries) throw new Damaged('a palette index beyond the palette');
         out[target] = palette![3 * index]!;
         out[target + 1] = palette![3 * index + 1]!;
         out[target + 2] = palette![3 * index + 2]!;
         if (outChannels === 4) out[target + 3] = index < transparency!.length ? transparency![index]! : 255;
-        continue;
       }
+      return;
+    }
+    // Grey, grey with alpha, RGB or RGBA; below 8 bits only grey. A colour key is compared with the samples
+    // at the file's own bit depth, before they are scaled.
+    let at = 1;
+    for (let i = 0; i < pass.width; i += 1, target += step) {
+      let keyed = keyValues !== undefined;
       for (let c = 0; c < channels; c += 1) {
-        const v = samples[c]!;
-        out[target + c] = h.depth === 16 ? Math.round(v / 257) : v * stretch;
+        let v: number;
+        if (h.depth === 16) {
+          v = (line[at]! << 8) | line[at + 1]!;
+          at += 2;
+          out[target + c] = scale16[v]!;
+        } else if (h.depth === 8) {
+          v = line[at]!;
+          at += 1;
+          out[target + c] = v;
+        } else {
+          const bit = i * h.depth;
+          v = (line[1 + (bit >> 3)]! >> (8 - h.depth - (bit & 7))) & ((1 << h.depth) - 1);
+          out[target + c] = v * stretch;
+        }
+        if (keyed && v !== keyValues![c]) keyed = false;
       }
-      if (keyValues) {
-        let keyed = true;
-        for (let c = 0; c < channels; c += 1) if (samples[c] !== keyValues[c]) keyed = false;
-        out[target + channels] = keyed ? 0 : 255;
-      }
+      if (keyValues) out[target + channels] = keyed ? 0 : 255;
     }
   };
 
@@ -225,7 +307,7 @@ export async function convertPng(
   };
 
   checkpoint();
-  const stream = new Blob(parts.idat as Uint8Array<ArrayBuffer>[]).stream().pipeThrough(new DecompressionStream('deflate'));
+  const stream = inflateImageData(parts.idat);
   const reader = stream.getReader();
   try {
     for (;;) {
@@ -247,7 +329,7 @@ export async function convertPng(
   view.setUint32(0, h.width);
   view.setUint32(4, h.height);
   ihdr.set([8, outType, 0, 0, 0], 8);
-  const idat = deflateSync(out, { level: 9 });
+  const idat = await compress(out, outRow, checkpoint, pause);
   checkpoint();
   const pieces = [SIGNATURE, chunk('IHDR', ihdr), chunk('IDAT', idat), chunk('IEND', new Uint8Array(0))];
   const file = new Uint8Array(pieces.reduce((n, p) => n + p.length, 0));

@@ -1,10 +1,10 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { deflateSync } from 'node:zlib';
+import { deflateSync, inflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { RenderError } from '../src/errors.ts';
-import { Damaged, convertPng, needsConversion } from '../src/png-convert.ts';
+import { Damaged, SLICE_BYTES, compress, convertPng, needsConversion } from '../src/png-convert.ts';
 import type { PngHeader } from '../src/png.ts';
 import { expectedPixels, pixelDifference } from './support/png-reference.ts';
 import { encodePng } from './support/png.ts';
@@ -218,5 +218,38 @@ describe('needsConversion', () => {
     expect(needsConversion(h(8, 0), true, false, false)).toBe(true);
     expect(needsConversion(h(4, 3), false, true, false)).toBe(true);
     expect(needsConversion(h(8, 2), false, false, true)).toBe(true);
+  });
+});
+
+describe('compress', () => {
+  const rows = (length: number, seed: number): Uint8Array => {
+    let state = seed;
+    return Uint8Array.from({ length }, () => {
+      state = (state * 1103515245 + 12345) & 0x7fffffff;
+      return (state >> 16) % 3;
+    });
+  };
+
+  it('writes one valid zlib stream of the rows, whatever the slices', async () => {
+    for (const [length, rowBytes] of [[1, 1], [7, 7], [100_000, 1], [SLICE_BYTES * 3 + 17, 16_385], [SLICE_BYTES, SLICE_BYTES * 2]] as const) {
+      const data = rows(length, length);
+      const out = await compress(data, rowBytes, () => {});
+      expect(Buffer.from(inflateSync(out)).equals(Buffer.from(data))).toBe(true);
+    }
+  });
+
+  it('checks the time after every slice of whole rows and gives way when asked', async () => {
+    const data = rows(SLICE_BYTES * 4, 1);
+    let checks = 0;
+    let turns = 0;
+    const out = await compress(data, 1000, () => (checks += 1), () => {
+      turns += 1;
+      return turns % 2 === 0 ? Promise.resolve() : undefined;
+    });
+    // Slices of 262 rows of 1,000 bytes: 262,000 bytes each.
+    expect(checks).toBe(Math.ceil(data.length / 262_000));
+    expect(turns).toBe(checks);
+    // The bytes depend on the rows only, never on when the event loop was given a turn.
+    expect(Buffer.from(out).equals(Buffer.from(await compress(data, 1000, () => {})))).toBe(true);
   });
 });

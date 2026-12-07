@@ -143,7 +143,7 @@ export async function resolveAssets(
       const key = sha256(asset.data);
       let png = pngs.get(key);
       if (!png) {
-        png = await readPng(asset.data, name, checkpoint, { maxPixels: limits.maxImagePixels, reserve });
+        png = await readPng(asset.data, name, checkpoint, { maxPixels: limits.maxImagePixels, reserve, pause: () => guard?.pause() });
         pngs.set(key, png);
       }
       // The file as given, or its plain 8-bit rewrite when the writer would draw the original wrongly.

@@ -88,7 +88,9 @@ Files of 8 bits per sample or fewer, not interlaced, are embedded as they are, e
 - palette transparency below 8 bits per pixel, or a `tRNS` chunk that lists only some entries of a 256-colour palette: the palette becomes RGB with alpha;
 - a suggested palette (`PLTE`) in an RGB or RGBA image: the palette is dropped.
 
-The size checks below are made from the header before any image data is decompressed, and the image data of a rewritten file is decompressed only up to the length its header implies. The largest accepted case, 2,048 by 2,048 pixels of 16-bit RGBA, interlaced, was measured at a peak of about 275 MB for the whole process.
+The size checks below are made from the header before any image data is decompressed, and the image data of a rewritten file is decompressed only up to the length its header implies. The rewritten file is compressed at zlib level 4, in slices with a time check between them, so it can be larger than the original: compressing harder takes seconds for images of few distinct colours.
+
+Memory depends on the picture, not only on its size. For the largest single image the defaults allow, 2,048 by 2,048 pixels of 16-bit RGBA, interlaced, the whole process peaked at 255 to 310 MB (245 to 295 MiB) over repeated runs of smooth, noisy and two-valued pictures, the two-valued ones highest. Two such images in one document, which `maxDocumentImagePixels` allows, peaked at 310 to 337 MB; the same two pictures given as plain 8-bit RGBA files peaked at 270 to 322 MB. Lower `maxImagePixels` or `maxDocumentImagePixels` if that is too much for your process.
 
 Gamma (`gAMA`), chromaticities (`cHRM`), `sRGB` and colour profiles (`iCCP`) are not applied: the samples are drawn as they are, as for every PNG.
 
@@ -100,7 +102,7 @@ Refused with `ASSET_INVALID`, `details.reason` being exactly:
 | more than 4,096 pixels on a side | `larger than 4096 pixels on a side` |
 | more pixels than `maxImagePixels` | `more than 4194304 pixels (maxImagePixels)` (with the limit in force) |
 
-A file that is not a well-formed PNG is refused as well, with reasons such as `not a PNG file`, `chunk CRC mismatch`, `truncated chunk`, `missing IHDR`, `missing IDAT`, `missing IEND`, `invalid PLTE`, `invalid tRNS`, `unknown critical chunk` followed by the chunk type, or `image data is damaged` (image data that is longer or shorter than its header implies, has an unknown filter type, or uses a palette index beyond the palette).
+A file that is not a well-formed PNG is refused as well, with reasons such as `not a PNG file`, `chunk CRC mismatch`, `truncated chunk`, `missing IHDR`, `missing IDAT`, `missing IEND`, `invalid PLTE`, `invalid tRNS`, `unknown critical chunk` followed by the chunk type, or `image data is damaged` (image data that is longer or shorter than its header implies or has an unknown filter type; for a file that is rewritten, also a palette index beyond the palette). A palette file embedded as it is is not checked for indexes beyond its palette, as in earlier versions.
 
 ## SVG
 
