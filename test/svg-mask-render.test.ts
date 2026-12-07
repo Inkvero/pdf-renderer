@@ -43,7 +43,7 @@ const softMasks = async (pdf: Uint8Array): Promise<{ type: string; content: stri
     if (!(object instanceof PDFDict) || object.get(PDFName.of('Type')) !== PDFName.of('ExtGState')) continue;
     const mask = object.lookupMaybe(PDFName.of('SMask'), PDFDict);
     if (!mask || mask.get(PDFName.of('S')) === undefined) continue;
-    const form = mask.lookup(PDFName.of('G'), PDFRawStream);
+    const form = mask.lookup(PDFName.of('G')) as PDFRawStream;
     // pdfkit's own soft masks of gradients with stop opacity are grey groups; the masks of SVG are DeviceRGB.
     if (form.dict.lookup(PDFName.of('Group'), PDFDict).get(PDFName.of('CS')) !== PDFName.of('DeviceRGB')) continue;
     out.push({ type: String(mask.get(PDFName.of('S'))), content: new TextDecoder('latin1').decode(decodePDFRawStream(form).decode()) });
