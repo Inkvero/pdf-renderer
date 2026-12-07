@@ -45,6 +45,8 @@ export interface PngSpec {
   trns?: number[];
   /** The samples of one pixel, each in the range of the bit depth. */
   pixel: (x: number, y: number) => number[];
+  /** The filter type of each scanline, by its index in its pass; 0 (none) when not given. */
+  filter?: (row: number) => 0 | 1 | 2 | 3 | 4;
 }
 
 /** Adam7: start x, start y, step x, step y of each pass. */
@@ -58,33 +60,56 @@ const PASSES = [
   [0, 1, 1, 2],
 ] as const;
 
-/** The scanlines of a (sub)image, each with filter type 0 in front. */
+/** The Paeth predictor of the PNG specification. */
+const paeth = (a: number, b: number, c: number): number => {
+  const p = a + b - c;
+  const [pa, pb, pc] = [Math.abs(p - a), Math.abs(p - b), Math.abs(p - c)];
+  return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+};
+
+/** One scanline filtered with `type` against the previous scanline of its pass (zeros for the first). */
+function filterRow(type: number, row: number[], previous: number[], bpp: number): number[] {
+  return row.map((x, i) => {
+    const a = i >= bpp ? row[i - bpp]! : 0;
+    const b = previous[i] ?? 0;
+    const c = i >= bpp ? (previous[i - bpp] ?? 0) : 0;
+    const predicted = [0, a, b, (a + b) >> 1, paeth(a, b, c)][type]!;
+    return (x - predicted) & 0xff;
+  });
+}
+
+/** The scanlines of a (sub)image, each with its filter type in front. */
 function scanlines(spec: PngSpec, xs: number[], ys: number[]): number[] {
   const depth = spec.bitDepth ?? 8;
+  const bpp = Math.max(1, Math.ceil((CHANNELS[spec.colorType]! * depth) / 8));
   const out: number[] = [];
-  for (const y of ys) {
-    out.push(0);
+  let previous: number[] = [];
+  ys.forEach((y, index) => {
+    const row: number[] = [];
     let acc = 0;
     let bits = 0;
     for (const x of xs) {
       for (const sample of spec.pixel(x, y)) {
         if (depth === 16) {
-          out.push(sample >> 8, sample & 0xff);
+          row.push(sample >> 8, sample & 0xff);
         } else if (depth === 8) {
-          out.push(sample);
+          row.push(sample);
         } else {
           acc = (acc << depth) | sample;
           bits += depth;
           if (bits === 8) {
-            out.push(acc);
+            row.push(acc);
             acc = 0;
             bits = 0;
           }
         }
       }
     }
-    if (bits > 0) out.push(acc << (8 - bits));
-  }
+    if (bits > 0) row.push(acc << (8 - bits));
+    const type = spec.filter?.(index) ?? 0;
+    out.push(type, ...filterRow(type, row, previous, bpp));
+    previous = row;
+  });
   return out;
 }
 

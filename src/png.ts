@@ -44,15 +44,17 @@ export function crc32(bytes: Uint8Array): number {
   return (c ^ 0xffffffff) >>> 0;
 }
 
-interface Header {
+export interface PngHeader {
   width: number;
   height: number;
   depth: number;
   colourType: number;
+  /** 1 for Adam7 interlacing. */
+  interlace: 0 | 1;
 }
 
 /** Decompresses zlib data and checks that it holds exactly the scanlines of the header, each with a valid filter type. */
-async function checkImageData(chunks: Uint8Array[], header: Header, checkpoint: () => void): Promise<boolean> {
+async function checkImageData(chunks: Uint8Array[], header: PngHeader, checkpoint: () => void): Promise<boolean> {
   const rowBytes = Math.ceil((header.width * COLOUR_TYPES[header.colourType]!.channels * header.depth) / 8);
   const expected = header.height * (rowBytes + 1);
   const stream = new Blob(chunks as Uint8Array<ArrayBuffer>[]).stream().pipeThrough(new DecompressionStream('deflate'));
@@ -107,7 +109,7 @@ export async function readPng(
   if (data.length < 8 || SIGNATURE.some((b, i) => data[i] !== b)) refuse('not a PNG file');
 
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-  let header: Header | undefined;
+  let header: PngHeader | undefined;
   let paletteEntries = 0;
   let transparency: Uint8Array | undefined;
   const imageData: Uint8Array[] = [];
@@ -139,7 +141,7 @@ export async function readPng(
         if (interlace === 1) refuse('interlaced PNG is not supported');
         if (depth === 16) refuse('16-bit PNG is not supported');
         if (width * height > maxPixels) refuse(`more than ${maxPixels} pixels (maxImagePixels)`);
-        header = { width, height, depth: depth!, colourType: colourType! };
+        header = { width, height, depth: depth!, colourType: colourType!, interlace: interlace as 0 | 1 };
         break;
       }
       case 'PLTE':
