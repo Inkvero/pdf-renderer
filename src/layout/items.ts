@@ -183,17 +183,16 @@ export const sameClip = (a: PathShape, b: PathShape): boolean => {
 export const GROUP_COST = 6;
 /**
  * What a paint with stop opacity costs beyond its path, in items: pdfkit writes a soft mask, a second
- * shading with its functions and a page-sized pattern, measured at about 90 KB for a few stops; every 4
- * stops add one more.
+ * shading with its functions and a page-sized pattern, measured at about 90 KB for a few stops; each stop,
+ * written twice, adds up to about 8 KB and counts `SOFT_MASK_STOP_COST` more.
  */
 export const SOFT_MASK_COST = 20;
-/** Stops of a paint with stop opacity that cost one more item. */
-const STOPS_PER_ITEM = 4;
+export const SOFT_MASK_STOP_COST = 2;
 
 /** The cost of a paint beyond the path it paints: a gradient with stop opacity has a soft mask. */
 const paintCost = (paint: Paint | undefined): number =>
   typeof paint === 'object' && paint.stops.some((stop) => stop.opacity !== undefined)
-    ? SOFT_MASK_COST + Math.ceil(paint.stops.length / STOPS_PER_ITEM)
+    ? SOFT_MASK_COST + SOFT_MASK_STOP_COST * paint.stops.length
     : 0;
 
 /**

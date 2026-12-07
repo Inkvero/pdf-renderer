@@ -9,7 +9,7 @@ import { PDFArray, PDFDict, PDFDocument as PdfLib, PDFName, PDFNumber, PDFRawStr
 import { describe, expect, it } from 'vitest';
 import { image, paragraph, render } from '../src/index.ts';
 import type { DocumentNode, RenderOptions } from '../src/index.ts';
-import { GROUP_COST, SOFT_MASK_COST } from '../src/layout/items.ts';
+import { GROUP_COST, SOFT_MASK_COST, SOFT_MASK_STOP_COST } from '../src/layout/items.ts';
 import { Transparency } from '../src/transparency.ts';
 import type { Block } from '../src/tree.ts';
 import { checkPdf } from './support/checks.ts';
@@ -125,13 +125,13 @@ describe('transparency in the written PDF', () => {
     const flat = await needed(pair);
     expect(await needed(`<g opacity="0.5">${pair}</g>`)).toBe(flat + 1 + GROUP_COST);
     expect(await needed(`<g opacity="0.5">${pair}<g opacity="0.5">${pair}</g></g>`)).toBe(flat + 20 + 2 * (1 + GROUP_COST));
-    // A gradient with stop opacity, of 2 stops: its soft mask and one more for its stops.
+    // A gradient with stop opacity, of 2 stops: its soft mask and its stops.
     const gradient = (opacity: string): string =>
       `<linearGradient id="g"><stop stop-color="red"/><stop offset="1" stop-color="blue" ${opacity}/></linearGradient>`;
     const painted = `<rect width="1" height="1" fill="url(#g)"/>${pair.slice(0, pair.length - '<circle r="1"/>'.length)}`;
     const plain = await needed(`${gradient('')}${painted}`);
     expect(plain).toBe(flat);
-    expect(await needed(`${gradient('stop-opacity="0.5"')}${painted}`)).toBe(flat + SOFT_MASK_COST + 1);
+    expect(await needed(`${gradient('stop-opacity="0.5"')}${painted}`)).toBe(flat + SOFT_MASK_COST + 2 * SOFT_MASK_STOP_COST);
   });
 });
 
