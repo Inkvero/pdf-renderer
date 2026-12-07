@@ -165,3 +165,37 @@ export function encodeLargePng(width: number, height: number, colorType: 0 | 2 |
   }
   return concat([PNG_SIGNATURE, chunk('IHDR', ihdr(width, height, 8, colorType)), chunk('IDAT', deflateSync(raw)), chunk('IEND')]);
 }
+
+/**
+ * A large 16-bit RGBA, interlaced PNG, made quickly: bands of colour whose alpha fades across the image,
+ * so that it compresses to well under the 8 MB a file may have. The worst case for converting.
+ */
+export function encodeLarge16BitInterlacedPng(width: number, height: number): Uint8Array {
+  const passes = PASSES.map(([x0, y0, dx, dy]) => ({
+    x0,
+    y0,
+    dx,
+    dy,
+    w: width > x0 ? Math.ceil((width - x0) / dx) : 0,
+    h: height > y0 ? Math.ceil((height - y0) / dy) : 0,
+  })).filter((p) => p.w > 0 && p.h > 0);
+  const raw = new Uint8Array(passes.reduce((n, p) => n + p.h * (1 + p.w * 8), 0));
+  const view = new DataView(raw.buffer);
+  let at = 0;
+  for (const p of passes) {
+    for (let j = 0; j < p.h; j += 1) {
+      at += 1;
+      const y = p.y0 + j * p.dy;
+      for (let i = 0; i < p.w; i += 1) {
+        const x = p.x0 + i * p.dx;
+        // Bands of 16 pixels in each sample, so the picture compresses well.
+        view.setUint16(at, ((x >> 4) & 0xff) * 257);
+        view.setUint16(at + 2, ((y >> 4) & 0xff) * 257);
+        view.setUint16(at + 4, (((x + y) >> 5) & 0xff) * 257);
+        view.setUint16(at + 6, Math.floor(((x >> 4) / ((width >> 4) + 1)) * 255) * 257);
+        at += 8;
+      }
+    }
+  }
+  return concat([PNG_SIGNATURE, chunk('IHDR', ihdr(width, height, 16, 6, 1)), chunk('IDAT', deflateSync(raw)), chunk('IEND')]);
+}

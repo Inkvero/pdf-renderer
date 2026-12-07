@@ -1,7 +1,12 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import PDFDocument from 'pdfkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RenderError } from '../src/errors.ts';
@@ -40,7 +45,7 @@ import { readSvg } from '../src/svg.ts';
 import type { Block, PageSetup } from '../src/tree.ts';
 import { PdfkitWriter } from '../src/writer-pdfkit.ts';
 import { basicFixture } from './support/fixtures.ts';
-import { PNG_SIGNATURE, chunk, concat, encodeLargePng, encodePng, ihdr } from './support/png.ts';
+import { PNG_SIGNATURE, chunk, concat, encodeLarge16BitInterlacedPng, encodeLargePng, encodePng, ihdr } from './support/png.ts';
 
 type Assets = NonNullable<RenderOptions['assets']>;
 
@@ -928,6 +933,47 @@ describe('image pixels', () => {
     const error = await errorOf(() => render(documentOf([p('Text')]), { fonts, assets }));
     expect(error.code).toBe('LIMIT_EXCEEDED');
     expect(error.details).toEqual({ limit: 'maxDocumentImagePixels', value: 8_388_608 });
+  });
+});
+
+describe('converted PNG', () => {
+  /** The worst case for converting at the default limits: 2048 by 2048 pixels, 16-bit RGBA, interlaced. */
+  const worst = encodeLarge16BitInterlacedPng(2048, 2048);
+
+  it('renders a 2048 by 2048 16-bit RGBA interlaced PNG within 300 MB for the whole process', { timeout: 120_000 }, async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'inkvero-png-'));
+    try {
+      const file = join(dir, 'logo.png');
+      await writeFile(file, worst);
+      const script = fileURLToPath(new URL('./support/png-memory.ts', import.meta.url));
+      const flags = process.features.typescript ? ['--no-warnings'] : ['--no-warnings', '--experimental-strip-types'];
+      const output = await new Promise<string>((resolve, reject) => {
+        execFile(process.execPath, [...flags, script, file], { encoding: 'utf8' }, (error, stdout, stderr) => {
+          if (error) reject(new Error(`${error.message}\n${stderr}`));
+          else resolve(stdout);
+        });
+      });
+      const { peak } = JSON.parse(output) as { peak: number };
+      expect(peak).toBeLessThan(300 * 1024 * 1024);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('stops converting at a checkpoint, and a render at its time limit', { timeout: 60_000 }, async () => {
+    let calls = 0;
+    const stop = new RenderError('TIMEOUT', 'too slow');
+    const stopping = (): void => {
+      calls += 1;
+      if (calls === 500) throw stop;
+    };
+    // Far fewer checkpoints than rows: the stop comes in the middle of the conversion.
+    await expect(readPng(worst, 'logo', stopping)).rejects.toBe(stop);
+    const doc = documentOf([image({ asset: 'logo', maxWidth: 100, maxHeight: 100, alt: 'Logo' })]);
+    const started = performance.now();
+    const error = await errorOf(() => render(doc, { fonts, assets: { logo: { type: 'png', data: worst } }, timeoutMs: 30 }));
+    expect(error.code).toBe('TIMEOUT');
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 });
 
