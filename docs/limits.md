@@ -22,7 +22,7 @@ Each limit is a whole number of at least 0. Misspelt names are not ignored: an u
 | `maxDocumentImagePixels` | 8,388,608 | Pixels of all PNG assets together: two images of 2048 by 2048. Every asset passed is counted, used or not, since each is decompressed to be checked; the same bytes under two names count once. |
 | `maxPathSegments` | 250,000 | Segments (move, line, curve, close) of the SVG paths and clip paths in the PDF, for every placement on every page. Each placement of a drawing is charged while the document is laid out, before its shapes are copied, and the writer counts again what it writes. |
 | `maxShapedCharacters` | 5,000,000 | Characters handed to the text shaper, in all. Text measured again in the same style is usually remembered and not counted again. A backstop for runaway text work, not a measure of document size. |
-| `maxItems` | 30,000 | Positioned items and tag elements the layout makes: every text run, rectangle, line, image, SVG shape and SVG transparency group on every page (header and footer content, repeated table header rows and blocks placed on every page counted once per page they are drawn on), and every element of the tag tree. Charged while the document is laid out, before the items are made. |
+| `maxItems` | 30,000 | Positioned items and tag elements the layout makes: every text run, rectangle, line, image, SVG shape and SVG transparency group on every page (header and footer content, repeated table header rows and blocks placed on every page counted once per page they are drawn on), and every element of the tag tree. An SVG transparency group counts 6 (it is written as a form XObject of its own) and a shape painted with a gradient with stop opacity counts 20 more, plus 1 for every 8 stops (it is written with a soft mask, a second shading and a page-sized pattern). Charged while the document is laid out, before the items are made. |
 
 Notes on the defaults:
 
@@ -125,7 +125,7 @@ One table decides every property, whether it is given as a presentation attribut
 | Initial value only | `stroke-dasharray` (`none`), `stroke-dashoffset` (`0`), `marker`, `marker-start`, `marker-mid`, `marker-end` (`none`), `paint-order` (`normal`), `mix-blend-mode` (`normal`), `isolation` (`auto`), `filter` (`none`), `mask` (`none`), `vector-effect` (`none`) | Any other value is refused. |
 | Anything else | for example `transform` or `x` in CSS, `flood-color`, `mask-type`, `transform-origin` | Refused. |
 
-`inherit` is accepted for every property. An attribute that is not a property (`id`, `class`, `data-*`, attributes of editors such as `inkscape:label`) is ignored, as before; an attribute named like a presentation attribute of SVG goes through the table.
+`inherit` is accepted for every property. A value is at most 4,096 characters long in each of the three places, checked before it is read; keywords are matched as written, in lower case (`display` takes the keywords of SVG 1.1 and CSS, such as `inline`, `block` and `none`). An attribute that is not a property (`id`, `class`, `data-*`, attributes of editors such as `inkscape:label`) is ignored, as before; an attribute named like a presentation attribute of SVG goes through the table.
 
 ### Style sheets
 
@@ -155,12 +155,13 @@ A shape with only a fill or only a stroke takes `opacity` into that paint. `opac
 | Gradient stops | 256 in one gradient; 2,000 used in one drawing, each stop counted once per fill or stroke that uses it |
 | Path segments | 500,000 in one drawing |
 | Numbers | at most 10,000,000 in magnitude, also after transforms |
+| One property value | 4,096 characters; path data, points and transforms are bounded by the file size and read once per element |
 
 One refusal below depends on the image block as well as on the file: a drawing whose transforms reach millions of times its own size, scaled up to its block, would put numbers into the PDF that PDF/A does not allow (no integer beyond 2,147,483,647), so it is refused with `the drawing is too large or too small for the place it is drawn`. The same file can be accepted in a smaller block.
 
 SVG files saved by design tools often carry `<metadata>`, elements of the editor, CDATA sections or style sheets beyond the fixed form, which this subset refuses (`element <metadata> is not supported`, for example). Run such a file through an SVG optimiser that removes metadata and inlines styles before you pass it as an asset, and check the result.
 
-Refused with `ASSET_INVALID`, among others. Where the reason names an element, attribute, property or value, the table shows the exact string for one example; angle brackets are part of the string only where shown (`element <script> is not supported`).
+Refused with `ASSET_INVALID`, among others. Where the reason names an element, attribute, property or value, the table shows the exact string for one example; angle brackets are part of the string only where shown (`element <script> is not supported`). A reason repeats at most 64 characters of a name or value from the file; a longer one is cut and ends with `…`.
 
 | Case | `reason` |
 | --- | --- |
@@ -175,6 +176,8 @@ Refused with `ASSET_INVALID`, among others. Where the reason names an element, a
 | a `url()` that is not a reference to an element of the same document | `only same-document references url(#id) are supported` |
 | a reference to an id that does not exist | `reference #sky not found` |
 | a property outside the table | `property flood-color is not supported` |
+| a property value longer than 4,096 characters | `the value of fill is longer than 4096 characters` |
+| a keyword outside a property's list, also in another case | `display NONE is not supported`, `fill-rule winding is not supported` |
 | a property accepted only at its initial value, at another value | `mix-blend-mode multiply is not supported`, `filter url(#f) is not supported`, `paint-order stroke is not supported` |
 | `overflow` other than `visible` where it is not accepted | `overflow hidden is not supported` |
 | an @-rule in a style sheet | `@-rule @media is not supported` |
