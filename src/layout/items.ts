@@ -177,19 +177,24 @@ export const sameClip = (a: PathShape, b: PathShape): boolean => {
 
 /**
  * What a transparency group costs beyond its own item, in items: its form XObject and compressed stream,
- * measured at about 17 KB from layout to the written file, against about 4.5 KB for a path.
+ * measured at about 17 to 25 KB from layout to the written file, against about 4.5 KB for a path. Chosen so
+ * that the largest drawings of groups the default `maxItems` lets through stay under about 300 MB.
  */
-export const GROUP_COST = 5;
+export const GROUP_COST = 6;
 /**
  * What a paint with stop opacity costs beyond its path, in items: pdfkit writes a soft mask, a second
- * shading with its functions and a page-sized pattern, measured at about 44 KB for two stops; each further
- * 8 stops add one.
+ * shading with its functions and a page-sized pattern, measured at about 90 KB for a few stops; every 4
+ * stops add one more.
  */
 export const SOFT_MASK_COST = 20;
+/** Stops of a paint with stop opacity that cost one more item. */
+const STOPS_PER_ITEM = 4;
 
 /** The cost of a paint beyond the path it paints: a gradient with stop opacity has a soft mask. */
 const paintCost = (paint: Paint | undefined): number =>
-  typeof paint === 'object' && paint.stops.some((stop) => stop.opacity !== undefined) ? SOFT_MASK_COST + Math.ceil(paint.stops.length / 8) : 0;
+  typeof paint === 'object' && paint.stops.some((stop) => stop.opacity !== undefined)
+    ? SOFT_MASK_COST + Math.ceil(paint.stops.length / STOPS_PER_ITEM)
+    : 0;
 
 /**
  * The positioned items and the shapes inside groups that `items` hold, as charged against `maxItems`: a
