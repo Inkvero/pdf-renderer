@@ -6,12 +6,20 @@
 
 import { createGuard } from './guard.ts';
 import { DEFAULT_LIMITS, readCheckOptions } from './options.ts';
+import { RenderError } from './errors.ts';
 import { resolveAssets, typed } from './render.ts';
 
 /** The name the asset has in the errors of `checkAsset`: `details.asset` and the message. */
 const ASSET_NAME = 'asset';
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+/** An error about stopping the work, worded for a check instead of a render; the code and details stay. */
+function asCheck(error: RenderError): RenderError {
+  if (error.code === 'ABORTED') return new RenderError('ABORTED', 'the check was aborted', error.details);
+  if (error.code === 'TIMEOUT') return new RenderError('TIMEOUT', error.message.replace('the render took', 'the check took'), error.details);
+  return error;
+}
 
 /**
  * Checks a PNG or SVG file as `render` checks an asset, and resolves with its kind and size: pixels for a
@@ -46,6 +54,6 @@ export async function checkAsset(
       ? { kind: 'png', width: asset.width, height: asset.height }
       : { kind: 'svg', width: asset.drawing.width, height: asset.drawing.height };
   } catch (error) {
-    throw typed(error);
+    throw asCheck(typed(error));
   }
 }

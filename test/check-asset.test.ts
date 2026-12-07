@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { RenderError, checkAsset, image, render } from '../src/index.ts';
 import type { DocumentNode } from '../src/index.ts';
 import { basicFixture } from './support/fixtures.ts';
-import { encodePng } from './support/png.ts';
+import { encodeLargePng, encodePng } from './support/png.ts';
 
 const { fonts } = basicFixture();
 const bytes = (text: string): Uint8Array => new TextEncoder().encode(text);
@@ -99,7 +99,25 @@ describe('checkAsset', () => {
     expect((await errorOf(() => checkAsset(svg, { signal: controller.signal }))).code).toBe('ABORTED');
   });
 
-  it('refuses malformed options and data as DOCUMENT_INVALID with a path, as render does', async () => {
+  it('says a stopped check was a check', async () => {
+    const svg = bytes(`<svg ${NS} viewBox="0 0 10 10">${'<rect width="1" height="1"/>'.repeat(5_000)}</svg>`);
+    const controller = new AbortController();
+    controller.abort();
+    expect((await errorOf(() => checkAsset(svg, { signal: controller.signal }))).message).toBe('the check was aborted');
+    const timeout = await errorOf(() => checkAsset(svg, { timeoutMs: 1e-9 }));
+    expect(timeout.message).toBe('the check took longer than 1e-9 ms');
+    expect(timeout.details).toEqual({ timeoutMs: 1e-9 });
+  });
+
+  it('refuses a PNG over maxDocumentImagePixels with LIMIT_EXCEEDED when maxImagePixels is raised, as render does', async () => {
+    const big = encodeLargePng(4096, 2049, 0);
+    const error = await errorOf(() => checkAsset(big, { maxImagePixels: 16_777_216 }));
+    expect(error.code).toBe('LIMIT_EXCEEDED');
+    expect(error.details).toEqual({ limit: 'maxDocumentImagePixels', value: 8_388_608 });
+    expect(await renderOutcome(big, 'png', 16_777_216)).toEqual({ code: 'LIMIT_EXCEEDED', reason: undefined, feature: undefined });
+  });
+
+    it('refuses malformed options and data as DOCUMENT_INVALID with a path, as render does', async () => {
     const svg = bytes(`<svg ${NS} viewBox="0 0 1 1"/>`);
     const cases: [unknown, unknown, string][] = [
       [svg, null, 'options'],
