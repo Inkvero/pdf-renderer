@@ -24,3 +24,6 @@
 **/fonts/*.ttf linguist-vendored
 **/fonts/*-LICENSE.txt linguist-vendored
 **/fonts/*-OFL.txt linguist-vendored
+
+# The PngSuite test images (Willem van Schaik) are third-party material.
+test/support/pngsuite/** linguist-vendored
