@@ -10,10 +10,11 @@
 // - 16 bits per sample (one and a half to two and a half times the writer's memory, for no difference in
 //   print): reduced to 8 by round(v / 257).
 // The cost is fixed by the header before anything is decompressed: the image data is inflated to exactly the
-// length the header implies, and no further, then unfiltered and converted row by row into the output.
+// length the header implies, and no further, unfiltered and converted row by row into the output as it
+// comes; only the output and two scanlines are held.
 // Gamma, chromaticities and colour profiles are not applied, as for every other PNG.
 
-import { deflateSync, inflateSync } from 'node:zlib';
+import { deflateSync } from 'node:zlib';
 import { crc32 } from './png.ts';
 import type { PngHeader } from './png.ts';
 
@@ -77,33 +78,32 @@ const paeth = (a: number, b: number, c: number): number => {
 };
 
 /**
- * Undoes the filter of the scanline at `at` (its filter byte) in place. `previous` is where the previous
- * scanline of the same pass starts after its filter byte, or -1 for the first.
+ * Undoes the filter of a scanline in place: `row[0]` is its filter type, the rest its bytes. `previous` is
+ * the previous scanline of the same pass, already unfiltered, or `undefined` for the first.
  */
-function unfilter(raw: Uint8Array, at: number, length: number, previous: number, bpp: number): void {
-  const type = raw[at]!;
-  const start = at + 1;
-  const up = (i: number): number => (previous < 0 ? 0 : raw[previous + i]!);
-  switch (type) {
+function unfilter(row: Uint8Array, previous: Uint8Array | undefined, bpp: number): void {
+  const length = row.length;
+  const up = (i: number): number => (previous === undefined ? 0 : previous[i]!);
+  switch (row[0]) {
     case 0:
       return;
     case 1:
-      for (let i = bpp; i < length; i += 1) raw[start + i] = (raw[start + i]! + raw[start + i - bpp]!) & 0xff;
+      for (let i = 1 + bpp; i < length; i += 1) row[i] = (row[i]! + row[i - bpp]!) & 0xff;
       return;
     case 2:
-      if (previous >= 0) for (let i = 0; i < length; i += 1) raw[start + i] = (raw[start + i]! + raw[previous + i]!) & 0xff;
+      if (previous) for (let i = 1; i < length; i += 1) row[i] = (row[i]! + previous[i]!) & 0xff;
       return;
     case 3:
-      for (let i = 0; i < length; i += 1) {
-        const left = i >= bpp ? raw[start + i - bpp]! : 0;
-        raw[start + i] = (raw[start + i]! + ((left + up(i)) >> 1)) & 0xff;
+      for (let i = 1; i < length; i += 1) {
+        const left = i > bpp ? row[i - bpp]! : 0;
+        row[i] = (row[i]! + ((left + up(i)) >> 1)) & 0xff;
       }
       return;
     case 4:
-      for (let i = 0; i < length; i += 1) {
-        const left = i >= bpp ? raw[start + i - bpp]! : 0;
-        const upLeft = i >= bpp ? up(i - bpp) : 0;
-        raw[start + i] = (raw[start + i]! + paeth(left, up(i), upLeft)) & 0xff;
+      for (let i = 1; i < length; i += 1) {
+        const left = i > bpp ? row[i - bpp]! : 0;
+        const upLeft = i > bpp ? up(i - bpp) : 0;
+        row[i] = (row[i]! + paeth(left, up(i), upLeft)) & 0xff;
       }
       return;
     default:
@@ -138,20 +138,6 @@ export async function convertPng(
   const { header: h, palette, transparency } = parts;
   const channels = CHANNELS[h.colourType]!;
   const passes = passesOf(h);
-  let expected = 0;
-  for (const pass of passes) expected += pass.height * (1 + rowBytesOf(pass.width, h));
-
-  // Inflating stops at the length the header implies: more data than that is damaged, never decompressed.
-  checkpoint();
-  let raw: Uint8Array;
-  try {
-    const compressed = parts.idat.length === 1 ? parts.idat[0]! : Buffer.concat(parts.idat);
-    raw = inflateSync(compressed, { maxOutputLength: expected });
-  } catch {
-    throw new Damaged('the image data cannot be decompressed');
-  }
-  if (raw.length !== expected) throw new Damaged('the image data has the wrong length');
-  checkpoint();
 
   // The output form: palette and colour-key transparency become an alpha channel; a suggested palette is dropped.
   const key = h.colourType === 0 || h.colourType === 2 ? transparency : undefined;
@@ -168,50 +154,92 @@ export async function convertPng(
   const bpp = Math.max(1, (channels * h.depth) >> 3);
   const samples = new Array<number>(channels).fill(0);
 
-  let at = 0;
-  for (const pass of passes) {
-    const length = rowBytesOf(pass.width, h);
-    let previous = -1;
-    for (let row = 0; row < pass.height; row += 1) {
-      checkpoint();
-      unfilter(raw, at, length, previous, bpp);
-      const start = at + 1;
-      const y = pass.y0 + row * pass.dy;
-      for (let i = 0; i < pass.width; i += 1) {
-        // The samples of the pixel at the file's own bit depth.
-        for (let c = 0; c < channels; c += 1) {
-          const n = i * channels + c;
-          if (h.depth === 16) samples[c] = (raw[start + 2 * n]! << 8) | raw[start + 2 * n + 1]!;
-          else if (h.depth === 8) samples[c] = raw[start + n]!;
-          else {
-            const bit = n * h.depth;
-            samples[c] = (raw[start + (bit >> 3)]! >> (8 - h.depth - (bit & 7))) & ((1 << h.depth) - 1);
-          }
-        }
-        const target = y * outRow + 1 + (pass.x0 + i * pass.dx) * outChannels;
-        if (h.colourType === 3) {
-          const index = samples[0]!;
-          if (index >= paletteEntries) throw new Damaged('a palette index beyond the palette');
-          out[target] = palette![3 * index]!;
-          out[target + 1] = palette![3 * index + 1]!;
-          out[target + 2] = palette![3 * index + 2]!;
-          if (outChannels === 4) out[target + 3] = index < transparency!.length ? transparency![index]! : 255;
-          continue;
-        }
-        for (let c = 0; c < channels; c += 1) {
-          const v = samples[c]!;
-          out[target + c] = h.depth === 16 ? Math.round(v / 257) : v * stretch;
-        }
-        if (keyValues) {
-          let keyed = true;
-          for (let c = 0; c < channels; c += 1) if (samples[c] !== keyValues[c]) keyed = false;
-          out[target + channels] = keyed ? 0 : 255;
+  /** Converts one unfiltered scanline of `pass` (its filter byte first) into its pixels of the output. */
+  const convertRow = (pass: Pass, row: number, line: Uint8Array): void => {
+    const y = pass.y0 + row * pass.dy;
+    for (let i = 0; i < pass.width; i += 1) {
+      // The samples of the pixel at the file's own bit depth.
+      for (let c = 0; c < channels; c += 1) {
+        const n = i * channels + c;
+        if (h.depth === 16) samples[c] = (line[1 + 2 * n]! << 8) | line[2 + 2 * n]!;
+        else if (h.depth === 8) samples[c] = line[1 + n]!;
+        else {
+          const bit = n * h.depth;
+          samples[c] = (line[1 + (bit >> 3)]! >> (8 - h.depth - (bit & 7))) & ((1 << h.depth) - 1);
         }
       }
-      previous = start;
-      at = start + length;
+      const target = y * outRow + 1 + (pass.x0 + i * pass.dx) * outChannels;
+      if (h.colourType === 3) {
+        const index = samples[0]!;
+        if (index >= paletteEntries) throw new Damaged('a palette index beyond the palette');
+        out[target] = palette![3 * index]!;
+        out[target + 1] = palette![3 * index + 1]!;
+        out[target + 2] = palette![3 * index + 2]!;
+        if (outChannels === 4) out[target + 3] = index < transparency!.length ? transparency![index]! : 255;
+        continue;
+      }
+      for (let c = 0; c < channels; c += 1) {
+        const v = samples[c]!;
+        out[target + c] = h.depth === 16 ? Math.round(v / 257) : v * stretch;
+      }
+      if (keyValues) {
+        let keyed = true;
+        for (let c = 0; c < channels; c += 1) if (samples[c] !== keyValues[c]) keyed = false;
+        out[target + channels] = keyed ? 0 : 255;
+      }
     }
+  };
+
+  // The image data is decompressed piece by piece and taken apart into scanlines as it comes: only the
+  // current and the previous scanline are kept, and decompressing stops at the first byte beyond the
+  // length the header implies. Shorter or longer is damaged.
+  let passIndex = 0;
+  let row = 0;
+  let line = new Uint8Array(1 + rowBytesOf(passes[0]!.width, h));
+  let previous = new Uint8Array(line.length);
+  let filled = 0;
+  const take = (piece: Uint8Array): void => {
+    for (let at = 0; at < piece.length; ) {
+      if (passIndex === passes.length) throw new Damaged('more image data than the header implies');
+      const n = Math.min(piece.length - at, line.length - filled);
+      line.set(piece.subarray(at, at + n), filled);
+      filled += n;
+      at += n;
+      if (filled < line.length) continue;
+      checkpoint();
+      const pass = passes[passIndex]!;
+      unfilter(line, row === 0 ? undefined : previous, bpp);
+      convertRow(pass, row, line);
+      [line, previous] = [previous, line];
+      filled = 0;
+      row += 1;
+      if (row === pass.height) {
+        passIndex += 1;
+        row = 0;
+        if (passIndex < passes.length) {
+          line = new Uint8Array(1 + rowBytesOf(passes[passIndex]!.width, h));
+          previous = new Uint8Array(line.length);
+        }
+      }
+    }
+  };
+
+  checkpoint();
+  const stream = new Blob(parts.idat as Uint8Array<ArrayBuffer>[]).stream().pipeThrough(new DecompressionStream('deflate'));
+  const reader = stream.getReader();
+  try {
+    for (;;) {
+      const piece = await reader.read().catch(() => {
+        throw new Damaged('the image data cannot be decompressed');
+      });
+      if (piece.done) break;
+      checkpoint();
+      take(piece.value);
+    }
+  } finally {
+    reader.cancel().catch(() => {});
   }
+  if (passIndex !== passes.length) throw new Damaged('less image data than the header implies');
 
   checkpoint();
   const ihdr = new Uint8Array(13);

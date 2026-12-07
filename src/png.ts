@@ -1,19 +1,14 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Checks a PNG before it reaches the writer: structure, checksums, size, and the kinds of PNG that the
-// writer (pdfkit 0.21 with png-js) draws correctly. The rest is refused with a reason:
-// - interlaced files: drawn wrong for several colour types (pixels scrambled or colour keys ignored);
-// - transparency by colour key (`tRNS` in a greyscale or RGB file): the key is read wrongly, so the
-//   wrong pixels become transparent;
-// - palette transparency below 8 bits per pixel: the alpha values are taken from the wrong pixels;
-// - palette transparency that does not list all entries of a 256-colour palette: entry 255 turns
-//   transparent;
-// - a suggested palette (`PLTE`) in a truecolour file: the image is drawn through the palette as if indexed.
-// 16 bits per sample are refused too: the writer needs about one and a half to two and a half times the
-// memory of the same picture in 8 bits, for no difference in print.
+// Checks a PNG before it reaches the writer: structure, checksums and size, all from the chunks and the
+// header before any image data is decompressed. Files the writer (pdfkit 0.21 with png-js) draws correctly
+// are passed on as they are; the kinds it draws wrongly (16-bit, interlaced, colour key, palette transparency
+// below 8 bits or listing only part of a 256-colour palette, a suggested palette in a truecolour file) are
+// rewritten as plain 8-bit files first, see png-convert.ts.
 
 import { RenderError } from './errors.ts';
+import { Damaged, convertPng, needsConversion } from './png-convert.ts';
 
 const MAX_BYTES = 8 * 1024 * 1024;
 const MAX_SIDE = 4096;
@@ -92,15 +87,17 @@ export interface PngOptions {
 }
 
 /**
- * Checks a PNG file and returns its size in pixels. Throws `ASSET_INVALID` with `{ asset, reason }`.
- * `checkpoint` is called for every chunk and every piece of decompressed data, and may throw to stop.
+ * Checks a PNG file and returns its size in pixels and the file to embed: `data` itself when the writer
+ * draws it correctly, otherwise the same pixels rewritten as a plain 8-bit file. Throws `ASSET_INVALID`
+ * with `{ asset, reason }`. `checkpoint` is called for every chunk, every piece of decompressed data and
+ * every row converted, and may throw to stop.
  */
 export async function readPng(
   data: Uint8Array,
   asset: string,
   checkpoint: () => void = () => {},
   options: PngOptions = {},
-): Promise<{ width: number; height: number }> {
+): Promise<{ width: number; height: number; data: Uint8Array }> {
   const { maxPixels = Infinity, reserve } = options;
   const refuse = (reason: string): never => {
     throw new RenderError('ASSET_INVALID', `asset "${asset}": ${reason}`, { asset, reason });
@@ -110,6 +107,7 @@ export async function readPng(
 
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   let header: PngHeader | undefined;
+  let palette: Uint8Array | undefined;
   let paletteEntries = 0;
   let transparency: Uint8Array | undefined;
   const imageData: Uint8Array[] = [];
@@ -138,8 +136,6 @@ export async function readPng(
         if (width > MAX_SIDE || height > MAX_SIDE) refuse('larger than 4096 pixels on a side');
         if (!COLOUR_TYPES[colourType!]?.depths.includes(depth!)) refuse('invalid bit depth or colour type');
         if (compression !== 0 || filter !== 0 || interlace! > 1) refuse('invalid IHDR');
-        if (interlace === 1) refuse('interlaced PNG is not supported');
-        if (depth === 16) refuse('16-bit PNG is not supported');
         if (width * height > maxPixels) refuse(`more than ${maxPixels} pixels (maxImagePixels)`);
         header = { width, height, depth: depth!, colourType: colourType!, interlace: interlace as 0 | 1 };
         break;
@@ -147,8 +143,8 @@ export async function readPng(
       case 'PLTE':
         if (paletteEntries > 0 || imageData.length > 0 || length === 0 || length % 3 !== 0 || length / 3 > 256) refuse('invalid PLTE');
         if (header!.colourType === 0 || header!.colourType === 4) refuse('invalid PLTE');
-        // The writer would draw the image through this palette as if it were indexed.
-        if (header!.colourType !== 3) refuse('a suggested palette (PLTE) in a truecolour PNG is not supported');
+        // In a truecolour file the palette is only a suggestion; the file is rewritten without it.
+        palette = body;
         paletteEntries = length / 3;
         break;
       case 'tRNS':
@@ -173,15 +169,31 @@ export async function readPng(
     if (paletteEntries === 0) refuse('missing PLTE');
     if (paletteEntries > 2 ** header.depth) refuse('invalid PLTE');
   }
+  let hasColourKey = false;
+  let partialPalette = false;
   if (transparency) {
+    // A colour key is one 16-bit sample for grey and three for RGB.
     if (header.colourType === 0 || header.colourType === 2) {
-      refuse('transparency by colour key (tRNS) is not supported; use an alpha channel');
-    }
-    if (header.colourType !== 3 || transparency.length > paletteEntries) refuse('invalid tRNS');
-    if (header.depth < 8) refuse('palette transparency needs 8 bits per pixel');
-    if (paletteEntries === 256 && transparency.length < 256) refuse('palette transparency must list all 256 entries');
+      if (transparency.length !== (header.colourType === 0 ? 2 : 6)) refuse('invalid tRNS');
+      hasColourKey = true;
+    } else if (header.colourType !== 3 || transparency.length > paletteEntries) refuse('invalid tRNS');
+    else partialPalette = header.depth < 8 || (paletteEntries === 256 && transparency.length < 256);
   }
+  const suggestedPalette = header.colourType !== 3 && palette !== undefined;
   reserve?.(header.width * header.height);
-  if (!(await checkImageData(imageData, header, checkpoint))) refuse('image data is damaged');
-  return { width: header.width, height: header.height };
+  const size = { width: header.width, height: header.height };
+  if (!needsConversion(header, hasColourKey, partialPalette, suggestedPalette)) {
+    if (!(await checkImageData(imageData, header, checkpoint))) refuse('image data is damaged');
+    return { ...size, data };
+  }
+  try {
+    const converted = await convertPng(
+      { header, idat: imageData, palette: header.colourType === 3 ? palette : undefined, transparency },
+      checkpoint,
+    );
+    return { ...size, data: converted };
+  } catch (error) {
+    if (error instanceof Damaged) refuse('image data is damaged');
+    throw error;
+  }
 }

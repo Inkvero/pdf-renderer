@@ -9,6 +9,7 @@ import type { DocumentNode, RenderOptions } from '../src/index.ts';
 import { readPng } from '../src/png.ts';
 import { resolveAssets } from '../src/render.ts';
 import { basicFixture } from './support/fixtures.ts';
+import { expectedPixels, pixelDifference } from './support/png-reference.ts';
 import { PNG_SIGNATURE, chunk, concat, encodePng, ihdr } from './support/png.ts';
 import type { PngSpec } from './support/png.ts';
 
@@ -66,8 +67,39 @@ describe('readPng', () => {
     ['8-bit palette with transparency', { ...RGB, colorType: 3, palette: PALETTE, trns: [0, 128], pixel: (x) => [x % 3] }],
   ];
 
-  it.each(accepted)('accepts %s and reads its size', async (_name, spec) => {
-    await expect(readPng(encodePng(spec), 'bild')).resolves.toEqual({ width: 20, height: 10 });
+  it.each(accepted)('accepts %s, reads its size and passes the file on as it is', async (_name, spec) => {
+    const file = encodePng(spec);
+    const result = await readPng(file, 'bild');
+    expect(result).toEqual({ width: 20, height: 10, data: file });
+    expect(result.data).toBe(file);
+  });
+
+  // The writer draws these wrongly; they are rewritten as plain 8-bit files with the same pixels.
+  const converted: [string, PngSpec][] = [
+    ['an interlaced file', { ...RGB, interlace: true }],
+    ['an interlaced file with alpha', { ...RGBA, interlace: true }],
+    ['greyscale transparency by colour key', { ...RGB, colorType: 0, bitDepth: 2, trns: [0, 1], pixel: (x) => [x % 4] }],
+    ['RGB transparency by colour key', { ...RGB, trns: [0, 0, 0, 25, 0, 160] }],
+    ['palette transparency below 8 bits', { ...RGB, colorType: 3, bitDepth: 4, palette: PALETTE, trns: [0], pixel: (x) => [x % 3] }],
+    [
+      'palette transparency that leaves out entry 255',
+      { ...RGB, colorType: 3, palette: Array.from({ length: 256 }, (_, i): [number, number, number] => [i, i, i]), trns: [0], pixel: (x) => [x < 10 ? 255 : x] },
+    ],
+    ['16-bit RGB', { ...RGB, bitDepth: 16, pixel: (x) => [x * 3000, 100, 60000] }],
+    ['16-bit RGBA', { ...RGB, colorType: 6, bitDepth: 16, pixel: (x) => [x * 3000, 100, 60000, 30000] }],
+    ['16-bit greyscale', { ...RGB, colorType: 0, bitDepth: 16, pixel: (x) => [x * 3000] }],
+    ['16-bit greyscale with alpha', { ...RGB, colorType: 4, bitDepth: 16, pixel: (x) => [x * 3000, 40000] }],
+    ['a suggested palette in an RGB file', { ...RGB, palette: [[0, 0, 255], [255, 255, 255]] }],
+    ['a suggested palette in an RGBA file', { ...RGBA, palette: [[0, 0, 255], [255, 255, 255]] }],
+  ];
+
+  it.each(converted)('accepts %s as a plain 8-bit file with the same pixels', async (_name, spec) => {
+    const file = encodePng(spec);
+    const result = await readPng(file, 'bild');
+    expect(result).toMatchObject({ width: 20, height: 10 });
+    expect(result.data).not.toBe(file);
+    expect([result.data[24], result.data[28]]).toEqual([8, 0]);
+    expect(pixelDifference(expectedPixels(result.data), expectedPixels(file))).toBeUndefined();
   });
 
   const refusal = async (data: Uint8Array): Promise<string> => {
@@ -85,39 +117,12 @@ describe('readPng', () => {
   };
 
   it.each<[string, PngSpec, string]>([
-    ['an interlaced file', { ...RGB, interlace: true }, 'interlaced PNG is not supported'],
-    ['an interlaced file with alpha', { ...RGBA, interlace: true }, 'interlaced PNG is not supported'],
-    [
-      'greyscale transparency by colour key',
-      { ...RGB, colorType: 0, trns: [0, 1], pixel: (x) => [x % 4] },
-      'transparency by colour key (tRNS) is not supported; use an alpha channel',
-    ],
-    [
-      'RGB transparency by colour key',
-      { ...RGB, trns: [0, 0, 0, 0, 0, 0] },
-      'transparency by colour key (tRNS) is not supported; use an alpha channel',
-    ],
-    [
-      'palette transparency below 8 bits',
-      { ...RGB, colorType: 3, bitDepth: 4, palette: PALETTE, trns: [0], pixel: (x) => [x % 3] },
-      'palette transparency needs 8 bits per pixel',
-    ],
-    [
-      'palette transparency that leaves out entry 255',
-      { ...RGB, colorType: 3, palette: Array.from({ length: 256 }, (_, i): [number, number, number] => [i, i, i]), trns: [0], pixel: () => [255] },
-      'palette transparency must list all 256 entries',
-    ],
     ['a palette image without a palette', { ...RGB, colorType: 3, pixel: () => [0] }, 'missing PLTE'],
-    // 16 bits cost about one and a half to two and a half times the memory of 8 bits in the writer, for no
-    // difference in print.
-    ['16-bit RGB', { ...RGB, bitDepth: 16, pixel: (x) => [x * 3000, 100, 60000] }, '16-bit PNG is not supported'],
-    ['16-bit RGBA', { ...RGB, colorType: 6, bitDepth: 16, pixel: (x) => [x * 3000, 100, 60000, 30000] }, '16-bit PNG is not supported'],
-    ['16-bit greyscale', { ...RGB, colorType: 0, bitDepth: 16, pixel: (x) => [x * 3000] }, '16-bit PNG is not supported'],
-    [
-      '16-bit greyscale with alpha',
-      { ...RGB, colorType: 4, bitDepth: 16, pixel: (x) => [x * 3000, 40000] },
-      '16-bit PNG is not supported',
-    ],
+    ['a colour key of the wrong length', { ...RGB, trns: [0, 0, 0, 0] }, 'invalid tRNS'],
+    ['a grey colour key of the wrong length', { ...RGB, colorType: 0, trns: [0, 0, 0, 0, 0, 0], pixel: (x) => [x] }, 'invalid tRNS'],
+    ['tRNS in an RGBA file', { ...RGBA, trns: [0, 0, 0, 0, 0, 0] }, 'invalid tRNS'],
+    ['a tRNS that lists more entries than the palette', { ...RGB, colorType: 3, palette: PALETTE, trns: [0, 0, 0, 0], pixel: (x) => [x % 3] }, 'invalid tRNS'],
+    ['a palette index beyond the palette in a converted file', { ...RGB, colorType: 3, bitDepth: 2, interlace: true, palette: PALETTE, pixel: (x) => [x % 4] }, 'image data is damaged'],
   ])('refuses %s', async (_name, spec, reason) => {
     expect(await refusal(encodePng(spec))).toBe(reason);
   });
@@ -127,7 +132,10 @@ describe('readPng', () => {
     const error = await errorOf(() => readPng(damaged, 'bild', () => {}, { maxPixels: 299 }));
     expect(error.code).toBe('ASSET_INVALID');
     expect(error.details).toEqual({ asset: 'bild', reason: 'more than 299 pixels (maxImagePixels)' });
-    await expect(readPng(encodePng(RGB), 'bild', () => {}, { maxPixels: 200 })).resolves.toEqual({ width: 20, height: 10 });
+    await expect(readPng(encodePng(RGB), 'bild', () => {}, { maxPixels: 200 })).resolves.toMatchObject({ width: 20, height: 10 });
+    // Checked from the header, before a file that needs converting is decompressed.
+    const big16 = concat([PNG_SIGNATURE, chunk('IHDR', ihdr(30, 10, 16, 6, 1)), chunk('IDAT', Uint8Array.of(1, 2, 3)), chunk('IEND')]);
+    expect((await errorOf(() => readPng(big16, 'bild', () => {}, { maxPixels: 299 }))).details.reason).toBe('more than 299 pixels (maxImagePixels)');
   });
 
   it('reserves its pixels after the structure is checked and before the image data is decompressed', async () => {
@@ -166,7 +174,7 @@ describe('readPng', () => {
       'unknown critical chunk ABCD',
     );
     // An ancillary chunk is skipped.
-    await expect(readPng(concat([PNG_SIGNATURE, parts.ihdr, chunk('tEXt', Uint8Array.of(65, 0, 66)), parts.idat, parts.iend]), 'bild')).resolves.toEqual({
+    await expect(readPng(concat([PNG_SIGNATURE, parts.ihdr, chunk('tEXt', Uint8Array.of(65, 0, 66)), parts.idat, parts.iend]), 'bild')).resolves.toMatchObject({
       width: 2,
       height: 2,
     });
@@ -188,11 +196,10 @@ describe('readPng', () => {
       const head = chunk('IHDR', ihdr(2, 2, 8, colourType));
       expect(await refusal(concat([PNG_SIGNATURE, head, plte, parts.idat, parts.iend]))).toBe('invalid PLTE');
     }
-    // A suggested palette in a truecolour file would be drawn as if the image were indexed.
-    for (const spec of [RGB, RGBA]) {
-      const png = encodePng({ ...spec, palette: [[0, 0, 255], [255, 255, 255]] });
-      expect(await refusal(png)).toBe('a suggested palette (PLTE) in a truecolour PNG is not supported');
-    }
+    // A suggested palette in a truecolour file is checked like any palette.
+    const rgb = chunk('IHDR', ihdr(2, 2, 8, 2));
+    expect(await refusal(concat([PNG_SIGNATURE, rgb, plte, plte, parts.idat, parts.iend]))).toBe('invalid PLTE');
+    expect(await refusal(concat([PNG_SIGNATURE, rgb, chunk('PLTE', Uint8Array.of(1, 2)), parts.idat, parts.iend]))).toBe('invalid PLTE');
   });
 
   it('refuses an invalid bit depth for the colour type', async () => {
@@ -214,6 +221,14 @@ describe('readPng', () => {
     expect(await refusal(concat([PNG_SIGNATURE, parts.ihdr, long, parts.iend]))).toBe('image data is damaged');
     const badFilter = chunk('IDAT', zlibOf([9, 1, 2, 0, 3, 4]));
     expect(await refusal(concat([PNG_SIGNATURE, parts.ihdr, badFilter, parts.iend]))).toBe('image data is damaged');
+    // The same for a file that is converted: 16 bits, interlaced.
+    const ihdr16 = chunk('IHDR', ihdr(2, 2, 16, 0, 1));
+    const exact = [0, 1, 2, 0, 3, 4, 0, 5, 6, 7, 8];
+    await expect(readPng(concat([PNG_SIGNATURE, ihdr16, chunk('IDAT', zlibOf(exact)), parts.iend]), 'bild')).resolves.toMatchObject({ width: 2, height: 2 });
+    for (const raw of [exact.slice(0, -1), [...exact, 0], [7, ...exact.slice(1)]]) {
+      expect(await refusal(concat([PNG_SIGNATURE, ihdr16, chunk('IDAT', zlibOf(raw)), parts.iend]))).toBe('image data is damaged');
+    }
+    expect(await refusal(concat([PNG_SIGNATURE, ihdr16, chunk('IDAT', Uint8Array.of(1, 2, 3, 4)), parts.iend]))).toBe('image data is damaged');
   });
 });
 
