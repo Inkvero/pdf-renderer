@@ -1452,7 +1452,7 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
   };
 
   /** The segments the writer writes for each path: its outline, and its clip paths unless it shares them. */
-  const costs = new WeakMap<PathShape, { outline: number; clip: number }>();
+  const costs = new WeakMap<PathShape, { outline: number; clip: number; commands: PathCommand[] }>();
   /** How deep transparency groups are nested inside each group, the group itself counted. */
   const nesting = new WeakMap<GroupShape, number>();
   let groups = 0;
@@ -1501,20 +1501,25 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
   };
 
   /**
-   * Adds what an element drew (`inner`) through the mask `mask` to `out`, as one transparency group with
-   * `opacity`. The content is drawn in the element's user space `m`, clipped to the mask's region; a mask
-   * that draws nothing hides the element.
+   * Adds what the element `el` drew (`inner`) through the mask `mask` to `out`, as one transparency group
+   * with `opacity`. The content is drawn in the element's user space `m`, clipped to the mask's region; a
+   * mask that draws nothing hides the element.
    */
-  const applyMask = (mask: Element, m: Matrix, opacity: number, inner: Shape[], out: Shape[]): void => {
+  const applyMask = (el: Element, mask: Element, m: Matrix, opacity: number, inner: Shape[], out: Shape[]): void => {
     if (inner.length === 0) return;
     const settings = maskSettings.get(mask)!;
     let box: Bounds | null = null;
     if (settings.boundingBox) {
-      const inverse = invert(m);
-      // Reading the paths again for their bounding box is charged first, like drawing them.
-      if (inverse) {
-        spend(outlineCost(inner));
-        box = drawnBounds(inner, inverse, checkpoint);
+      if (SHAPES.has(el.name)) {
+        // A shape's box in its own coordinates, its user space: computed once per element.
+        box = boundsOf(outlineOf(el)!);
+      } else {
+        // A group's box from the outlines it drew, in its user space: charged first, like drawing them.
+        const inverse = invert(m);
+        if (inverse) {
+          spend(outlineCost(inner));
+          box = drawnBounds(inner, inverse, (shape) => costs.get(shape)!.commands, checkpoint);
+        }
       }
     }
     const [x, y, w, h] = maskRegion(settings, box, size);
@@ -1583,7 +1588,7 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
       ...(fill !== undefined && fillOpacity < 1 ? { fillOpacity } : {}),
       ...(stroke !== undefined && strokeOpacity < 1 ? { strokeOpacity } : {}),
     };
-    costs.set(item, { outline: outline.length, clip: clipLength });
+    costs.set(item, { outline: outline.length, clip: clipLength, commands: outline });
     if (grouped) close(opacity, [item], out);
     else out.push(item);
   };
@@ -1623,7 +1628,7 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
       // The shape's own opacity goes into the shape (or a group of it), the mask around it.
       const shape: Shape[] = [];
       draw(el, m, style, clips, opacity, shape);
-      applyMask(mask, m, 1, shape, out);
+      applyMask(el, mask, m, 1, shape, out);
       return;
     }
     const inner: Shape[] = opacity < 1 || mask ? [] : out;
@@ -1634,7 +1639,7 @@ function read(data: Uint8Array, checkpoint: () => void): SvgDrawing {
     } else {
       for (const child of el.children) walk(child, m, style, clips, inner);
     }
-    if (mask) applyMask(mask, m, opacity, inner, out);
+    if (mask) applyMask(el, mask, m, opacity, inner, out);
     else if (opacity < 1) close(opacity, inner, out);
   };
 

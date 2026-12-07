@@ -234,18 +234,25 @@ describe('long and odd values', () => {
   const use = `<rect mask="url(#m)" ${RECT}/>`;
 
   it('refuses long values quickly, echoing at most 64 characters, through every route', () => {
+    // mask and mask-type are properties: past 4,096 characters the value is refused before it is read;
+    // up to that, the reason repeats 64. The mask element's attributes are not properties.
+    const near = 'a'.repeat(4_000);
     const cases: [string, string][] = [
       [`<mask id="m" maskUnits="${long}"/>${use}`, `maskUnits ${shown} is not supported`],
       [`<mask id="m" maskContentUnits="${long}"/>${use}`, `maskContentUnits ${shown} is not supported`],
-      [`<mask id="m" mask-type="${long}"/>${use}`, `mask-type ${shown} is not supported`],
-      [`<mask id="m" style="mask-type: ${long}"/>${use}`, `mask-type ${shown} is not supported`],
-      // Style sheets hold at most 64 KB.
-      [`<style>mask { mask-type: ${long.slice(0, 60_000)} }</style><mask id="m"/>${use}`, `mask-type ${shown} is not supported`],
+      [`<mask id="m" mask-type="${long}"/>${use}`, 'the value of mask-type is longer than 4096 characters'],
+      [`<mask id="m" style="mask-type: ${long}"/>${use}`, 'the value of mask-type is longer than 4096 characters'],
+      [`<style>mask { mask-type: ${long.slice(0, 60_000)} }</style><mask id="m"/>${use}`, 'the value of mask-type is longer than 4096 characters'],
+      [`<mask id="m" mask-type="${near}"/>${use}`, `mask-type ${shown} is not supported`],
+      [`<mask id="m" style="mask-type: ${near}"/>${use}`, `mask-type ${shown} is not supported`],
+      [`<style>mask { mask-type: ${near} }</style><mask id="m"/>${use}`, `mask-type ${shown} is not supported`],
       [`<mask id="m" x="${'1'.repeat(400_000)}"/>${use}`, `invalid number "${'1'.repeat(64)}…"`],
       [`<mask id="m" height="1${' '.repeat(400_000)}x"/>${use}`, `invalid number "1${' '.repeat(63)}…"`],
-      [`${WHITE}<rect mask="url(#m)${' '.repeat(400_000)}x" ${RECT}/>`, 'invalid mask'],
-      [`${WHITE}<rect style="mask: url(#${long})" ${RECT}/>`, `reference #${shown} not found`],
-      [`${WHITE}<style>rect { mask: url(${' '.repeat(60_000)}#m) x }</style><rect ${RECT}/>`, 'invalid mask'],
+      [`${WHITE}<rect mask="url(#m)${' '.repeat(400_000)}x" ${RECT}/>`, 'the value of mask is longer than 4096 characters'],
+      [`${WHITE}<rect mask="url(#m)${' '.repeat(4_000)}x" ${RECT}/>`, 'invalid mask'],
+      [`${WHITE}<rect style="mask: url(#${long})" ${RECT}/>`, 'the value of mask is longer than 4096 characters'],
+      [`${WHITE}<rect style="mask: url(#${near})" ${RECT}/>`, `reference #${shown} not found`],
+      [`${WHITE}<style>rect { mask: url(${' '.repeat(4_000)}#m) x }</style><rect ${RECT}/>`, 'invalid mask'],
     ];
     for (const [body, reason] of cases) {
       const started = performance.now();

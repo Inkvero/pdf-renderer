@@ -10,20 +10,20 @@
 // clipping the content to the region gives the same result.
 
 import type { Paint, Shape } from './layout/items.ts';
-import { multiply, parsePath, pathBounds } from './path.ts';
-import type { Bounds } from './path.ts';
-import { refuse } from './svg-refusal.ts';
+import { multiply, pathBounds } from './path.ts';
+import type { Bounds, PathCommand } from './path.ts';
+import { refuse, shown } from './svg-refusal.ts';
 
 /** Mask elements a drawing may have. */
 export const MAX_MASKS = 64;
 /** Masks a drawing may apply, each element drawn with a mask counted every time it is drawn. */
 export const MAX_MASK_USES = 256;
 
-/** At most this many characters of a value are repeated in a reason. */
-const SHOWN = 64;
-
-/** A value as a reason repeats it: at most `SHOWN` characters, then an ellipsis. */
-export const shown = (value: string): string => (value.length > SHOWN ? `${value.slice(0, SHOWN)}…` : value);
+/**
+ * The longest number of the mask region, in characters. A mask element's attributes are not properties, so
+ * the 4,096-character cap on property values does not reach them; no number needs more than this.
+ */
+const MAX_REGION_NUMBER = 64;
 
 /** Characters an id in a reference cannot hold. */
 const NOT_IN_ID = new Set(["'", '"', '(', ')', ' ', '\t', '\n', '\r', '\f']);
@@ -98,7 +98,7 @@ export function readMaskSettings(
     const raw = attrs.get(name);
     if (raw === undefined) return DEFAULT_REGION[name]!;
     // No number of the region needs more; a longer value is refused before it is read.
-    if (raw.length > SHOWN) refuse(`invalid number "${shown(raw)}"`);
+    if (raw.length > MAX_REGION_NUMBER) refuse(`invalid number "${shown(raw)}"`);
     const { n, unit } = parseNumber(raw, boundingBox ? ['%'] : ['px', '%']);
     return { n, percent: unit === '%' };
   };
@@ -132,9 +132,15 @@ export function maskRegion(
 
 /**
  * The bounding box of the paths `list` draws (in groups too), in the coordinates `inverse` maps the
- * drawing's coordinates to: the element's own, for a bounding-box region. `null` when nothing is drawn.
+ * drawing's coordinates to: the element's own, for a bounding-box region. `outline` gives the outline a path
+ * was drawn from, already read, so no text is read again. `null` when nothing is drawn.
  */
-export function drawnBounds(list: Shape[], inverse: readonly number[], checkpoint: () => void): Bounds | null {
+export function drawnBounds(
+  list: Shape[],
+  inverse: readonly number[],
+  outline: (shape: Shape & { kind: 'path' }) => PathCommand[],
+  checkpoint: () => void,
+): Bounds | null {
   let box = null as Bounds | null;
   const visit = (shapes: Shape[]): void => {
     for (const shape of shapes) {
@@ -143,7 +149,7 @@ export function drawnBounds(list: Shape[], inverse: readonly number[], checkpoin
         visit(shape.items);
         continue;
       }
-      const b = pathBounds(parsePath(shape.d), multiply(inverse, shape.transform));
+      const b = pathBounds(outline(shape), multiply(inverse, shape.transform));
       if (!b) continue;
       box = box
         ? { minX: Math.min(box.minX, b.minX), minY: Math.min(box.minY, b.minY), maxX: Math.max(box.maxX, b.maxX), maxY: Math.max(box.maxY, b.maxY) }

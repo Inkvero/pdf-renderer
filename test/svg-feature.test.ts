@@ -53,6 +53,17 @@ describe('the feature of a refusal', () => {
     expect(details(body)).toEqual({ asset: 'logo', reason: 'mix-blend-mode multiply is not supported', feature: 'blend-mode' });
   });
 
+  it('names the feature of a filter or blend mode too long to read', () => {
+    const long = `url(#${'f'.repeat(5_000)})`;
+    expect(details(`<rect filter="${long}" width="1" height="1"/>`)).toEqual({ asset: 'logo', reason: 'the value of filter is longer than 4096 characters', feature: 'filter' });
+    expect(details(`<rect style="mix-blend-mode: ${'x'.repeat(5_000)}" width="1" height="1"/>`)).toEqual({
+      asset: 'logo',
+      reason: 'the value of mix-blend-mode is longer than 4096 characters',
+      feature: 'blend-mode',
+    });
+    expect(Object.hasOwn(details(`<rect fill="${'x'.repeat(5_000)}" width="1" height="1"/>`), 'feature')).toBe(false);
+  });
+
   it('gives no feature to any other refusal', () => {
     for (const body of [
       '<script/>',
