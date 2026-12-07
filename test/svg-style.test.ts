@@ -595,3 +595,24 @@ describe('use depth before the definitions', () => {
     expect(refusal(chain(8))).toBe('use elements nested deeper than 8 levels');
   });
 });
+
+describe('the value cap', () => {
+  it('takes a value of 4,096 characters and refuses one of 4,097, through every route', () => {
+    // 0.5 with leading zeros, which no route trims away.
+    const value = (n: number): string => `${'0'.repeat(n - 2)}.5`;
+    for (const n of [4_096, 4_097]) expect(value(n)).toHaveLength(n);
+    const bodies = (v: string): string[] => [
+      `<rect opacity="${v}" ${RECT}/>`,
+      `<rect style="opacity:${v}" ${RECT}/>`,
+      `<style>rect{opacity:${v}}</style><rect ${RECT}/>`,
+    ];
+    for (const body of bodies(value(4_096))) expect(one(body).fillOpacity).toBe(0.5);
+    for (const body of bodies(value(4_097))) expect(refusal(body)).toBe('the value of opacity is longer than 4096 characters');
+  });
+});
+
+describe('display values outside the list', () => {
+  it.each(['initial', 'unset', 'revert', 'inline list-item', 'block flow', '-webkit-box'])('refuses display %s', (value) => {
+    expect(refusal(`<rect display="${value}" ${RECT}/>`)).toBe(`display ${value} is not supported`);
+  });
+});
