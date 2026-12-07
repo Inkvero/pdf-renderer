@@ -175,9 +175,33 @@ export const sameClip = (a: PathShape, b: PathShape): boolean => {
   );
 };
 
-/** The positioned items and the shapes inside groups that `items` hold. */
+/**
+ * What a transparency group costs beyond its own item, in items: its form XObject and compressed stream,
+ * measured at about 17 KB from layout to the written file, against about 4.5 KB for a path.
+ */
+export const GROUP_COST = 5;
+/**
+ * What a paint with stop opacity costs beyond its path, in items: pdfkit writes a soft mask, a second
+ * shading with its functions and a page-sized pattern, measured at about 44 KB for two stops; each further
+ * 8 stops add one.
+ */
+export const SOFT_MASK_COST = 20;
+
+/** The cost of a paint beyond the path it paints: a gradient with stop opacity has a soft mask. */
+const paintCost = (paint: Paint | undefined): number =>
+  typeof paint === 'object' && paint.stops.some((stop) => stop.opacity !== undefined) ? SOFT_MASK_COST + Math.ceil(paint.stops.length / 8) : 0;
+
+/**
+ * The positioned items and the shapes inside groups that `items` hold, as charged against `maxItems`: a
+ * transparency group and a paint with stop opacity count for what they cost to write (`GROUP_COST`,
+ * `SOFT_MASK_COST`).
+ */
 export const countItems = (items: readonly (Item | Shape)[]): number =>
-  items.reduce((n, item) => n + 1 + (item.kind === 'group' ? countItems(item.items) : 0), 0);
+  items.reduce((n, item) => {
+    if (item.kind === 'group') return n + 1 + GROUP_COST + countItems(item.items);
+    if (item.kind === 'path') return n + 1 + paintCost(item.fill) + paintCost(item.stroke?.color);
+    return n + 1;
+  }, 0);
 
 /** A shape moved by `dx` to the right and `dy` down. */
 const translateShape = <T extends Shape>(shape: T, dx: number, dy: number): T => {
