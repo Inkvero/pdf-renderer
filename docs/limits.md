@@ -55,6 +55,8 @@ These cannot be changed:
 
 Both are checked at checkpoints inside every loop whose length depends on the input: blocks, lines, break opportunities, table rows, pages, assets, the pieces of a decompressed PNG, the rows of a PNG being rewritten, the elements of an SVG and the items written to the PDF. So a render stops at the first checkpoint after the limit has passed, after a small step of work rather than at the end of the document.
 
+One step has no checkpoint inside it: embedding an image. The writer (pdfkit) decodes a PNG with transparency and compresses it again in one piece, and nothing else runs meanwhile. For most pictures that is a few milliseconds; for an RGBA image at the default pixel limit (2048 by 2048) with few colours it was measured at 2 to 4 s. A time limit or an abort that falls inside this step takes effect at the next checkpoint after it, and a render that has nothing left to do after it finishes late instead of stopping. If you render images you do not control, lower `maxImagePixels` to bound this step: its time and memory grow with the number of pixels.
+
 The render gives way to the event loop every 50 checkpoints, between top-level blocks, pages and assets, so several renders in one process take turns and a timer that aborts the signal gets to run. One very large block (a table of thousands of rows, say) is laid out without giving way: a timer cannot abort it until it is done, but the time limit still stops it, since the clock is read at every checkpoint. A failed render leaves nothing running and no listener on the signal.
 
 Long documents are slow (see the timings in the [README](../README.md#timings)). If you render input you do not control, set `timeoutMs`.
