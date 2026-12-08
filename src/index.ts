@@ -12,6 +12,7 @@ export type {
   Band,
   Block,
   Column,
+  TableRules,
   DocumentNode,
   Inline,
   PageSetup,

@@ -31,6 +31,14 @@ export type Column = ({ width: number } | { fr: number } | { auto: true }) & {
   align?: 'left' | 'right' | 'center';
 };
 
+/** The lines of a table: under every row, and with `vertical` between columns, with `frame` around it. */
+export interface TableRules {
+  width: number;
+  color: string;
+  vertical?: boolean;
+  frame?: boolean;
+}
+
 export type Block =
   | ({ type: 'heading'; level: 1 | 2; content: Inline[] } & ParagraphStyle)
   | ({ type: 'paragraph'; content: Inline[] } & ParagraphStyle)
@@ -39,7 +47,7 @@ export type Block =
       columns: Column[];
       header?: Block[][];
       rows: Block[][];
-      rules?: boolean;
+      rules?: boolean | TableRules;
       inset?: number;
       gutter?: number;
       keepLastRows?: number;

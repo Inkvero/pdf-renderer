@@ -4,7 +4,7 @@
 import { RenderError } from '../errors.ts';
 import type { FontBook } from '../fonts.ts';
 import { pathBounds } from '../path.ts';
-import type { Block, Column } from '../tree.ts';
+import type { Block, Column, TableRules } from '../tree.ts';
 import { avoidBreak, layoutBlock, naturalWidth, onOnePage, stack } from './blocks.ts';
 import type { Fragment, LayoutContext, TagParent } from './blocks.ts';
 import { asLayoutArtifact, countItems, translate } from './items.ts';
@@ -30,6 +30,38 @@ interface Geometry {
   /** From the left edge of the first column to the right edge of the last. */
   total: number;
   inset: number;
+}
+
+/**
+ * The lines of one row of a table with `rules` in the object form, relative to the row: one inside its
+ * bottom edge, with `vertical` one between each two columns (in the middle of the gutter), with `frame` one
+ * inside each side of the table and, when `top` is set, one inside the top edge. All lie within the width
+ * of the table and the height of the row.
+ */
+function ruleCount(rules: TableRules, columns: number, top: boolean): number {
+  return 1 + (rules.vertical ? Math.max(0, columns - 1) : 0) + (rules.frame ? 2 : 0) + (rules.frame && top ? 1 : 0);
+}
+
+function ruleLines(rules: TableRules, geometry: Geometry, gutter: number, height: number, top: boolean): Item[] {
+  const { width, color } = rules;
+  const half = width / 2;
+  const line = (x1: number, y1: number, x2: number, y2: number): Item => ({
+    kind: 'line', x1, y1, x2, y2, thickness: width, color, artifact: 'layout',
+  });
+  const lines: Item[] = [];
+  if (rules.frame && top) lines.push(line(0, half, geometry.total, half));
+  lines.push(line(0, height - half, geometry.total, height - half));
+  if (rules.vertical) {
+    for (let c = 1; c < geometry.x.length; c += 1) {
+      const x = geometry.x[c]! - gutter / 2;
+      lines.push(line(x, 0, x, height));
+    }
+  }
+  if (rules.frame) {
+    lines.push(line(half, 0, half, height));
+    lines.push(line(geometry.total - half, 0, geometry.total - half, height));
+  }
+  return lines;
 }
 
 const sum = (values: number[]): number => values.reduce((a, b) => a + b, 0);
@@ -158,10 +190,13 @@ export function layoutTable(block: TableBlock, width: number, ctx: LayoutContext
   if (header.length === 0 && block.rows.length === 0) return [];
   const inset = block.inset ?? DEFAULT_INSET;
   const rowPaths = [...header.map((_, r) => `${ctx.path}.header[${r}]`), ...block.rows.map((_, r) => `${ctx.path}.rows[${r}]`)];
-  const geometry = columnGeometry(block.columns, [...header, ...block.rows], rowPaths, width, inset, block.gutter ?? 0, ctx);
+  const gutter = block.gutter ?? 0;
+  const geometry = columnGeometry(block.columns, [...header, ...block.rows], rowPaths, width, inset, gutter, ctx);
+  // `true` is a 0.3 pt black line under the rows; the object form sets the lines itself.
+  const lined = typeof block.rules === 'object' ? block.rules : undefined;
   const table = ctx.artifact ? undefined : ctx.newTag('Table', ctx.parent.id());
 
-  const layRow = (cells: Block[], cellType: 'TH' | 'TD', path: string, rule: boolean): Fragment => {
+  const layRow = (cells: Block[], cellType: 'TH' | 'TD', path: string, rule: boolean, top: boolean): Fragment => {
     ctx.checkpoint();
     const row = table === undefined ? undefined : ctx.newTag('TR', table);
     // Every cell gets its element, an empty one too, so the table keeps its shape.
@@ -176,12 +211,16 @@ export function layoutTable(block: TableBlock, width: number, ctx: LayoutContext
       const y = height - RULE.thickness / 2;
       items.push({ kind: 'line', x1: 0, y1: y, x2: geometry.total, y2: y, ...RULE, artifact: 'layout' });
     }
+    if (lined) {
+      ctx.charge(ruleCount(lined, geometry.x.length, top));
+      items.push(...ruleLines(lined, geometry, gutter, height, top));
+    }
     return { height, items, breakBefore: 'allowed', spaceAfter: 0, path };
   };
 
   const rules = block.rules === true;
-  const heads = header.map((cells, r) => layRow(cells, 'TH', `${ctx.path}.header[${r}]`, rules && r === header.length - 1));
-  const rows = block.rows.map((cells, r) => layRow(cells, 'TD', `${ctx.path}.rows[${r}]`, rules));
+  const heads = header.map((cells, r) => layRow(cells, 'TH', `${ctx.path}.header[${r}]`, rules && r === header.length - 1, r === 0));
+  const rows = block.rows.map((cells, r) => layRow(cells, 'TD', `${ctx.path}.rows[${r}]`, rules, r === 0 && header.length === 0));
 
   heads.slice(1).forEach(avoidBreak);
   // The header rows are kept with each other and with the first row: when that fails, the table is named.
@@ -190,6 +229,13 @@ export function layoutTable(block: TableBlock, width: number, ctx: LayoutContext
     avoidBreak(rows[0]!);
     ctx.charge(heads.reduce((n, head) => n + countItems(head.items), 0));
     const repeat = heads.map((head): Fragment => ({ ...head, items: head.items.map(asLayoutArtifact), path: ctx.path }));
+    for (const row of rows) row.repeat = repeat;
+  }
+  // A framed table without a header gets its top line again on each page it continues on.
+  if (lined?.frame && heads.length === 0 && rows.length > 1) {
+    const half = lined.width / 2;
+    const top: Item = { kind: 'line', x1: 0, y1: half, x2: geometry.total, y2: half, thickness: lined.width, color: lined.color, artifact: 'layout' };
+    const repeat: Fragment[] = [{ height: 0, items: [top], breakBefore: 'allowed', spaceAfter: 0, path: ctx.path }];
     for (const row of rows) row.repeat = repeat;
   }
   // The last `keepLastRows` rows go on one page together.
