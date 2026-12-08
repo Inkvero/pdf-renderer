@@ -178,7 +178,7 @@ const note = paragraph(['Payment is due within 14 days.'], { size: 9, align: 'ri
 | `columns` | `Column[]` | (required) | One entry per column, at least one, see below. |
 | `header` | rows of blocks | none | Header rows, tagged with `TH` cells. Each row has exactly one block per column. |
 | `rows` | rows of blocks | (required) | Body rows, tagged with `TD` cells. Each row has exactly one block per column. |
-| `rules` | boolean | `false` | A 0.3 pt line under every row (and under the last header row). |
+| `rules` | boolean or `{ width, color, vertical?, frame? }` | `false` | The lines of the table, see below. `true` is a 0.3 pt black line under every row (and under the last header row). |
 | `inset` | number, 0 to 14,400 | `2` | Padding inside each cell, on all four sides. |
 | `gutter` | number, 0 to 14,400 | `0` | Space between columns. |
 | `keepLastRows` | whole number, 0 to 1,000 | `0` | The last *n* rows go on one page together. |
@@ -188,6 +188,20 @@ A column is one of `{ width: points }` (fixed, 0 to 14,400), `{ auto: true }` (a
 Each cell holds exactly one block; put several blocks into a `group`. A cell may not hold a table, a section, a page break or a placed block. A table may not appear inside a header or footer.
 
 Rows never split across pages. The header rows stay with the first body row and are drawn again above the rows on every page the table continues on (tagged once, as they appear first). A row taller than the page body is `LAYOUT_IMPOSSIBLE`.
+
+`rules` as an object sets the lines: `width` in points (greater than 0, at most 10) and `color` (`#rrggbb`), both required. It draws a line under every row, header rows included. `vertical: true` adds a line between each two columns, in the middle of the gutter when there is one, and `frame: true` adds a line at the top and at both sides, so that with both every cell is closed on all four sides. A table that continues on another page is closed on each page: the line under its last row there, and with `frame` a top line above the repeated header rows, or above the first row when the table has no header.
+
+The lines are drawn inside the table, over the padding of the cells: they never change the width of a column, the height of a row or where a page breaks. A line wider than the `inset` reaches into the content of the cells, so keep the inset at least as large as the width. Lines are artifacts and add nothing to the tag tree. Each line of each row counts against `maxItems` (see [limits.md](limits.md#limits)).
+
+```ts
+const rooms = table({
+  columns: [{ width: mm(32) }, { width: mm(30) }, { fr: 1 }],
+  header: [[paragraph(['Room'], { weight: 600 }), paragraph(['Condition'], { weight: 600 }), paragraph(['Note'], { weight: 600 })]],
+  rows: [[paragraph(['Kitchen']), paragraph(['good']), paragraph([''])]],
+  rules: { width: 0.4, color: '#aaaaaa', vertical: true, frame: true },
+  inset: 4,
+});
+```
 
 Column widths are worked out in this order:
 

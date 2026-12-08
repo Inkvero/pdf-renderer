@@ -14,6 +14,8 @@ const ALIGNS = ['left', 'right', 'center'];
 const MAX_NESTING = 64;
 /** The largest length, in points: the largest page side PDF/A allows (200 inches). */
 const MAX_LENGTH = 14_400;
+/** The widest line a table's `rules` may ask for, in points. */
+const MAX_RULE_WIDTH = 10;
 /** The smallest page side PDF/A allows, in points. */
 const MIN_PAGE = 3;
 const MIN_FONT_SIZE = 0.1;
@@ -304,7 +306,15 @@ function blockFields(value: Obj, path: string, enclosing: Enclosing, inCell: boo
       array(required(o, 'rows', path), join(path, 'rows')).forEach((row, i) => {
         rowOfCells(row, `${join(path, 'rows')}[${i}]`, enclosing, count, false);
       });
-      optional(o, 'rules', path, bool);
+      optional(o, 'rules', path, (v, p) => {
+        if (typeof v === 'boolean') return;
+        if (!isObject(v)) fail(p, 'must be true, false or { width, color, vertical?, frame? }');
+        const r = object(v, p, ['width', 'color', 'vertical', 'frame']);
+        positive(required(r, 'width', p), join(p, 'width'), MAX_RULE_WIDTH);
+        color(required(r, 'color', p), join(p, 'color'));
+        optional(r, 'vertical', p, bool);
+        optional(r, 'frame', p, bool);
+      });
       optional(o, 'inset', path, length);
       optional(o, 'gutter', path, length);
       optional(o, 'keepLastRows', path, (v, p) => wholeNumber(v, p, MAX_KEEP_LAST_ROWS));
