@@ -150,6 +150,70 @@ describe('table splitRows, where a row is cut', () => {
   });
 });
 
+describe('table splitRows, keeps', () => {
+  it('gives up keepLastRows where a kept row can be cut nowhere below the row before it', () => {
+    // Two kept rows: the second is a box of 8 lines, which fits a page but not below the 6 lines before it.
+    const rows = [[cell(6, 'Y')], [box([cell(8)])]];
+    const { pages } = lay([table({ columns: ONE, rows, splitRows: true, keepLastRows: 2 })]);
+    expect(pages.map(texts)).toEqual([names(6, 'Y'), names(8)]);
+  });
+
+  it('cuts a kept row below the row it is kept with', () => {
+    const rows = [[cell(6, 'Y')], [cell(8)]];
+    const { pages } = lay([table({ columns: ONE, rows, splitRows: true, keepLastRows: 2 })]);
+    // 160 pt less the first row (88) leaves 72: four lines and the inset twice.
+    expect(pages.map(texts)).toEqual([[...names(6, 'Y'), ...names(4)], names(4, 'Z', 5)]);
+  });
+});
+
+describe('table splitRows, hostile input', () => {
+  const A4: PageSetup = { width: 595, height: 842, margins: { top: 60, right: 60, bottom: 60, left: 60 } };
+  const layA4 = (content: Block[]): LaidOut => {
+    const doc = validateDocument({ ...documentOf(content), page: A4 });
+    return paginate(doc, createLayoutContext(doc, book));
+  };
+  const fastest = (run: () => unknown): number => {
+    let best = Infinity;
+    for (let k = 0; k < 3; k += 1) {
+      const start = performance.now();
+      run();
+      best = Math.min(best, performance.now() - start);
+    }
+    return best;
+  };
+
+  it('lays out a cell of 30,000 lines in at most twice the time of the same text as a paragraph', () => {
+    const text = cell(30_000);
+    const plain = fastest(() => layA4([text]));
+    const split = fastest(() => layA4([table({ columns: ONE, rows: [[text]], splitRows: true })]));
+    console.info(`30,000 lines: paragraph ${plain.toFixed(0)} ms, split row ${split.toFixed(0)} ms`);
+    expect(split).toBeLessThanOrEqual(2 * plain + 500);
+  }, 120_000);
+
+  it('stops a long split row on the time limit', async () => {
+    const doc = { ...documentOf([table({ columns: ONE, rows: [[cell(30_000)]], splitRows: true })]), page: A4 };
+    const start = performance.now();
+    const error = await render(doc, { fonts, timeoutMs: 50, limits: { maxItems: 1_000_000, maxPages: 10_000 } }).then(
+      () => undefined,
+      (caught: unknown) => caught as RenderError,
+    );
+    const took = performance.now() - start;
+    console.info(`time limit of 50 ms: stopped after ${took.toFixed(0)} ms`);
+    expect(error?.code).toBe('TIMEOUT');
+    expect(took).toBeLessThan(250);
+  }, 120_000);
+
+  it('stops at the default maxPages before the rest of the row is placed', async () => {
+    const doc = { ...documentOf([table({ columns: ONE, rows: [[cell(30_000)]], splitRows: true })]), page: A4 };
+    const error = await render(doc, { fonts, limits: { maxItems: 1_000_000 } }).then(
+      () => undefined,
+      (caught: unknown) => caught as RenderError,
+    );
+    expect(error?.code).toBe('LIMIT_EXCEEDED');
+    expect(error?.details).toMatchObject({ limit: 'maxPages', value: 200 });
+  }, 120_000);
+});
+
 describe('table splitRows, what is refused', () => {
   it('names the cell whose unbreakable block is taller than the page body', () => {
     const error = failure(() => lay([table({ columns: ONE, rows: [[box([cell(12)])]], splitRows: true })]));

@@ -331,9 +331,21 @@ export function* flow(
         continue;
       }
       // The run starts the page and cannot move: a row that may be split is cut below what it is kept with.
-      const parts = fragment.split?.(bodyHeight - y, false) ?? fragment.split?.(bodyHeight - y, true);
-      if (parts) {
-        endPageWith(parts, { y });
+      if (fragment.split) {
+        const room = bodyHeight - y;
+        const parts = fragment.split(room, false);
+        if (parts) {
+          endPageWith(parts, { y });
+          continue;
+        }
+        // Kept with the row before it (`keepLastRows`), and no cut fits below that row: the keep is given
+        // up and the row starts the next page, where it is cut if it has to be. Below the header rows there
+        // is nothing to give up, so the row is cut there or fails.
+        if (fragments[i - 1]?.split) {
+          newPage();
+          continue;
+        }
+        endPageWith(fragment.split(room, true)!, { y });
         continue;
       }
       // A line a table repeats above its rows takes no room and is not what failed to fit.
