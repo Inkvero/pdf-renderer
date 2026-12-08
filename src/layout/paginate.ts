@@ -12,8 +12,6 @@ import type { Item, LaidOut, Page, TokenLine } from './items.ts';
 
 /** Rounding slack when comparing lengths. */
 const EPSILON = 1e-6;
-/** Taken off the height of a piece of a split row to cut it before its last lines. */
-const SLIVER = 1e-3;
 
 /** Share of the margin used as the band offset when a band sets none. */
 const DEFAULT_OFFSET = 0.4;
@@ -353,21 +351,6 @@ export function* flow(
           continue;
         }
         // Nothing of the row can be cut off (it has no content): it fails as a row that is never split.
-      }
-      // What is kept with a table whose last row may be split takes the last lines of that row with it, as it
-      // takes the last lines of a paragraph: the piece on the page is cut again at its last allowed place.
-      if (last?.fragment.split) {
-        const parts = last.fragment.split(last.height - SLIVER, false);
-        if (parts) {
-          const at = lastContent[page.length - 1]!;
-          fragments[last.index] = parts.head;
-          fragments.splice(last.index + 1, 0, parts.tail);
-          page[at] = { ...last, fragment: parts.head, height: parts.head.height };
-          cut(at + 1);
-          i = last.index + 1;
-          newPage();
-          continue;
-        }
       }
       // A line a table repeats above its rows takes no room and is not what failed to fit.
       const first = (page.find((placed) => isContent(placed) && !(placed.glued && placed.height === 0)) ?? page.find(isContent)!).fragment;

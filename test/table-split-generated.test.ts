@@ -69,9 +69,7 @@ function generate(seed: number): Generated {
   const headerRows = pick([0, 0, 1, 2]);
   const withHeading = next() < 0.2;
   // Below a heading the table is kept with it: the page is tall enough there for every piece that may not be cut.
-  // So is a table that a block after it is kept with.
-  const keptWithNext = next() < 0.2;
-  const bodyHeight = withHeading || keptWithNext ? int(300, 800) : int(60, 800);
+  const bodyHeight = withHeading ? int(300, 800) : int(60, 800);
 
   const words: string[][][] = [];
   const cellOf = new Map<string, string>();
@@ -106,7 +104,7 @@ function generate(seed: number): Generated {
     }
     if (kind < 0.12 + 0.08) {
       // Lines of another height: the tallest decides whether the row fits on a page at all.
-      const height = withHeading || keptWithNext ? pick([24, 60]) : pick([24, 60, 150, 400]);
+      const height = withHeading ? pick([24, 60]) : pick([24, 60, 150, 400]);
       unit(height);
       return paragraph([Array.from({ length: int(1, 3) }, () => fresh(key, list)).join('\n')], { lineHeight: height });
     }
@@ -178,9 +176,9 @@ function generate(seed: number): Generated {
   const before: Block[] = [];
   if (next() < 0.5) before.push(paragraph([Array.from({ length: int(1, 30) }, (_, i) => `v${i}`).join('\n')]));
   if (withHeading) before.push(heading(2, ['Titel']));
-  const after: Block[] = keptWithNext || next() < 0.5 ? [paragraph(['danach'])] : [];
+  const after: Block[] = next() < 0.5 ? [paragraph(['danach'])] : [];
   return {
-    content: [...before, keptWithNext ? group([tableBlock], { keepWithNext: true }) : tableBlock, ...after],
+    content: [...before, tableBlock, ...after],
     bodyHeight,
     spaceAfter,
     words,
