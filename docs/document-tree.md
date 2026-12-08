@@ -191,7 +191,7 @@ Rows never split across pages. The header rows stay with the first body row and 
 
 `rules` as an object sets the lines: `width` in points (greater than 0, at most 10) and `color` (`#rrggbb`), both required. It draws a line under every row, header rows included. `vertical: true` adds a line between each two columns, in the middle of the gutter when there is one, and `frame: true` adds a line at the top and at both sides, so that with both every cell is closed on all four sides. A table that continues on another page is closed on each page: the line under its last row there, and with `frame` a top line above the repeated header rows, or above the first row when the table has no header.
 
-The lines are drawn inside the table, over the padding of the cells: they never change the width of a column, the height of a row or where a page breaks. A line wider than the `inset` reaches into the content of the cells, so keep the inset at least as large as the width. Lines are artifacts and add nothing to the tag tree. Each line of each row counts against `maxItems` (see [limits.md](limits.md#limits)).
+The lines are drawn inside the table, over the padding of the cells: they never change the width of a column, the height of a row or where a page breaks. A line wider than the `inset` reaches into the content of the cells, so keep the inset at least as large as the width. A row lower than the width of the lines (an empty row without inset, for example) cannot hold them: its lines are drawn where the row is and reach beyond it. Lines are artifacts and add nothing to the tag tree. Each line of each row counts against `maxItems` (see [limits.md](limits.md#limits)).
 
 ```ts
 const rooms = table({

@@ -194,6 +194,20 @@ describe('table rules, pages', () => {
     expect(horizontal(laidOut.pages[1]!).map((l) => l.y1)).toEqual([33.5, 47.5, 61.5, 75.5]);
   });
 
+  it('names the same row as the plain table when the last rows kept together fit on no page', () => {
+    const pathOf = (rules: Rules): unknown => {
+      try {
+        lay([table({ columns: COLUMNS, inset: 0, rules, rows: body(30), keepLastRows: 20 })]);
+      } catch (error) {
+        expect(error).toMatchObject({ code: 'LAYOUT_IMPOSSIBLE' });
+        return (error as RenderError).details.path;
+      }
+      throw new Error('expected a RenderError');
+    };
+    expect(pathOf(false)).toBe('content[0].rows[10]');
+    expect(pathOf(full)).toBe('content[0].rows[10]');
+  });
+
   it('adds no tags for the lines', () => {
     const tags = (rules: Rules): string[] => lay([table({ columns: COLUMNS, rules, header: [[p('A'), p('B')]], rows: body(25) })]).tags.map((t) => t.type);
     expect(tags(full)).toEqual(tags(false));

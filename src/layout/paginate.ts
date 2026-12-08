@@ -311,7 +311,8 @@ export function* flow(
         cut(0);
         continue;
       }
-      const first = page.find(isContent)!.fragment;
+      // A line a table repeats above its rows takes no room and is not what failed to fit.
+      const first = (page.find((placed) => isContent(placed) && !(placed.glued && placed.height === 0)) ?? page.find(isContent)!).fragment;
       throw impossible('content kept together is taller than the page body', first.keepPath ?? first.path);
     }
     if (at < page.length) {
