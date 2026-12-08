@@ -192,14 +192,16 @@ Without `splitRows`, rows never split across pages. The header rows stay with th
 
 With `splitRows: true`, a body row that does not fit the space left on the page is cut and continues on the next page, below the header rows, as often as it has to. Use it for tables whose cells hold running text, such as remarks or descriptions of any length. What applies:
 
-- A cut falls between two lines of a paragraph or heading, or between two blocks of a group. A box, grid, image, QR code, checkbox or line in a cell is never cut and moves whole, and so does a group with `keepTogether`.
-- Widow and orphan control works inside each cell as it does on a page: a cut does not leave a single first line of a paragraph behind or carry a single last line over.
-- Every cell of a row starts on the same page. When some cell can place nothing visible in the space left (not even two lines, say, or only a spacer), the whole row starts on the next page and is cut there if it has to be.
-- A piece of a row is as high as its tallest cell there, and is not stretched to the bottom of the page. Space after a block is dropped where the cut falls, and so is a spacer right at the cut (one with `keep: true` stays). Elsewhere in a cell a spacer keeps its height, as in every cell, and one that fits on no page is refused.
-- A heading in a cell stays with what follows it, and a group with `keepWithNext` with the next block of its cell, as on a page.
+- The body cells of such a table hold text only: a paragraph, a heading, or a group of these, groups in groups included. A group there may not set `keepTogether` or `keepWithNext`. Any other block in a body cell is `DOCUMENT_INVALID`, naming the block. Header cells may hold what every table cell may.
+- A cut falls between two lines. Widow and orphan control works inside each cell as it does on a page: a cut does not leave a single first line of a paragraph behind or carry a single last line over.
+- A heading in a cell stays with the line after it.
+- An empty line (an empty paragraph, or an empty line of a paragraph) stays with the line before it, and at the start of a cell with the line after it, so a piece of a cell starts and ends with text. Only where a run of empty lines does not fit below the header rows of an empty page is it cut like text.
+- Every cell of a row starts on the same page. When some cell cannot start in the space left (not even two lines fit, say), the whole row starts on the next page and is cut there if it has to be.
+- A piece of a row is as high as its tallest cell there, and is not stretched to the bottom of the page. Space after a paragraph is dropped where the cut falls.
 - Header rows are never cut. A row kept with others by `keepLastRows`, or with the header rows, moves with them first and is cut only where moving does not help; where a kept row can be cut nowhere below the row before it, `keepLastRows` is given up for it and it starts the next page.
-- The row stays one `TR` in the tag tree, and each cell one `TH` or `TD`.
-- `LAYOUT_IMPOSSIBLE` is left for a line or an uncuttable block that fits on no page below the header rows; the error names that block (`content[0].rows[2][1]`, or a block inside the cell's group).
+- A block kept with the table (the table stands in a group with `keepWithNext`) takes the last lines of the last row with it to the next page when it does not fit below the table, as it takes the last lines of a paragraph.
+- The row stays one `TR` in the tag tree, and each cell one `TD`.
+- `LAYOUT_IMPOSSIBLE` is left for a line, or a heading with the line after it, that fits on no page below the header rows; the error names the block (`content[0].rows[2][1]`, or a block inside the cell's group).
 
 A table whose rows all fit where they stand is laid out exactly as without the option.
 

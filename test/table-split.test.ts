@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { RenderError } from '../src/errors.ts';
 import { FontBook } from '../src/fonts.ts';
-import { box, group, heading, paragraph, render, spacer, table } from '../src/index.ts';
+import { box, grid, group, heading, line, paragraph, render, spacer, table } from '../src/index.ts';
 import { createLayoutContext } from '../src/layout/blocks.ts';
 import type { Item, LaidOut, Page } from '../src/layout/items.ts';
 import { paginate } from '../src/layout/paginate.ts';
@@ -49,6 +49,9 @@ const lines = (page: Page): LineItem[] => page.items.filter((i): i is LineItem =
 const horizontal = (page: Page): LineItem[] => lines(page).filter((l) => l.y1 === l.y2).sort((a, b) => a.y1 - b.y1);
 const vertical = (page: Page): LineItem[] => lines(page).filter((l) => l.x1 === l.x2).sort((a, b) => a.x1 - b.x1);
 
+/** Two lines of `height` pt each. */
+const tall = (height: number, prefix = 'B'): Block => paragraph([`${prefix}1\n${prefix}2`], { lineHeight: height });
+
 const failure = (run: () => unknown): RenderError => {
   try {
     run();
@@ -71,6 +74,33 @@ describe('table splitRows, validation', () => {
       const error = failure(() => validateDocument(documentOf([{ type: 'table', columns: ONE, rows: [[p('a')]], splitRows } as unknown as Block])));
       expect(error.code).toBe('DOCUMENT_INVALID');
       expect(error.details.path).toBe('content[0].splitRows');
+    }
+  });
+
+  it('accepts only text in the body cells: paragraphs, headings and groups of them', () => {
+    const fine = [p('a'), heading(2, ['a']), group([]), group([p('a'), group([heading(1, ['a']), p('')])])];
+    for (const block of fine) {
+      expect(() => lay([table({ columns: ONE, rows: [[block]], splitRows: true })])).not.toThrow();
+    }
+    const refused: [Block, string][] = [
+      [spacer(4), 'content[0].rows[0][1]'],
+      [box([p('a')]), 'content[0].rows[0][1]'],
+      [line(), 'content[0].rows[0][1]'],
+      [grid({ columns: ONE, cells: [[p('a')]] }), 'content[0].rows[0][1]'],
+      [group([p('a')], { keepTogether: true }), 'content[0].rows[0][1]'],
+      [group([p('a')], { keepWithNext: true }), 'content[0].rows[0][1]'],
+      [group([p('a'), group([p('b'), spacer(4)])]), 'content[0].rows[0][1].content[1].content[1]'],
+      [group([group([p('a')], { keepTogether: true })]), 'content[0].rows[0][1].content[0]'],
+    ];
+    const columns: Column[] = [{ fr: 1 }, { fr: 1 }];
+    for (const [block, path] of refused) {
+      const error = failure(() => lay([table({ columns, rows: [[p('a'), block]], splitRows: true })]));
+      expect(error.code).toBe('DOCUMENT_INVALID');
+      expect(error.details.path).toBe(path);
+      // Without the option, and in a header row, every cell block is allowed as before.
+      expect(() => lay([table({ columns, rows: [[p('a'), block]] })])).not.toThrow();
+      expect(() => lay([table({ columns, rows: [[p('a'), block]], splitRows: false })])).not.toThrow();
+      expect(() => lay([table({ columns, header: [[p('a'), block]], rows: [[p('a'), p('b')]], splitRows: true })])).not.toThrow();
     }
   });
 });
@@ -103,16 +133,10 @@ describe('table splitRows, where a row is cut', () => {
   });
 
   it('starts every cell of a row on the same page', () => {
-    // The box of 6 lines does not fit the 76 pt left below the paragraph, though 5 lines of the text would.
-    const row = [cell(12), box([cell(6, 'B')])];
+    // Two lines of 40 pt do not fit the 76 pt left below the paragraph, though 5 lines of the text would.
+    const row = [cell(12), tall(40)];
     const { pages } = lay([cell(6, 'A'), table({ columns: [{ fr: 1 }, { fr: 1 }], rows: [row], splitRows: true })]);
-    expect(pages.map(texts)).toEqual([names(6, 'A'), [...names(10), ...names(6, 'B')], names(2, 'Z', 11)]);
-  });
-
-  it('keeps a group that is kept together in one piece', () => {
-    const kept = group([cell(3, 'G'), cell(2, 'H')], { keepTogether: true });
-    const { pages } = lay([cell(8, 'A'), table({ columns: ONE, rows: [[kept]], splitRows: true })]);
-    expect(pages.map(texts)).toEqual([names(8, 'A'), [...names(3, 'G'), ...names(2, 'H')]]);
+    expect(pages.map(texts)).toEqual([names(6, 'A'), [...names(10), 'B1', 'B2'], names(2, 'Z', 11)]);
   });
 
   it('places the row after a split row below its last piece', () => {
@@ -152,10 +176,10 @@ describe('table splitRows, where a row is cut', () => {
 
 describe('table splitRows, keeps', () => {
   it('gives up keepLastRows where a kept row can be cut nowhere below the row before it', () => {
-    // Two kept rows: the second is a box of 8 lines, which fits a page but not below the 6 lines before it.
-    const rows = [[cell(6, 'Y')], [box([cell(8)])]];
+    // Two kept rows: the second holds two lines of 50 pt, which fit a page but not below the 6 lines before it.
+    const rows = [[cell(6, 'Y')], [tall(50)]];
     const { pages } = lay([table({ columns: ONE, rows, splitRows: true, keepLastRows: 2 })]);
-    expect(pages.map(texts)).toEqual([names(6, 'Y'), names(8)]);
+    expect(pages.map(texts)).toEqual([names(6, 'Y'), ['B1', 'B2']]);
   });
 
   it('cuts a kept row below the row it is kept with', () => {
@@ -166,37 +190,75 @@ describe('table splitRows, keeps', () => {
   });
 });
 
-describe('table splitRows, the rules of a page inside a cell', () => {
-  const baselines = (page: Page): number[] => page.items.filter((i): i is TextItem => i.kind === 'text').map((t) => t.baseline);
+describe('table splitRows, a block kept with the table', () => {
+  const kept = (n: number, more: Partial<Parameters<typeof table>[0]> = {}): Block =>
+    group([table({ columns: ONE, rows: [[cell(n)]], splitRows: true, ...more })], { keepWithNext: true });
 
+  it('takes the last lines of the row along when the last piece fills the page', () => {
+    const { pages } = lay([kept(22), p('Nach')]);
+    expect(pages.map(texts)).toEqual([names(11), names(9, 'Z', 12), ['Z21', 'Z22', 'Nach']]);
+  });
+
+  it('takes the last lines of a row that was not cut before', () => {
+    const { pages } = lay([kept(11), p('Nach')]);
+    expect(pages.map(texts)).toEqual([names(9), ['Z10', 'Z11', 'Nach']]);
+  });
+
+  it('repeats the header rows above the lines taken along and closes the frame', () => {
+    const rules = { width: 0.4, color: GREY, frame: true };
+    const { pages } = lay([kept(18, { header: [[p('Kopf')]], rules }), p('Nach')]);
+    // Below the header row a page takes 9 lines: the second piece fills its page.
+    expect(pages.map(texts)).toEqual([['Kopf', ...names(9)], ['Kopf', ...names(7, 'Z', 10)], ['Kopf', 'Z17', 'Z18', 'Nach']]);
+    // Each page: the top line, the line under the header row and the line closing the piece.
+    expect(pages.map((page) => horizontal(page).length)).toEqual([3, 3, 3]);
+  });
+
+  it('leaves the pages as they are when the kept block fits below the table', () => {
+    const { pages } = lay([kept(21), p('Nach')]);
+    expect(pages.map(texts)).toEqual([names(11), [...names(10, 'Z', 12), 'Nach']]);
+  });
+
+  it('refuses a kept block that fits on no page with the last two lines, as after a paragraph', () => {
+    const after = group([cell(10, 'N')], { keepTogether: true });
+    const on = failure(() => lay([kept(22), after]));
+    const text = failure(() => lay([group([cell(22)], { keepWithNext: true }), after]));
+    expect(on.code).toBe('LAYOUT_IMPOSSIBLE');
+    expect(on.message).toBe(text.message);
+  });
+});
+
+describe('table splitRows, the rules of a page inside a cell', () => {
   it('keeps a heading in a cell with what follows it', () => {
     const inCell = group([cell(2, 'B'), heading(2, ['Head']), cell(6)]);
     const { pages } = lay([cell(7, 'A'), table({ columns: ONE, rows: [[inCell]], splitRows: true })]);
     expect(pages.map(texts)).toEqual([[...names(7, 'A'), ...names(2, 'B')], ['Head', ...names(6)]]);
   });
 
-  it('keeps a group with keepWithNext in a cell with the next block', () => {
-    const inCell = group([cell(2, 'B'), group([p('Vor')], { keepWithNext: true }), cell(6)]);
-    const { pages } = lay([cell(7, 'A'), table({ columns: ONE, rows: [[inCell]], splitRows: true })]);
-    expect(pages.map(texts)).toEqual([[...names(7, 'A'), ...names(2, 'B')], ['Vor', ...names(6)]]);
+  it('keeps an empty paragraph with the line before it', () => {
+    // 11 lines and an empty one: without the rule the empty line alone would make the second piece.
+    const { pages } = lay([table({ columns: ONE, rows: [[group([cell(11), p('')])]], splitRows: true, rules: { width: 0.4, color: GREY, frame: true } })]);
+    expect(pages.map(texts)).toEqual([names(9), ['Z10', 'Z11']]);
   });
 
-  it('does not count a spacer as the start of a cell', () => {
-    const row = [cell(12), group([spacer(10), box([cell(6, 'B')])])];
+  it('keeps an empty paragraph at the start of a cell with the line after it', () => {
+    const row = [cell(12), group([p(''), p(''), p(''), p(''), cell(6, 'B')])];
     const { pages } = lay([cell(6, 'A'), table({ columns: [{ fr: 1 }, { fr: 1 }], rows: [row], splitRows: true })]);
+    // Four empty lines fit the 76 pt left, the text after them does not: the row moves whole.
     expect(pages.map(texts)).toEqual([names(6, 'A'), [...names(10), ...names(6, 'B')], names(2, 'Z', 11)]);
   });
 
-  it('drops a spacer at the cut, and keeps one with `keep`', () => {
-    const cut = (keep: boolean): Page[] =>
-      lay([cell(6, 'A'), table({ columns: ONE, rows: [[group([cell(3, 'G'), spacer(40, { keep }), cell(6, 'H')])]], splitRows: true })]).pages;
-    const dropped = cut(false);
-    expect(dropped.map(texts)).toEqual([[...names(6, 'A'), ...names(3, 'G')], names(6, 'H')]);
-    // The rest starts at the top of the page body, below the inset.
-    expect(baselines(dropped[1]!)[0]!).toBeLessThan(20 + 2 + 14);
-    const kept = cut(true);
-    expect(kept.map(texts)).toEqual(dropped.map(texts));
-    expect(baselines(kept[1]!)[0]! - baselines(dropped[1]!)[0]!).toBeCloseTo(40, 6);
+  it('gives a piece of every cut text to show, whatever empty paragraphs a cell holds', () => {
+    const empties = (n: number): Block[] => Array.from({ length: n }, () => p(''));
+    for (let before = 0; before <= 3; before += 1) {
+      for (let between = 0; between <= 3; between += 1) {
+        for (let after = 0; after <= 3; after += 1) {
+          const inCell = group([...empties(before), cell(7, 'G'), ...empties(between), cell(7, 'H'), ...empties(after)]);
+          const { pages } = lay([cell(3, 'A'), table({ columns: ONE, rows: [[inCell]], splitRows: true }), p('Ende')]);
+          expect(pages.flatMap(texts)).toEqual([...names(3, 'A'), ...names(7, 'G'), ...names(7, 'H'), 'Ende']);
+          for (const page of pages) expect(texts(page).length).toBeGreaterThan(0);
+        }
+      }
+    }
   });
 
   it('refuses a row without content that does not fit below the header rows, as without the option', () => {
@@ -272,14 +334,15 @@ describe('table splitRows, hostile input', () => {
 });
 
 describe('table splitRows, what is refused', () => {
-  it('names the cell whose unbreakable block is taller than the page body', () => {
-    const error = failure(() => lay([table({ columns: ONE, rows: [[box([cell(12)])]], splitRows: true })]));
+  it('names the cell whose line is taller than the page body', () => {
+    const error = failure(() => lay([table({ columns: ONE, rows: [[tall(200)]], splitRows: true })]));
     expect(error.code).toBe('LAYOUT_IMPOSSIBLE');
+    expect(error.message).toBe('a part of a table cell fits on no page');
     expect(error.details.path).toBe('content[0].rows[0][0]');
   });
 
-  it('names the cell whose unbreakable block does not fit below the header rows', () => {
-    const error = failure(() => lay([table({ columns: ONE, header: [[p('Kopf')]], rows: [[box([cell(11)])]], splitRows: true })]));
+  it('names the cell whose line does not fit below the header rows', () => {
+    const error = failure(() => lay([table({ columns: ONE, header: [[p('Kopf')]], rows: [[tall(150)]], splitRows: true })]));
     expect(error.code).toBe('LAYOUT_IMPOSSIBLE');
     expect(error.details.path).toBe('content[0].rows[0][0]');
   });

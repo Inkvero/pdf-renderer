@@ -207,13 +207,19 @@ function layoutRowParts(cells: Block[], geometry: Geometry, ctx: LayoutContext, 
       parent: parentOf(),
     };
     const fragments = layoutBlock(block, inner[c]!, cellCtx);
-    // As on a page: what is kept with the next fragment (a heading, a group) allows no cut after it, and a
-    // spacer passes that on.
-    for (let k = 1; k < fragments.length; k += 1) {
-      const fragment = fragments[k]!;
-      if (!fragments[k - 1]!.keepWithNext) continue;
-      avoidBreak(fragment);
-      if ((fragment.discardable || fragment.keptSpacer) && fragment.breakBefore === 'avoid') fragment.keepWithNext = true;
+    // As on a page, a heading allows no cut after it. An empty line stays with the line before it, and at
+    // the start of the cell with the line after it, so a piece of a cell starts and ends with text; like a
+    // widow, that gives way only where a run of empty lines is taller than the room of a page.
+    let text = false;
+    for (const [k, fragment] of fragments.entries()) {
+      ctx.checkpoint();
+      const shown = fragment.items.length > 0;
+      if (k > 0 && fragments[k - 1]!.keepWithNext) avoidBreak(fragment);
+      else if (k > 0 && (!shown || !text) && fragment.breakBefore === 'allowed') {
+        fragment.breakBefore = 'avoid';
+        fragment.soft = true;
+      }
+      text ||= shown;
     }
     const top: number[] = [];
     let y = 0;
@@ -326,13 +332,11 @@ export function layoutTable(block: TableBlock, width: number, ctx: LayoutContext
     ];
 
     /**
-     * Where each cell is cut for a piece at most `room` high: `to` ends the piece, `next` starts the rest (a
-     * spacer right at the cut is dropped, as at the top of a page).
+     * Where each cell is cut for a piece at most `room` high: the piece ends and the rest starts there.
      */
-    const cutAt = (from: number[], room: number, force: boolean): { to: number[]; next: number[] } | undefined => {
+    const cutAt = (from: number[], room: number, force: boolean): number[] | undefined => {
       const content = room - 2 * inset;
       const to: number[] = [];
-      const next: number[] = [];
       let rest = false;
       for (const [c, part] of parts.entries()) {
         const { fragments, top: tops } = part;
@@ -358,27 +362,17 @@ export function layoutTable(block: TableBlock, width: number, ctx: LayoutContext
                 : new RenderError('LAYOUT_IMPOSSIBLE', 'content kept together is taller than the page body', { path: first.keepPath ?? first.path });
             }
           }
-          // A cell that would show nothing in the piece (a spacer, an empty paragraph) has not started.
-          if (!force) {
-            let visible = false;
-            for (let k = start; k < cut && !visible; k += 1) visible = fragments[k]!.items.length > 0;
-            if (!visible) return undefined;
-          }
           rest = true;
         }
         to.push(cut);
-        let after = cut;
-        while (after < end && fragments[after]!.discardable) after += 1;
-        next.push(after < end ? after : cut);
       }
-      return rest ? { to, next } : undefined;
+      return rest ? to : undefined;
     };
 
     const splitter = (self: Fragment, from: number[], first: boolean) => (room: number, force: boolean): SplitFragment | undefined => {
       ctx.checkpoint();
-      const cut = cutAt(from, room, force);
-      if (!cut) return undefined;
-      const { to, next } = cut;
+      const to = cutAt(from, room, force);
+      if (!to) return undefined;
       // The last piece keeps what the row was charged, which includes the top line of a first row: every
       // piece before it counts its other lines.
       ctx.charge(lineCount(false, false));
@@ -392,7 +386,7 @@ export function layoutTable(block: TableBlock, width: number, ctx: LayoutContext
         ...(self.repeat ? { repeat: self.repeat } : {}),
         ...(self.keepPath !== undefined ? { keepPath: self.keepPath } : {}),
       };
-      const tailHeight = heightOf(next, ends);
+      const tailHeight = heightOf(to, ends);
       const tail = withLazyItems(
         {
           height: tailHeight,
@@ -402,9 +396,9 @@ export function layoutTable(block: TableBlock, width: number, ctx: LayoutContext
           ...(self.repeat ? { repeat: self.repeat } : {}),
           ...(self.keepWithNext ? { keepWithNext: true as const } : {}),
         },
-        () => itemsOf(next, ends, tailHeight, false, true),
+        () => itemsOf(to, ends, tailHeight, false, true),
       );
-      tail.split = splitter(tail, next, false);
+      tail.split = splitter(tail, to, false);
       return { head, tail };
     };
 

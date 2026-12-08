@@ -7,15 +7,13 @@
 import { describe, expect, it } from 'vitest';
 import { RenderError } from '../src/errors.ts';
 import { FontBook } from '../src/fonts.ts';
-import { box, group, heading, image, paragraph, table } from '../src/index.ts';
+import { group, heading, paragraph, table } from '../src/index.ts';
 import { createLayoutContext } from '../src/layout/blocks.ts';
-import type { Item, LaidOut, ResolvedAssets } from '../src/layout/items.ts';
+import type { Item, LaidOut } from '../src/layout/items.ts';
 import { paginate } from '../src/layout/paginate.ts';
-import { resolveAssets } from '../src/render.ts';
 import type { Block, Column, DocumentNode } from '../src/tree.ts';
 import { validateDocument } from '../src/validate.ts';
 import { basicFixture } from './support/fixtures.ts';
-import { encodeLargePng } from './support/png.ts';
 
 const { fonts } = basicFixture();
 const book = new FontBook(fonts);
@@ -47,10 +45,12 @@ interface Generated {
   words: string[][][];
   /** The cell (`row:column`) each word of a body row belongs to. */
   cellOf: Map<string, string>;
+  /** The cells whose text may start a page after their row does. */
+  startsEmpty: Set<string>;
   headerRows: number;
   /**
    * Written apart from the layout: the height of the tallest piece of a body cell that may not be cut (a
-   * line, a box, an image, a group kept together), and the height of the header rows.
+   * line with the empty paragraphs or the heading it stays with), and the height of the header rows.
    */
   tallestUnit: number;
   headerHeight: number;
@@ -69,10 +69,13 @@ function generate(seed: number): Generated {
   const headerRows = pick([0, 0, 1, 2]);
   const withHeading = next() < 0.2;
   // Below a heading the table is kept with it: the page is tall enough there for every piece that may not be cut.
-  const bodyHeight = withHeading ? int(300, 800) : int(60, 800);
+  // So is a table that a block after it is kept with.
+  const keptWithNext = next() < 0.2;
+  const bodyHeight = withHeading || keptWithNext ? int(300, 800) : int(60, 800);
 
   const words: string[][][] = [];
   const cellOf = new Map<string, string>();
+  const startsEmpty = new Set<string>();
   let tallestUnit = 0;
   const unit = (height: number): void => {
     tallestUnit = Math.max(tallestUnit, height);
@@ -95,11 +98,17 @@ function generate(seed: number): Generated {
       unit(LINE);
       return paragraph(['']);
     }
-    if (kind < 0.16) {
-      // A heading stays with the first line after it, and that line with the next when there is one.
+    if (kind < 0.12) {
+      // A heading stays with the first line after it.
       const count = int(1, 8);
-      unit((count > 1 ? 3 : 2) * LINE + spaceAfter);
+      unit(2 * LINE + spaceAfter);
       return group([linesOf(int(1, 4), key, list), heading(2, [fresh(key, list)], { size: 10 }), linesOf(count, key, list)]);
+    }
+    if (kind < 0.12 + 0.08) {
+      // Lines of another height: the tallest decides whether the row fits on a page at all.
+      const height = withHeading || keptWithNext ? pick([24, 60]) : pick([24, 60, 150, 400]);
+      unit(height);
+      return paragraph([Array.from({ length: int(1, 3) }, () => fresh(key, list)).join('\n')], { lineHeight: height });
     }
     if (kind < 0.35) {
       unit(LINE);
@@ -119,21 +128,19 @@ function generate(seed: number): Generated {
       unit(LINE);
       return group([linesOf(int(1, 6), key, list), linesOf(int(1, 6), key, list), linesOf(int(1, 6), key, list)]);
     }
-    if (kind < 0.84) {
-      const a = int(1, 3);
-      const b = int(1, 3);
-      unit((a + b) * LINE + spaceAfter);
-      return group([linesOf(a, key, list), linesOf(b, key, list)], { keepTogether: true });
-    }
+    // Empty paragraphs stay with the line before them, or at the start of a cell with the line after them,
+    // unless the row fits on no page that way.
+    const blanks = int(1, 2);
+    unit(LINE);
+    const empty = Array.from({ length: blanks }, () => paragraph(['']));
+    if (kind < 0.87) return group([linesOf(int(1, 6), key, list), ...empty, linesOf(int(1, 6), key, list)]);
     if (kind < 0.94) {
-      const count = int(1, 4);
-      unit(count * LINE);
-      return box([linesOf(count, key, list)]);
+      // Only where the empty lines and the first line fit on no page do the empty lines start the cell alone.
+      const run = (blanks + 1) * LINE + blanks * spaceAfter;
+      if (run > bodyHeight - headerRows * (LINE + 2 * inset) - 2 * inset + EPSILON) startsEmpty.add(key);
+      return group([...empty, linesOf(int(1, 6), key, list)]);
     }
-    const size = int(10, 40);
-    unit(Math.max(size, LINE));
-    // The text first: the page a cell starts on is read from its first word.
-    return group([linesOf(int(1, 5), key, list), image({ asset: 'bild', maxWidth: size, maxHeight: size, alt: 'Bild' })]);
+    return group([linesOf(int(1, 6), key, list), ...empty]);
   };
 
   const rowCount = int(1, 6);
@@ -171,13 +178,14 @@ function generate(seed: number): Generated {
   const before: Block[] = [];
   if (next() < 0.5) before.push(paragraph([Array.from({ length: int(1, 30) }, (_, i) => `v${i}`).join('\n')]));
   if (withHeading) before.push(heading(2, ['Titel']));
-  const after: Block[] = next() < 0.5 ? [paragraph(['danach'])] : [];
+  const after: Block[] = keptWithNext || next() < 0.5 ? [paragraph(['danach'])] : [];
   return {
-    content: [...before, tableBlock, ...after],
+    content: [...before, keptWithNext ? group([tableBlock], { keepWithNext: true }) : tableBlock, ...after],
     bodyHeight,
     spaceAfter,
     words,
     cellOf,
+    startsEmpty,
     headerRows,
     tallestUnit,
     headerHeight: headerRows * (LINE + 2 * inset),
@@ -213,11 +221,10 @@ const extent = (item: Item): [number, number] | undefined => {
 };
 
 describe('table splitRows, generated tables', () => {
-  it(`loses, repeats and misplaces nothing in ${TABLES} tables`, async () => {
-    const assets: ResolvedAssets = await resolveAssets({ bild: { type: 'png', data: encodeLargePng(20, 20, 2) } });
+  it(`loses, repeats and misplaces nothing in ${TABLES} tables`, () => {
     const lay = (content: Block[], bodyHeight: number, spaceAfter: number, layoutAllFirst = false): LaidOut => {
       const doc = validateDocument(documentOf(content, bodyHeight, spaceAfter));
-      return paginate(doc, createLayoutContext(doc, book, { assets }), { layoutAllFirst });
+      return paginate(doc, createLayoutContext(doc, book), { layoutAllFirst });
     };
     let split = 0;
     let refused = 0;
@@ -227,7 +234,9 @@ describe('table splitRows, generated tables', () => {
       const tall = lay(made.content, TALL, made.spaceAfter);
       expect(tall.pages, at).toHaveLength(1);
       // Without a split the option changes nothing.
-      const off = made.content.map((block) => (block.type === 'table' ? { ...block, splitRows: false } : block));
+      const unsplit = (block: Block): Block =>
+        block.type === 'table' ? { ...block, splitRows: false } : block.type === 'group' ? { ...block, content: block.content.map(unsplit) } : block;
+      const off = made.content.map(unsplit);
       expect(tall, at).toEqual(lay(off, TALL, made.spaceAfter));
 
       const impossible = made.tallestUnit > made.bodyHeight - made.headerHeight - 2 * made.inset + EPSILON;
@@ -268,9 +277,16 @@ describe('table splitRows, generated tables', () => {
         lastPage.set(key, page);
       }
       made.words.forEach((row, r) => {
-        const starts = new Set(row.map((_, c) => firstPage.get(`${r}:${c}`)).filter((page) => page !== undefined));
+        const starts = new Set(row.map((_, c) => (made.startsEmpty.has(`${r}:${c}`) ? undefined : firstPage.get(`${r}:${c}`))).filter((page) => page !== undefined));
         expect(starts.size, `${at}: row ${r} starts on pages ${[...starts].join(', ')}`).toBeLessThanOrEqual(1);
       });
+
+      // No page is left without text when every cell of the table has some.
+      if (made.words.every((row) => row.every((list) => list.length > 0))) {
+        small.pages.forEach((page, index) => {
+          expect(page.items.some((item) => item.kind === 'text'), `${at}: page ${index + 1} shows no text`).toBe(true);
+        });
+      }
 
       // Nothing above or below the page body.
       for (const page of small.pages) {

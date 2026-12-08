@@ -251,6 +251,23 @@ function blocks(value: unknown, path: string, enclosing: Enclosing, inCell: bool
   });
 }
 
+/**
+ * A body cell of a table with `splitRows` holds text only: a paragraph, a heading, or a group without keeps
+ * that holds these. The cell has passed the checks of every cell before.
+ */
+function textOnly(value: unknown, path: string, enclosing: Enclosing): void {
+  enclosing.checkpoint();
+  const block = value as { type: unknown; content: unknown[]; keepTogether?: unknown; keepWithNext?: unknown };
+  if (block.type === 'paragraph' || block.type === 'heading') return;
+  if (block.type !== 'group') {
+    fail(path, 'a cell of a table with splitRows may hold only paragraphs, headings and groups of them');
+  }
+  if (block.keepTogether === true || block.keepWithNext === true) {
+    fail(path, 'a group in a cell of a table with splitRows may not set keepTogether or keepWithNext');
+  }
+  block.content.forEach((child, i) => textOnly(child, `${join(path, 'content')}[${i}]`, enclosing));
+}
+
 /** A row is a list of blocks, one block per cell. */
 function rowOfCells(value: unknown, path: string, enclosing: Enclosing, columnCount: number, allowShort: boolean): void {
   const row = array(value, path);
@@ -319,6 +336,11 @@ function blockFields(value: Obj, path: string, enclosing: Enclosing, inCell: boo
       optional(o, 'gutter', path, length);
       optional(o, 'keepLastRows', path, (v, p) => wholeNumber(v, p, MAX_KEEP_LAST_ROWS));
       optional(o, 'splitRows', path, bool);
+      if (o.splitRows === true) {
+        (o.rows as unknown[][]).forEach((row, r) => {
+          row.forEach((cell, c) => textOnly(cell, `${join(path, 'rows')}[${r}][${c}]`, enclosing));
+        });
+      }
       return;
     }
     case 'grid': {
