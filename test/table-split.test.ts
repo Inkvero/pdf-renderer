@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { RenderError } from '../src/errors.ts';
 import { FontBook } from '../src/fonts.ts';
-import { box, group, paragraph, render, table } from '../src/index.ts';
+import { box, group, heading, paragraph, render, spacer, table } from '../src/index.ts';
 import { createLayoutContext } from '../src/layout/blocks.ts';
 import type { Item, LaidOut, Page } from '../src/layout/items.ts';
 import { paginate } from '../src/layout/paginate.ts';
@@ -163,6 +163,63 @@ describe('table splitRows, keeps', () => {
     const { pages } = lay([table({ columns: ONE, rows, splitRows: true, keepLastRows: 2 })]);
     // 160 pt less the first row (88) leaves 72: four lines and the inset twice.
     expect(pages.map(texts)).toEqual([[...names(6, 'Y'), ...names(4)], names(4, 'Z', 5)]);
+  });
+});
+
+describe('table splitRows, the rules of a page inside a cell', () => {
+  const baselines = (page: Page): number[] => page.items.filter((i): i is TextItem => i.kind === 'text').map((t) => t.baseline);
+
+  it('keeps a heading in a cell with what follows it', () => {
+    const inCell = group([cell(2, 'B'), heading(2, ['Head']), cell(6)]);
+    const { pages } = lay([cell(7, 'A'), table({ columns: ONE, rows: [[inCell]], splitRows: true })]);
+    expect(pages.map(texts)).toEqual([[...names(7, 'A'), ...names(2, 'B')], ['Head', ...names(6)]]);
+  });
+
+  it('keeps a group with keepWithNext in a cell with the next block', () => {
+    const inCell = group([cell(2, 'B'), group([p('Vor')], { keepWithNext: true }), cell(6)]);
+    const { pages } = lay([cell(7, 'A'), table({ columns: ONE, rows: [[inCell]], splitRows: true })]);
+    expect(pages.map(texts)).toEqual([[...names(7, 'A'), ...names(2, 'B')], ['Vor', ...names(6)]]);
+  });
+
+  it('does not count a spacer as the start of a cell', () => {
+    const row = [cell(12), group([spacer(10), box([cell(6, 'B')])])];
+    const { pages } = lay([cell(6, 'A'), table({ columns: [{ fr: 1 }, { fr: 1 }], rows: [row], splitRows: true })]);
+    expect(pages.map(texts)).toEqual([names(6, 'A'), [...names(10), ...names(6, 'B')], names(2, 'Z', 11)]);
+  });
+
+  it('drops a spacer at the cut, and keeps one with `keep`', () => {
+    const cut = (keep: boolean): Page[] =>
+      lay([cell(6, 'A'), table({ columns: ONE, rows: [[group([cell(3, 'G'), spacer(40, { keep }), cell(6, 'H')])]], splitRows: true })]).pages;
+    const dropped = cut(false);
+    expect(dropped.map(texts)).toEqual([[...names(6, 'A'), ...names(3, 'G')], names(6, 'H')]);
+    // The rest starts at the top of the page body, below the inset.
+    expect(baselines(dropped[1]!)[0]!).toBeLessThan(20 + 2 + 14);
+    const kept = cut(true);
+    expect(kept.map(texts)).toEqual(dropped.map(texts));
+    expect(baselines(kept[1]!)[0]! - baselines(dropped[1]!)[0]!).toBeCloseTo(40, 6);
+  });
+
+  it('refuses a row without content that does not fit below the header rows, as without the option', () => {
+    const rows = [[group([])]];
+    const header = [[cell(6, 'K')]];
+    const off = failure(() => lay([table({ columns: ONE, inset: 20, header, rows })]));
+    const on = failure(() => lay([table({ columns: ONE, inset: 20, header, rows, splitRows: true })]));
+    expect(on.code).toBe('LAYOUT_IMPOSSIBLE');
+    expect(on.message).toBe(off.message);
+    expect(on.details).toEqual(off.details);
+  });
+
+  it('charges the top line of a framed table once when its first row is cut', () => {
+    const rules = { width: 0.4, color: GREY, frame: true };
+    const count = (rows: Block[][]): number => {
+      const doc = validateDocument(documentOf([table({ columns: ONE, rows, rules, splitRows: true })]));
+      const ctx = createLayoutContext(doc, book);
+      const laid = paginate(doc, ctx);
+      const drawn = laid.pages.reduce((n, page) => n + page.items.length, 0);
+      return ctx.budget.items - drawn - laid.tags.length;
+    };
+    // What is charged is what is drawn and tagged, cut or not (the Document element is not charged).
+    expect(count([[cell(20)]])).toBe(count([[cell(5)]]));
   });
 });
 

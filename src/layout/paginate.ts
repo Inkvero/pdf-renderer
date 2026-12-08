@@ -345,8 +345,12 @@ export function* flow(
           newPage();
           continue;
         }
-        endPageWith(fragment.split(room, true)!, { y });
-        continue;
+        const forced = fragment.split(room, true);
+        if (forced) {
+          endPageWith(forced, { y });
+          continue;
+        }
+        // Nothing of the row can be cut off (it has no content): it fails as a row that is never split.
       }
       // A line a table repeats above its rows takes no room and is not what failed to fit.
       const first = (page.find((placed) => isContent(placed) && !(placed.glued && placed.height === 0)) ?? page.find(isContent)!).fragment;

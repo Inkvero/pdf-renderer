@@ -90,6 +90,17 @@ function generate(seed: number): Generated {
 
   const cellBlock = (key: string, list: string[]): Block => {
     const kind = next();
+    if (kind < 0.04) return group([]);
+    if (kind < 0.08) {
+      unit(LINE);
+      return paragraph(['']);
+    }
+    if (kind < 0.16) {
+      // A heading stays with the first line after it, and that line with the next when there is one.
+      const count = int(1, 8);
+      unit((count > 1 ? 3 : 2) * LINE + spaceAfter);
+      return group([linesOf(int(1, 4), key, list), heading(2, [fresh(key, list)], { size: 10 }), linesOf(count, key, list)]);
+    }
     if (kind < 0.35) {
       unit(LINE);
       return linesOf(int(1, 3), key, list);
@@ -245,7 +256,7 @@ describe('table splitRows, generated tables', () => {
         return cells;
       };
       expect(byCell(drawn.map(({ word }) => word)), at).toEqual(byCell(reference));
-      expect(byCell(reference), at).toEqual(new Map(made.words.flatMap((row, r) => row.map((list, c) => [`${r}:${c}`, list] as const))));
+      expect(byCell(reference), at).toEqual(new Map(made.words.flatMap((row, r) => row.map((list, c) => [`${r}:${c}`, list] as const)).filter(([, list]) => list.length > 0)));
 
       // Every cell of a row starts on the same page, and no cell goes back a page.
       const firstPage = new Map<string, number>();
@@ -257,8 +268,8 @@ describe('table splitRows, generated tables', () => {
         lastPage.set(key, page);
       }
       made.words.forEach((row, r) => {
-        const starts = new Set(row.map((_, c) => firstPage.get(`${r}:${c}`)));
-        expect(starts.size, `${at}: row ${r} starts on pages ${[...starts].join(', ')}`).toBe(1);
+        const starts = new Set(row.map((_, c) => firstPage.get(`${r}:${c}`)).filter((page) => page !== undefined));
+        expect(starts.size, `${at}: row ${r} starts on pages ${[...starts].join(', ')}`).toBeLessThanOrEqual(1);
       });
 
       // Nothing above or below the page body.
@@ -266,8 +277,10 @@ describe('table splitRows, generated tables', () => {
         for (const item of page.items) {
           const range = extent(item);
           if (!range) continue;
-          expect(range[0], at).toBeGreaterThanOrEqual(MARGIN - EPSILON);
-          expect(range[1], at).toBeLessThanOrEqual(MARGIN + made.bodyHeight + EPSILON);
+          // The lines of a row lower than their width (an empty row without inset) reach beyond it, as documented.
+          const slack = item.kind === 'line' ? 0.4 : 0;
+          expect(range[0], at).toBeGreaterThanOrEqual(MARGIN - slack - EPSILON);
+          expect(range[1], at).toBeLessThanOrEqual(MARGIN + made.bodyHeight + slack + EPSILON);
         }
       }
 

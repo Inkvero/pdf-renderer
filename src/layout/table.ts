@@ -207,6 +207,14 @@ function layoutRowParts(cells: Block[], geometry: Geometry, ctx: LayoutContext, 
       parent: parentOf(),
     };
     const fragments = layoutBlock(block, inner[c]!, cellCtx);
+    // As on a page: what is kept with the next fragment (a heading, a group) allows no cut after it, and a
+    // spacer passes that on.
+    for (let k = 1; k < fragments.length; k += 1) {
+      const fragment = fragments[k]!;
+      if (!fragments[k - 1]!.keepWithNext) continue;
+      avoidBreak(fragment);
+      if ((fragment.discardable || fragment.keptSpacer) && fragment.breakBefore === 'avoid') fragment.keepWithNext = true;
+    }
     const top: number[] = [];
     let y = 0;
     fragments.forEach((fragment, index) => {
@@ -317,9 +325,14 @@ export function layoutTable(block: TableBlock, width: number, ctx: LayoutContext
       ...linesOf(height, first, last),
     ];
 
-    const cutAt = (from: number[], room: number, force: boolean): number[] | undefined => {
+    /**
+     * Where each cell is cut for a piece at most `room` high: `to` ends the piece, `next` starts the rest (a
+     * spacer right at the cut is dropped, as at the top of a page).
+     */
+    const cutAt = (from: number[], room: number, force: boolean): { to: number[]; next: number[] } | undefined => {
       const content = room - 2 * inset;
       const to: number[] = [];
+      const next: number[] = [];
       let rest = false;
       for (const [c, part] of parts.entries()) {
         const { fragments, top: tops } = part;
@@ -345,19 +358,30 @@ export function layoutTable(block: TableBlock, width: number, ctx: LayoutContext
                 : new RenderError('LAYOUT_IMPOSSIBLE', 'content kept together is taller than the page body', { path: first.keepPath ?? first.path });
             }
           }
+          // A cell that would show nothing in the piece (a spacer, an empty paragraph) has not started.
+          if (!force) {
+            let visible = false;
+            for (let k = start; k < cut && !visible; k += 1) visible = fragments[k]!.items.length > 0;
+            if (!visible) return undefined;
+          }
           rest = true;
         }
         to.push(cut);
+        let after = cut;
+        while (after < end && fragments[after]!.discardable) after += 1;
+        next.push(after < end ? after : cut);
       }
-      return rest ? to : undefined;
+      return rest ? { to, next } : undefined;
     };
 
     const splitter = (self: Fragment, from: number[], first: boolean) => (room: number, force: boolean): SplitFragment | undefined => {
       ctx.checkpoint();
-      const to = cutAt(from, room, force);
-      if (!to) return undefined;
-      // The last piece keeps what the row was charged; every piece before it counts its own lines.
-      ctx.charge(lineCount(first, false));
+      const cut = cutAt(from, room, force);
+      if (!cut) return undefined;
+      const { to, next } = cut;
+      // The last piece keeps what the row was charged, which includes the top line of a first row: every
+      // piece before it counts its other lines.
+      ctx.charge(lineCount(false, false));
       const headHeight = heightOf(from, to);
       const head: Fragment = {
         height: headHeight,
@@ -368,7 +392,7 @@ export function layoutTable(block: TableBlock, width: number, ctx: LayoutContext
         ...(self.repeat ? { repeat: self.repeat } : {}),
         ...(self.keepPath !== undefined ? { keepPath: self.keepPath } : {}),
       };
-      const tailHeight = heightOf(to, ends);
+      const tailHeight = heightOf(next, ends);
       const tail = withLazyItems(
         {
           height: tailHeight,
@@ -378,9 +402,9 @@ export function layoutTable(block: TableBlock, width: number, ctx: LayoutContext
           ...(self.repeat ? { repeat: self.repeat } : {}),
           ...(self.keepWithNext ? { keepWithNext: true as const } : {}),
         },
-        () => itemsOf(to, ends, tailHeight, false, true),
+        () => itemsOf(next, ends, tailHeight, false, true),
       );
-      tail.split = splitter(tail, to, false);
+      tail.split = splitter(tail, next, false);
       return { head, tail };
     };
 

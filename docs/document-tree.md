@@ -194,11 +194,12 @@ With `splitRows: true`, a body row that does not fit the space left on the page 
 
 - A cut falls between two lines of a paragraph or heading, or between two blocks of a group. A box, grid, image, QR code, checkbox or line in a cell is never cut and moves whole, and so does a group with `keepTogether`.
 - Widow and orphan control works inside each cell as it does on a page: a cut does not leave a single first line of a paragraph behind or carry a single last line over.
-- Every cell of a row starts on the same page. When some cell can place nothing in the space left (not even two lines, say), the whole row starts on the next page and is cut there if it has to be.
-- A piece of a row is as high as its tallest cell there, and is not stretched to the bottom of the page. Space after a block is dropped where the cut falls.
+- Every cell of a row starts on the same page. When some cell can place nothing visible in the space left (not even two lines, say, or only a spacer), the whole row starts on the next page and is cut there if it has to be.
+- A piece of a row is as high as its tallest cell there, and is not stretched to the bottom of the page. Space after a block is dropped where the cut falls, and so is a spacer right at the cut (one with `keep: true` stays). Elsewhere in a cell a spacer keeps its height, as in every cell, and one that fits on no page is refused.
+- A heading in a cell stays with what follows it, and a group with `keepWithNext` with the next block of its cell, as on a page.
 - Header rows are never cut. A row kept with others by `keepLastRows`, or with the header rows, moves with them first and is cut only where moving does not help; where a kept row can be cut nowhere below the row before it, `keepLastRows` is given up for it and it starts the next page.
 - The row stays one `TR` in the tag tree, and each cell one `TH` or `TD`.
-- `LAYOUT_IMPOSSIBLE` is left for a line or an uncuttable block that fits on no page below the header rows; the error names the cell.
+- `LAYOUT_IMPOSSIBLE` is left for a line or an uncuttable block that fits on no page below the header rows; the error names that block (`content[0].rows[2][1]`, or a block inside the cell's group).
 
 A table whose rows all fit where they stand is laid out exactly as without the option.
 
