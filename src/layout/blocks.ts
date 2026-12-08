@@ -50,6 +50,18 @@ export interface Fragment {
   repeat?: Fragment[];
   /** Named instead of `path` when a run of fragments kept together from this one fits on no page. */
   keepPath?: string;
+  /**
+   * Set on a row of a table with `splitRows`: cuts the row so that its first piece is at most `room` high.
+   * Returns nothing when no cut is allowed there; with `force`, on a page that holds nothing else to move,
+   * it gives up widow and orphan control and throws when even then no piece fits.
+   */
+  split?: (room: number, force: boolean) => SplitFragment | undefined;
+}
+
+/** The two pieces of a fragment cut for a page break: `head` ends the page, `tail` starts the next. */
+export interface SplitFragment {
+  head: Fragment;
+  tail: Fragment;
 }
 
 /** What a `placed` block draws: items in page coordinates, on the first page or on every page. */

@@ -292,7 +292,7 @@ function blockFields(value: Obj, path: string, enclosing: Enclosing, inCell: boo
     }
     case 'table': {
       const o = object(value, path, [
-        'type', 'columns', 'header', 'rows', 'rules', 'inset', 'gutter', 'keepLastRows',
+        'type', 'columns', 'header', 'rows', 'rules', 'inset', 'gutter', 'keepLastRows', 'splitRows',
       ]);
       if (inCell) fail(path, 'a table may not appear inside a table or grid cell');
       const cols = required(o, 'columns', path);
@@ -318,6 +318,7 @@ function blockFields(value: Obj, path: string, enclosing: Enclosing, inCell: boo
       optional(o, 'inset', path, length);
       optional(o, 'gutter', path, length);
       optional(o, 'keepLastRows', path, (v, p) => wholeNumber(v, p, MAX_KEEP_LAST_ROWS));
+      optional(o, 'splitRows', path, bool);
       return;
     }
     case 'grid': {
