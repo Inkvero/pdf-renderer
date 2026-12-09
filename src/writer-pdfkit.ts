@@ -227,6 +227,7 @@ interface LayoutFont {
  * its glyphs, twice to measure it), and with OpenType features it caches nothing. Each embedded font of the
  * document gets a memory of its last layout, keyed on the text and the features, so the second and third
  * layouts of the same text are the first one again; pdfkit only reads a layout, so the bytes do not change.
+ * A single space is the exception: it is laid out each time and leaves the memory as it is.
  * The memory relies on pdfkit's private `_font` and `layoutRun`: where they are missing or behave
  * otherwise, nothing is installed and text is drawn as without it, only slower. Exported for tests.
  * @internal
@@ -247,6 +248,9 @@ export class LayoutMemory {
     let last: { text: string; features: string | undefined; run: unknown } | undefined;
     let working = true;
     font.layoutRun = (text: string, features?: string[]): unknown => {
+      // The space drawn at the end of a line broken at a space is laid out and not remembered: the layout
+      // of the line before it stays, for a next line with the same text.
+      if (text === ' ') return original.call(font, text, features);
       const key = features === undefined ? undefined : JSON.stringify(features);
       if (working && last !== undefined && last.text === text && last.features === key) return last.run;
       const run: unknown = original.call(font, text, features);

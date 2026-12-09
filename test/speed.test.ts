@@ -495,6 +495,18 @@ describe('layout memory of the writer', () => {
     expect(a.calls).toHaveLength(5);
   });
 
+  it('keeps the layout of a line over the space drawn after it', () => {
+    const memory = new LayoutMemory();
+    const a = fakeFont(layout);
+    memory.install(docWith(a.font));
+    const first = a.font.layoutRun('Summe der Kosten', []);
+    a.font.layoutRun(' ', []);
+    expect(a.font.layoutRun('Summe der Kosten', [])).toBe(first);
+    a.font.layoutRun(' ', []);
+    expect(a.calls).toEqual(['Summe der Kosten|[]', ' |[]', ' |[]']);
+    memory.clear();
+  });
+
   it('installs nothing, and throws nothing, when the font or its layoutRun is missing or unexpected', () => {
     const memory = new LayoutMemory();
     expect(() => memory.install(docWith(undefined))).not.toThrow();
