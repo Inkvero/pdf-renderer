@@ -197,14 +197,20 @@ describe('splitByFace', () => {
     // DejaVu Sans Mono has U+0627 (Arabic alef), U+0615 and U+064B (Arabic marks) and U+0E81 (Lao).
     for (const codePoint of [0x627, 0x615, 0x64b, 0xe81]) expect(book.has(book.face(MONO, 400, false), codePoint)).toBe(true);
     const error = (char: string): unknown => ({ code: 'MISSING_GLYPH', char, font: 'Inter-400-normal' });
-    expect(missing(`${BOX}ا${BOX}`)).toEqual(error('U+0627'));
-    expect(missing(`${BOX}ًؕ`)).toEqual(error('U+0615'));
-    expect(missing('xກ່ຳy')).toEqual(error('U+0E81'));
-    expect(missing(`a中${BOX}`)).toEqual(error('U+4E2D'));
+    expect(missing(`${BOX}\u0627${BOX}`)).toEqual(error('U+0627'));
+    expect(missing(`${BOX}\u0615\u064b`)).toEqual(error('U+0615'));
+    expect(missing('x\u0e81\u0ec8\u0eb3y')).toEqual(error('U+0E81'));
+    expect(missing(`a\u4e2d${BOX}`)).toEqual(error('U+4E2D'));
     // Direction marks and other ignorable characters, and variation selectors.
-    for (const ch of ['‎', '‏', '‫', '‮', '⁧', '﻿', '؜', '️']) {
+    for (const ch of ['\u200e', '\u200f', '\u202b', '\u202e', '\u2067', '\u061c', '\ufe0f']) {
       expect(missing(`${BOX}${ch}${BOX}`), ch.codePointAt(0)!.toString(16)).toEqual(error(`U+${ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`));
     }
+  });
+
+  it('leaves a text whole when its font has the ignorable character in it', () => {
+    // Inter has a glyph for U+FEFF: the text gets no fallback, and the box is then missing in Inter.
+    expect(book.has(face, 0xfeff)).toBe(true);
+    expect(split(`${BOX}\ufeff${BOX}`)).toEqual([[I, `${BOX}\ufeff${BOX}`]]);
   });
 
   it('does not cut a text that holds a character outside the listed scripts, though its font has it', () => {
@@ -214,16 +220,16 @@ describe('splitByFace', () => {
     const monoFace = other.face(MONO, 400, false);
     const cut = (value: string): [string, string][] => splitByFace(other, monoFace, value).map((piece) => [piece.face.key, piece.text]);
     expect(other.has(monoFace, 0x1c6)).toBe(false);
-    expect(cut('Done ǆ and more.')).toEqual([[M, 'Done '], [I, 'ǆ'], [M, ' and more.']]);
-    const arabic = 'Done ǆ باب is the Arabic word for door.';
+    expect(cut('Done \u01c6 and more.')).toEqual([[M, 'Done '], [I, '\u01c6'], [M, ' and more.']]);
+    const arabic = 'Done \u01c6 \u0628\u0627\u0628 is the Arabic word for door.';
     expect(cut(arabic)).toEqual([[M, arabic]]);
-    const lao = 'Status: ǆ ບຳ means nothing here.';
+    const lao = 'Status: \u01c6 \u0e9a\u0eb3 means nothing here.';
     expect(cut(lao)).toEqual([[M, lao]]);
     // A mark from the fallback font would cut it as well: U+20DD is in Inter only.
-    const marked = 'x⃝ باب is a word.';
+    const marked = 'x\u20dd \u0628\u0627\u0628 is a word.';
     expect(cut(marked)).toEqual([[M, marked]]);
     // Each text by itself: another text of the same paragraph is cut as before.
-    expect(cut('ǆ')).toEqual([[I, 'ǆ']]);
+    expect(cut('\u01c6')).toEqual([[I, '\u01c6']]);
   });
 
   it('cuts only texts made of the listed scripts, for every character the fallback font has', () => {
@@ -231,7 +237,7 @@ describe('splitByFace', () => {
     const supplied = new Map<string, number>();
     const refused = new Map<string, number>();
     for (const ch of monoOnly()) {
-      if (/[\n­​-‍⁠]/.test(ch)) continue;
+      if (/[\n\u00ad\u200b-\u200d\u2060]/.test(ch)) continue;
       const script = scriptOf(ch);
       const name = `U+${ch.codePointAt(0)!.toString(16)} ${script}`;
       const got = missing(`a${ch}b`);
@@ -340,19 +346,19 @@ describe('layout with fallback fonts', () => {
 
   it('fails as without the option when a text that needs a fallback holds a script of its own in the text font', async () => {
     // In 0.3.0 this document fails for U+01C6. Cut for the fallback font, its English would be drawn reversed.
-    const content = [paragraph(['Done ǆ باب is the Arabic word for door.'], { font: MONO })];
+    const content = [paragraph(['Done \u01c6 \u0628\u0627\u0628 is the Arabic word for door.'], { font: MONO })];
     const without = await errorOf(() => render(documentOf(content), { fonts }));
     const withOption = await errorOf(() => render(documentOf(content), { fonts, fallbackFonts: ['Inter'] }));
     expect(without.code).toBe('MISSING_GLYPH');
     expect(without.details).toEqual({ char: 'U+01C6', font: `${MONO}-400-normal` });
     expect(withOption.details).toEqual(without.details);
     // Without the character that needs the fallback, both render the same bytes.
-    const plain = [paragraph(['Done باب is the Arabic word for door.'], { font: MONO })];
+    const plain = [paragraph(['Done \u0628\u0627\u0628 is the Arabic word for door.'], { font: MONO })];
     expect((await render(documentOf(plain), { fonts, fallbackFonts: ['Inter'] })).sha256).toBe((await render(documentOf(plain), { fonts })).sha256);
   });
 
   it('counts no cut where nothing falls back: the same bytes at any number of texts', async () => {
-    const texts = ['a', ...Array.from({ length: 600 }, () => '­'), 'b'];
+    const texts = ['a', ...Array.from({ length: 600 }, () => '\u00ad'), 'b'];
     const limits = { maxItems: 500 };
     const plain = await render(documentOf([paragraph(texts)]), { fonts, limits });
     expect((await render(documentOf([paragraph(texts)]), { fonts, fallbackFonts: [MONO], limits })).sha256).toBe(plain.sha256);
