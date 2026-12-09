@@ -17,8 +17,12 @@ export interface PieceLimit {
   fail: () => Error;
 }
 
-/** A combining mark: it belongs to the character before it. */
-const MARK = /\p{M}/u;
+/**
+ * A combining mark, a space or a no-break space: it stays with the character before it. For a mark that is
+ * where it belongs; for a space it keeps symbols separated by spaces (a row of check boxes) in one stretch
+ * of the fallback face, where each space would otherwise be a stretch of its own.
+ */
+const FOLLOWER = /\p{M}|[ \u00a0]/u;
 /** Drawn as nothing (the characters the font book removes before drawing), or a line break: no glyph to look for. */
 const NO_GLYPH = /[\n\u00ad\u200b-\u200d\u2060]/;
 
@@ -51,8 +55,8 @@ export const fallbackMaySupply = (ch: string): boolean => SUPPLIED_SCRIPT.test(c
 
 /**
  * Cuts `text` into pieces by the face each character is drawn in: the first face of the chain of `face`
- * (the face itself, then the fallback fonts in their order) that has the character. A mark stays in the
- * face of the character before it when that face has it. A character that is not drawn (a soft hyphen, a
+ * (the face itself, then the fallback fonts in their order) that has the character. A mark, a space or a
+ * no-break space stays in the face of the character before it when that face has it. A character that is not drawn (a soft hyphen, a
  * zero-width character, a newline) stays where the character before it is. A character no face has stays
  * in `face`, where the glyph check reports it. Nothing is added, removed or reordered: the pieces joined
  * are `text`. Without fallback fonts the text is one piece.
@@ -105,7 +109,7 @@ export function splitByFace(book: FontBook, face: Face, text: string, checkpoint
     let next = current;
     if (NO_GLYPH.test(ch)) {
       // Stays where it is.
-    } else if (!(MARK.test(ch) && at > 0 && book.has(current, codePoint))) {
+    } else if (!(FOLLOWER.test(ch) && at > 0 && book.has(current, codePoint))) {
       next = face;
       for (const candidate of chain) {
         if (book.has(candidate, codePoint)) {

@@ -322,9 +322,10 @@ function checkFaces(seed: number, document: DocumentNode, made: Made[], counts: 
         const where = `${at}: U+${codePoint.toString(16).toUpperCase().padStart(4, '0')} in ${JSON.stringify(item.text)}`;
         // (a) The face of the piece has every character drawn in it.
         expect(has(item.face.key, codePoint), `${where}: ${item.face.key} has it`).toBe(true);
-        // (b) Nothing the run's own face has comes from the fallback, apart from marks (which follow the
-        // character before them) and a hyphen added at the line break.
-        if (item.face.key === MONO_KEY && !MARK.test(ch) && !(added && i === points.length - 1)) {
+        // (b) Nothing the run's own face has comes from the fallback, apart from marks and spaces (which
+        // follow the character before them) and a hyphen added at the line break.
+        const follows = MARK.test(ch) || ch === ' ' || ch === NBSP;
+        if (item.face.key === MONO_KEY && !follows && !(added && i === points.length - 1)) {
           expect(has(runKey, codePoint), `${where}: drawn from the fallback though ${runKey} has it`).toBe(false);
         }
       });

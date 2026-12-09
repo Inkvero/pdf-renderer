@@ -44,6 +44,7 @@ const BOX = '\u2610';
 const TICKED = '\u2611';
 const SPADE = '\u2660';
 const NOWHERE = '\u4e2d';
+const NBSP = '\u00a0';
 
 const PAGE = { width: 595.28, height: 841.89, margins: { top: 56, right: 56, bottom: 56, left: 56 } };
 
@@ -168,12 +169,25 @@ describe('splitByFace', () => {
   });
 
   it('gives each character the first face that has it, neighbours together', () => {
-    expect(split(`${BOX} offen ${TICKED}${SPADE} erledigt`)).toEqual([
+    expect(split(`${BOX}offen${TICKED}${SPADE}erledigt`)).toEqual([
       [M, BOX],
-      [I, ' offen '],
+      [I, 'offen'],
       [M, TICKED + SPADE],
-      [I, ' erledigt'],
+      [I, 'erledigt'],
     ]);
+  });
+
+  it('keeps a space with the character before it: symbols separated by spaces are one piece', () => {
+    expect(split(`${BOX} ${TICKED} ${SPADE}`)).toEqual([[M, `${BOX} ${TICKED} ${SPADE}`]]);
+    expect(split(`${BOX} offen ${TICKED}${SPADE} erledigt`)).toEqual([
+      [M, `${BOX} `],
+      [I, 'offen '],
+      [M, `${TICKED}${SPADE} `],
+      [I, 'erledigt'],
+    ]);
+    // A space that begins the text has no character before it.
+    expect(split(` ${BOX} a`)).toEqual([[I, ' '], [M, `${BOX} `], [I, 'a']]);
+    expect(split(`${BOX}${NBSP}${BOX}`)).toEqual([[M, `${BOX}${NBSP}${BOX}`]]);
   });
 
   it('keeps a character no face has in the face of the run', () => {
@@ -220,7 +234,7 @@ describe('splitByFace', () => {
     const monoFace = other.face(MONO, 400, false);
     const cut = (value: string): [string, string][] => splitByFace(other, monoFace, value).map((piece) => [piece.face.key, piece.text]);
     expect(other.has(monoFace, 0x1c6)).toBe(false);
-    expect(cut('Done \u01c6 and more.')).toEqual([[M, 'Done '], [I, '\u01c6'], [M, ' and more.']]);
+    expect(cut('Done \u01c6 and more.')).toEqual([[M, 'Done '], [I, '\u01c6 '], [M, 'and more.']]);
     const arabic = 'Done \u01c6 \u0628\u0627\u0628 is the Arabic word for door.';
     expect(cut(arabic)).toEqual([[M, arabic]]);
     const lao = 'Status: \u01c6 \u0e9a\u0eb3 means nothing here.';
@@ -300,11 +314,13 @@ describe('layout with fallback fonts', () => {
 
   it('draws each piece in its face, on one line, one after the other', () => {
     expect(pieces([paragraph([`${BOX} offen ${TICKED} erledigt`])], [MONO])).toEqual([
-      [M, BOX],
-      [I, ' offen '],
-      [M, TICKED],
-      [I, ' erledigt'],
+      [M, `${BOX} `],
+      [I, 'offen '],
+      [M, `${TICKED} `],
+      [I, 'erledigt'],
     ]);
+    // A row of symbols separated by spaces is one item, not one for each symbol and each space.
+    expect(pieces([paragraph([`${BOX} ${TICKED} ${BOX} ${TICKED}`])], [MONO])).toEqual([[M, `${BOX} ${TICKED} ${BOX} ${TICKED}`]]);
   });
 
   it('follows the weight of each run', () => {
