@@ -6,7 +6,7 @@ import type { FontBook } from '../fonts.ts';
 import { pathBounds } from '../path.ts';
 import type { Block, Column, TableRules } from '../tree.ts';
 import { avoidBreak, layoutBlock, naturalWidth, onOnePage, stack } from './blocks.ts';
-import type { Fragment, LayoutContext, TagParent } from './blocks.ts';
+import type { Fragment, LayoutContext, SplitFragment, TagParent } from './blocks.ts';
 import { asLayoutArtifact, countItems, translate } from './items.ts';
 import type { Item, Shape } from './items.ts';
 import { spaceAfterOf } from './style.ts';
@@ -42,7 +42,7 @@ function ruleCount(rules: TableRules, columns: number, top: boolean): number {
   return 1 + (rules.vertical ? Math.max(0, columns - 1) : 0) + (rules.frame ? 2 : 0) + (rules.frame && top ? 1 : 0);
 }
 
-function ruleLines(rules: TableRules, geometry: Geometry, gutter: number, height: number, top: boolean): Item[] {
+function ruleLines(rules: TableRules, geometry: Geometry, gutter: number, height: number, top: boolean, bottom = true): Item[] {
   const { width, color } = rules;
   const half = width / 2;
   const line = (x1: number, y1: number, x2: number, y2: number): Item => ({
@@ -50,7 +50,7 @@ function ruleLines(rules: TableRules, geometry: Geometry, gutter: number, height
   });
   const lines: Item[] = [];
   if (rules.frame && top) lines.push(line(0, half, geometry.total, half));
-  lines.push(line(0, height - half, geometry.total, height - half));
+  if (bottom) lines.push(line(0, height - half, geometry.total, height - half));
   if (rules.vertical) {
     for (let c = 1; c < geometry.x.length; c += 1) {
       const x = geometry.x[c]! - gutter / 2;
@@ -180,6 +180,84 @@ function layoutRow(
   return { items, height: height + 2 * inset };
 }
 
+/** A cell of a row that may be split: its fragments, and the top of each when all are stacked. */
+interface CellParts {
+  fragments: Fragment[];
+  top: number[];
+  /** Left edge of the cell's content. */
+  x: number;
+}
+
+/** The height of the fragments `from` to `to` (not included) of a cell, stacked. */
+const stackedHeight = ({ fragments, top }: CellParts, from: number, to: number): number =>
+  to <= from ? 0 : top[to - 1]! + fragments[to - 1]!.height - top[from]!;
+
+/**
+ * The cells of one row as `layoutRow` lays them out, but with each cell's fragments kept apart, so the row
+ * can be cut between them.
+ */
+function layoutRowParts(cells: Block[], geometry: Geometry, ctx: LayoutContext, path: string, parentOf: () => TagParent): CellParts[] {
+  const { columns, x, inner, inset } = geometry;
+  return cells.map((block, c): CellParts => {
+    const align = columns[c]!.align;
+    const cellCtx: LayoutContext = {
+      ...ctx,
+      path: `${path}[${c}]`,
+      style: align !== undefined ? { ...ctx.style, align } : ctx.style,
+      parent: parentOf(),
+    };
+    const fragments = layoutBlock(block, inner[c]!, cellCtx);
+    // As on a page, a heading allows no cut after it. An empty line stays with the line before it, and at
+    // the start of the cell with the line after it, so a piece of a cell starts and ends with text; like a
+    // widow, that gives way only where a run of empty lines is taller than the room of a page.
+    let text = false;
+    for (const [k, fragment] of fragments.entries()) {
+      ctx.checkpoint();
+      const shown = fragment.items.length > 0;
+      if (k > 0 && fragments[k - 1]!.keepWithNext) avoidBreak(fragment);
+      else if (k > 0 && (!shown || !text) && fragment.breakBefore === 'allowed') {
+        fragment.breakBefore = 'avoid';
+        fragment.soft = true;
+      }
+      text ||= shown;
+    }
+    const top: number[] = [];
+    let y = 0;
+    fragments.forEach((fragment, index) => {
+      ctx.checkpoint();
+      if (index > 0) y += fragments[index - 1]!.spaceAfter;
+      top.push(y);
+      y += fragment.height;
+      for (const item of fragment.items) {
+        if (rightEdge(item, ctx.book) > inner[c]! + EPSILON) {
+          throw new RenderError('LAYOUT_IMPOSSIBLE', 'the content of a cell is wider than its column', { path: cellCtx.path });
+        }
+      }
+    });
+    return { fragments, top, x: x[c]! + inset };
+  });
+}
+
+/** The items of the fragments `from[c]` to `to[c]` of each cell, placed as in a row that starts with them. */
+function pieceItems(parts: CellParts[], from: number[], to: number[], inset: number): Item[] {
+  const items: Item[] = [];
+  parts.forEach(({ fragments, top, x }, c) => {
+    const start = from[c]!;
+    for (let k = start; k < to[c]!; k += 1) {
+      const y = top[k]! - top[start]!;
+      // In two steps, as a cell stacked first and then placed in its row.
+      for (const item of fragments[k]!.items) items.push(translate(translate(item, 0, y), x, inset));
+    }
+  });
+  return items;
+}
+
+/** A fragment whose items are made when they are first read: the rest of a split row may be split again. */
+function withLazyItems(fragment: Omit<Fragment, 'items'>, make: () => Item[]): Fragment {
+  let items: Item[] | undefined;
+  return Object.defineProperty(fragment as Fragment, 'items', { get: () => (items ??= make()), enumerable: true, configurable: true });
+}
+
 /**
  * One unbreakable fragment per header row and per body row, tagged `Table` > `TR` > `TH` or `TD`. The
  * header rows stay together and with the first body row, and are drawn again as artifacts above the rows
@@ -218,9 +296,128 @@ export function layoutTable(block: TableBlock, width: number, ctx: LayoutContext
     return { height, items, breakBefore: 'allowed', spaceAfter: 0, path };
   };
 
+  /**
+   * A body row of a table with `splitRows`: the same fragment as `layRow` makes, which can also be cut where
+   * every cell allows a break. `rule` and `top` are the row's lines as in `layRow`.
+   */
+  const layRowSplittable = (cells: Block[], path: string, rule: boolean, top: boolean): Fragment => {
+    ctx.checkpoint();
+    const row = table === undefined ? undefined : ctx.newTag('TR', table);
+    const parentOf = (): TagParent => {
+      if (row === undefined) return ctx.parent;
+      const id = ctx.newTag('TD', row);
+      return { lang: ctx.parent.lang, id: () => id };
+    };
+    // The text of a cell may pass one page: it stops where the document would have too many pages.
+    const parts = layoutRowParts(cells, geometry, ctx, path, parentOf);
+    const ends = parts.map((part) => part.fragments.length);
+    const heightOf = (from: number[], to: number[]): number =>
+      Math.max(0, ...parts.map((part, c) => stackedHeight(part, from[c]!, to[c]!))) + 2 * inset;
+    /** The lines of a piece: `first` and `last` say whether it starts and ends the row. */
+    const lineCount = (first: boolean, last: boolean): number =>
+      (rule && last ? 1 : 0) + (lined ? ruleCount(lined, geometry.x.length, top && first) - (last || lined.frame ? 0 : 1) : 0);
+    const linesOf = (height: number, first: boolean, last: boolean): Item[] => {
+      const items: Item[] = [];
+      if (rule && last) {
+        const y = height - RULE.thickness / 2;
+        items.push({ kind: 'line', x1: 0, y1: y, x2: geometry.total, y2: y, ...RULE, artifact: 'layout' });
+      }
+      // A framed table is closed where a row is cut; the line under the row belongs to its last piece.
+      if (lined) items.push(...ruleLines(lined, geometry, gutter, height, top && first, last || lined.frame === true));
+      return items;
+    };
+    const itemsOf = (from: number[], to: number[], height: number, first: boolean, last: boolean): Item[] => [
+      ...pieceItems(parts, from, to, inset),
+      ...linesOf(height, first, last),
+    ];
+
+    /**
+     * Where each cell is cut for a piece at most `room` high: the piece ends and the rest starts there.
+     */
+    const cutAt = (from: number[], room: number, force: boolean): number[] | undefined => {
+      const content = room - 2 * inset;
+      const to: number[] = [];
+      let rest = false;
+      for (const [c, part] of parts.entries()) {
+        const { fragments, top: tops } = part;
+        const start = from[c]!;
+        const end = ends[c]!;
+        let fit = start;
+        while (fit < end && tops[fit]! + fragments[fit]!.height - tops[start]! <= content + EPSILON) {
+          ctx.checkpoint();
+          fit += 1;
+        }
+        let cut = fit;
+        if (cut < end) {
+          while (cut > start && fragments[cut]!.breakBefore === 'avoid') cut -= 1;
+          if (cut === start) {
+            // Every cell with content starts on the page, or the row does not start there.
+            if (!force) return undefined;
+            cut = fit;
+            while (cut > start && fragments[cut]!.breakBefore === 'avoid' && !fragments[cut]!.soft) cut -= 1;
+            if (cut === start) {
+              const first = fragments[start]!;
+              throw fit === start
+                ? new RenderError('LAYOUT_IMPOSSIBLE', 'a part of a table cell fits on no page', { path: first.path })
+                : new RenderError('LAYOUT_IMPOSSIBLE', 'content kept together is taller than the page body', { path: first.keepPath ?? first.path });
+            }
+          }
+          rest = true;
+        }
+        to.push(cut);
+      }
+      return rest ? to : undefined;
+    };
+
+    const splitter = (self: Fragment, from: number[], first: boolean) => (room: number, force: boolean): SplitFragment | undefined => {
+      ctx.checkpoint();
+      const to = cutAt(from, room, force);
+      if (!to) return undefined;
+      // The last piece keeps what the row was charged, which includes the top line of a first row: every
+      // piece before it counts its other lines.
+      ctx.charge(lineCount(false, false));
+      const headHeight = heightOf(from, to);
+      const head: Fragment = {
+        height: headHeight,
+        items: itemsOf(from, to, headHeight, first, false),
+        breakBefore: self.breakBefore,
+        spaceAfter: 0,
+        path,
+        ...(self.repeat ? { repeat: self.repeat } : {}),
+        ...(self.keepPath !== undefined ? { keepPath: self.keepPath } : {}),
+      };
+      const tailHeight = heightOf(to, ends);
+      const tail = withLazyItems(
+        {
+          height: tailHeight,
+          breakBefore: 'allowed',
+          spaceAfter: self.spaceAfter,
+          path,
+          ...(self.repeat ? { repeat: self.repeat } : {}),
+        },
+        () => itemsOf(to, ends, tailHeight, false, true),
+      );
+      tail.split = splitter(tail, to, false);
+      return { head, tail };
+    };
+
+    const zeros = parts.map(() => 0);
+    const height = heightOf(zeros, ends);
+    // Charged as `layRow` charges a row.
+    if (rule) ctx.charge(1);
+    if (lined) ctx.charge(ruleCount(lined, geometry.x.length, top));
+    const fragment: Fragment = { height, items: itemsOf(zeros, ends, height, true, true), breakBefore: 'allowed', spaceAfter: 0, path };
+    fragment.split = splitter(fragment, zeros, true);
+    return fragment;
+  };
+
   const rules = block.rules === true;
   const heads = header.map((cells, r) => layRow(cells, 'TH', `${ctx.path}.header[${r}]`, rules && r === header.length - 1, r === 0));
-  const rows = block.rows.map((cells, r) => layRow(cells, 'TD', `${ctx.path}.rows[${r}]`, rules, r === 0 && header.length === 0));
+  const rows = block.rows.map((cells, r) =>
+    block.splitRows
+      ? layRowSplittable(cells, `${ctx.path}.rows[${r}]`, rules, r === 0 && header.length === 0)
+      : layRow(cells, 'TD', `${ctx.path}.rows[${r}]`, rules, r === 0 && header.length === 0),
+  );
 
   heads.slice(1).forEach(avoidBreak);
   // The header rows are kept with each other and with the first row: when that fails, the table is named.
@@ -232,7 +429,7 @@ export function layoutTable(block: TableBlock, width: number, ctx: LayoutContext
     for (const row of rows) row.repeat = repeat;
   }
   // A framed table without a header gets its top line again on each page it continues on.
-  if (lined?.frame && heads.length === 0 && rows.length > 1) {
+  if (lined?.frame && heads.length === 0 && (rows.length > 1 || block.splitRows)) {
     const half = lined.width / 2;
     const top: Item = { kind: 'line', x1: 0, y1: half, x2: geometry.total, y2: half, thickness: lined.width, color: lined.color, artifact: 'layout' };
     const repeat: Fragment[] = [{ height: 0, items: [top], breakBefore: 'allowed', spaceAfter: 0, path: ctx.path }];

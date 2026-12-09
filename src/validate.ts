@@ -243,12 +243,40 @@ function columns(value: unknown, path: string): void {
 interface Within {
   noPlaced?: string;
   noBreak?: string;
+  /** Inside a group with `keepTogether`. */
+  kept?: true;
 }
 
 function blocks(value: unknown, path: string, enclosing: Enclosing, inCell: boolean, within: Within = {}): void {
   array(value, path).forEach((block, i) => {
     block_(block, `${path}[${i}]`, enclosing, inCell, within);
   });
+}
+
+/**
+ * A body cell of a table with `splitRows` holds text only: a paragraph, a heading, or a group without keeps
+ * that holds these. The cell has passed the checks of every cell before.
+ */
+function textOnly(value: unknown, path: string, enclosing: Enclosing): void {
+  enclosing.checkpoint();
+  const block = value as { type: unknown; content: unknown[]; keepTogether?: unknown; keepWithNext?: unknown };
+  if (block.type === 'paragraph' || block.type === 'heading') return;
+  if (block.type !== 'group') {
+    fail(path, 'a cell of a table with splitRows may hold only paragraphs, headings and groups of them');
+  }
+  if (block.keepTogether === true || block.keepWithNext === true) {
+    fail(path, 'a group in a cell of a table with splitRows may not set keepTogether or keepWithNext');
+  }
+  block.content.forEach((child, i) => textOnly(child, `${join(path, 'content')}[${i}]`, enclosing));
+}
+
+/** Whether the last block of a group, through the groups and sections it ends with, is a table with `splitRows`. */
+function endsWithSplitTable(group: Obj): boolean {
+  let block: unknown = group;
+  while (isObject(block) && (block.type === 'group' || block.type === 'section') && Array.isArray(block.content)) {
+    block = block.content[block.content.length - 1];
+  }
+  return isObject(block) && block.type === 'table' && block.splitRows === true;
 }
 
 /** A row is a list of blocks, one block per cell. */
@@ -292,7 +320,7 @@ function blockFields(value: Obj, path: string, enclosing: Enclosing, inCell: boo
     }
     case 'table': {
       const o = object(value, path, [
-        'type', 'columns', 'header', 'rows', 'rules', 'inset', 'gutter', 'keepLastRows',
+        'type', 'columns', 'header', 'rows', 'rules', 'inset', 'gutter', 'keepLastRows', 'splitRows',
       ]);
       if (inCell) fail(path, 'a table may not appear inside a table or grid cell');
       const cols = required(o, 'columns', path);
@@ -318,6 +346,14 @@ function blockFields(value: Obj, path: string, enclosing: Enclosing, inCell: boo
       optional(o, 'inset', path, length);
       optional(o, 'gutter', path, length);
       optional(o, 'keepLastRows', path, (v, p) => wholeNumber(v, p, MAX_KEEP_LAST_ROWS));
+      optional(o, 'splitRows', path, bool);
+      if (o.splitRows === true) {
+        // Its rows are cut where they do not fit, so nothing after it can be kept with it.
+        if (within.kept) fail(path, 'a table with splitRows may not stand in a group with keepTogether');
+        (o.rows as unknown[][]).forEach((row, r) => {
+          row.forEach((cell, c) => textOnly(cell, `${join(path, 'rows')}[${r}][${c}]`, enclosing));
+        });
+      }
       return;
     }
     case 'grid': {
@@ -392,9 +428,13 @@ function blockFields(value: Obj, path: string, enclosing: Enclosing, inCell: boo
     }
     case 'group': {
       const o = object(value, path, ['type', 'content', 'keepTogether', 'keepWithNext']);
-      blocks(required(o, 'content', path), join(path, 'content'), enclosing, inCell, within);
+      const inside: Within = o.keepTogether === true ? { ...within, kept: true } : within;
+      blocks(required(o, 'content', path), join(path, 'content'), enclosing, inCell, inside);
       optional(o, 'keepTogether', path, bool);
       optional(o, 'keepWithNext', path, bool);
+      if (o.keepWithNext === true && endsWithSplitTable(o)) {
+        fail(path, 'a group with keepWithNext may not end with a table with splitRows');
+      }
       return;
     }
     case 'section': {

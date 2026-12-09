@@ -6,7 +6,7 @@ import type { FontBook } from '../fonts.ts';
 import { runSteps } from '../guard.ts';
 import type { Band, DocumentNode } from '../tree.ts';
 import { avoidBreak, layoutBlock, layoutBlocks } from './blocks.ts';
-import type { Fragment, LayoutContext } from './blocks.ts';
+import type { Fragment, LayoutContext, SplitFragment } from './blocks.ts';
 import { asLayoutArtifact, countItems, translate } from './items.ts';
 import type { Item, LaidOut, Page, TokenLine } from './items.ts';
 
@@ -255,6 +255,14 @@ export function* flow(
   }
 
   let i = 0;
+  /** Puts the first piece of row `i` in the row's place and the rest after it; the page ends with the piece. */
+  const endPageWith = (parts: SplitFragment, placed?: { y: number }): void => {
+    fragments[i] = parts.head;
+    fragments.splice(i + 1, 0, parts.tail);
+    if (placed) put({ fragment: parts.head, index: i, y: placed.y, height: parts.head.height });
+    i += 1;
+    newPage();
+  };
   let started = pages.length;
   while (yield* reach(i)) {
     if (pages.length !== started) {
@@ -271,8 +279,9 @@ export function* flow(
       continue;
     }
     if (!last && fragment.repeat && fragments[i - 1]?.repeat === fragment.repeat) {
-      placeWithRepeat(put, fragment, i, bodyHeight);
-      i += 1;
+      const parts = placeWithRepeat(put, fragment, i, bodyHeight);
+      if (parts) endPageWith(parts);
+      else i += 1;
       continue;
     }
     // A spacer taller than the page body that a keep ties to its neighbours cannot take a break: it is dropped
@@ -291,8 +300,18 @@ export function* flow(
     }
     // Too tall for any page: named by its own path, whatever it is kept with. A spacer is dropped at the top
     // of the next page instead. This also covers every fragment that does not fit on an empty page.
-    if (!fragment.discardable && fragment.height > bodyHeight + EPSILON) {
+    if (!fragment.discardable && !fragment.split && fragment.height > bodyHeight + EPSILON) {
       throw impossible('a part of the content is taller than the page body', fragment.path);
+    }
+    // A row that may be split is cut in the room left. One kept with what stands before it moves first, as
+    // every kept fragment does, and is cut only where nothing can move (below).
+    if (fragment.split && (!last || fragment.breakBefore !== 'avoid')) {
+      const parts = fragment.split(bodyHeight - y, !last);
+      if (parts) {
+        endPageWith(parts, { y });
+        continue;
+      }
+      if (!last) throw impossible('a part of the content is taller than the page body', fragment.path);
     }
 
     // A kept spacer held only by the keep of the block before it lets go when nothing visible follows it.
@@ -310,6 +329,28 @@ export function* flow(
         i = page[0]!.index;
         cut(0);
         continue;
+      }
+      // The run starts the page and cannot move: a row that may be split is cut below what it is kept with.
+      if (fragment.split) {
+        const room = bodyHeight - y;
+        const parts = fragment.split(room, false);
+        if (parts) {
+          endPageWith(parts, { y });
+          continue;
+        }
+        // Kept with the row before it (`keepLastRows`), and no cut fits below that row: the keep is given
+        // up and the row starts the next page, where it is cut if it has to be. Below the header rows there
+        // is nothing to give up, so the row is cut there or fails.
+        if (fragments[i - 1]?.split) {
+          newPage();
+          continue;
+        }
+        const forced = fragment.split(room, true);
+        if (forced) {
+          endPageWith(forced, { y });
+          continue;
+        }
+        // Nothing of the row can be cut off (it has no content): it fails as a row that is never split.
       }
       // A line a table repeats above its rows takes no room and is not what failed to fit.
       const first = (page.find((placed) => isContent(placed) && !(placed.glued && placed.height === 0)) ?? page.find(isContent)!).fragment;
@@ -337,8 +378,8 @@ function heightWithout(run: Fragment[]): number {
  * Starts a page with the rows a table repeats (its header) and then `fragment`, the row the table continues
  * with, all glued together so the header never stands alone. Both have to fit on the empty page.
  */
-function placeWithRepeat(put: (placed: Placed) => void, fragment: Fragment, index: number, bodyHeight: number): void {
-  if (fragment.height > bodyHeight + EPSILON) {
+function placeWithRepeat(put: (placed: Placed) => void, fragment: Fragment, index: number, bodyHeight: number): SplitFragment | undefined {
+  if (!fragment.split && fragment.height > bodyHeight + EPSILON) {
     throw impossible('a part of the content is taller than the page body', fragment.path);
   }
   let y = 0;
@@ -347,9 +388,14 @@ function placeWithRepeat(put: (placed: Placed) => void, fragment: Fragment, inde
     y += repeated.height + repeated.spaceAfter;
   }
   if (y + fragment.height > bodyHeight + EPSILON) {
-    throw impossible('the header rows and a row of a table are taller than the page body', fragment.repeat![0]!.path);
+    // A row that may be split continues below the repeated rows as far as the page goes.
+    const parts = fragment.split?.(bodyHeight - y, true);
+    if (!parts) throw impossible('the header rows and a row of a table are taller than the page body', fragment.repeat![0]!.path);
+    put({ fragment: parts.head, index, y, height: parts.head.height, glued: true });
+    return parts;
   }
   put({ fragment, index, y, height: fragment.height, glued: true });
+  return undefined;
 }
 
 /**

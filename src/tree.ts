@@ -51,6 +51,11 @@ export type Block =
       inset?: number;
       gutter?: number;
       keepLastRows?: number;
+      /**
+       * A row that does not fit the space left on a page continues on the next one; the body cells then hold
+       * text only (paragraphs, headings and groups of them). Default `false`.
+       */
+      splitRows?: boolean;
     }
   | { type: 'grid'; columns: Column[]; cells: Block[][]; gutter?: number }
   | { type: 'box'; content: Block[]; stroke?: { width: number; color: string }; radius?: number; inset?: number }

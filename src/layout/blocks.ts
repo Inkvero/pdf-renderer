@@ -50,6 +50,18 @@ export interface Fragment {
   repeat?: Fragment[];
   /** Named instead of `path` when a run of fragments kept together from this one fits on no page. */
   keepPath?: string;
+  /**
+   * Set on a row of a table with `splitRows`: cuts the row so that its first piece is at most `room` high.
+   * Returns nothing when no cut is allowed there; with `force`, on a page that holds nothing else to move,
+   * it gives up widow and orphan control and throws when even then no piece fits.
+   */
+  split?: (room: number, force: boolean) => SplitFragment | undefined;
+}
+
+/** The two pieces of a fragment cut for a page break: `head` ends the page, `tail` starts the next. */
+export interface SplitFragment {
+  head: Fragment;
+  tail: Fragment;
 }
 
 /** What a `placed` block draws: items in page coordinates, on the first page or on every page. */
@@ -410,7 +422,8 @@ function layoutGroup(block: Extract<Block, { type: 'group' }>, width: number, ct
   const fragments = layoutBlocks(block.content, width, ctx, `${ctx.path}.content`);
   if (block.keepTogether) fragments.slice(1).forEach(avoidBreak);
   const last = fragments[fragments.length - 1];
-  if (block.keepWithNext && last) last.keepWithNext = true;
+  // A row that may be split is never kept with what follows: it is cut where it does not fit.
+  if (block.keepWithNext && last && !last.split) last.keepWithNext = true;
   return fragments;
 }
 

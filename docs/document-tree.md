@@ -171,7 +171,7 @@ const note = paragraph(['Payment is due within 14 days.'], { size: 9, align: 'ri
 
 ### table
 
-`table({ columns, header?, rows, rules?, inset?, gutter?, keepLastRows? })`.
+`table({ columns, header?, rows, rules?, inset?, gutter?, keepLastRows?, splitRows? })`.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -182,14 +182,30 @@ const note = paragraph(['Payment is due within 14 days.'], { size: 9, align: 'ri
 | `inset` | number, 0 to 14,400 | `2` | Padding inside each cell, on all four sides. |
 | `gutter` | number, 0 to 14,400 | `0` | Space between columns. |
 | `keepLastRows` | whole number, 0 to 1,000 | `0` | The last *n* rows go on one page together. |
+| `splitRows` | boolean | `false` | A row that does not fit the space left on a page continues on the next one, see below. |
 
 A column is one of `{ width: points }` (fixed, 0 to 14,400), `{ auto: true }` (as wide as its widest content) or `{ fr: n }` (a share of the width that is left, `n` greater than 0 and at most 1,000), with an optional `align` (`left`, `right`, `center`) that becomes the default alignment of the text in its cells.
 
 Each cell holds exactly one block; put several blocks into a `group`. A cell may not hold a table, a section, a page break or a placed block. A table may not appear inside a header or footer.
 
-Rows never split across pages. The header rows stay with the first body row and are drawn again above the rows on every page the table continues on (tagged once, as they appear first). A row taller than the page body is `LAYOUT_IMPOSSIBLE`.
+Without `splitRows`, rows never split across pages. The header rows stay with the first body row and are drawn again above the rows on every page the table continues on (tagged once, as they appear first). A row taller than the page body is `LAYOUT_IMPOSSIBLE`.
 
-`rules` as an object sets the lines: `width` in points (greater than 0, at most 10) and `color` (`#rrggbb`), both required. It draws a line under every row, header rows included. `vertical: true` adds a line between each two columns, in the middle of the gutter when there is one, and `frame: true` adds a line at the top and at both sides, so that with both every cell is closed on all four sides. A table that continues on another page is closed on each page: the line under its last row there, and with `frame` a top line above the repeated header rows, or above the first row when the table has no header.
+With `splitRows: true`, a body row that does not fit the space left on the page is cut and continues on the next page, below the header rows, as often as it has to. Use it for tables whose cells hold running text, such as remarks or descriptions of any length. What applies:
+
+- The body cells of such a table hold text only: a paragraph, a heading, or a group of these, groups in groups included. A group there may not set `keepTogether` or `keepWithNext`. Any other block in a body cell is `DOCUMENT_INVALID`, naming the block. Header cells may hold what every table cell may.
+- A cut falls between two lines. Widow and orphan control works inside each cell as it does on a page: a cut does not leave a single first line of a paragraph behind or carry a single last line over.
+- A heading in a cell stays with the line after it.
+- An empty line (an empty paragraph, or an empty line of a paragraph) stays with the line before it, and at the start of a cell with the line after it, so a piece of a cell does not start with empty lines and no piece holds empty lines alone. Like widow and orphan control, this gives way where the empty lines and the line they stay with do not fit where the row has to start (below the header rows of an empty page, or below a heading the table is kept with): there they are cut like text, and a cell may show only empty lines in that piece.
+- Every cell of a row starts on the same page. When some cell cannot start in the space left (not even two lines fit, say), the whole row starts on the next page and is cut there if it has to be.
+- A piece of a row is as high as its tallest cell there, and is not stretched to the bottom of the page. Space after a paragraph is dropped where the cut falls.
+- Header rows are never cut. A row kept with others by `keepLastRows`, or with the header rows, moves with them first and is cut only where moving does not help; where a kept row can be cut nowhere below the row before it, `keepLastRows` is given up for it and it starts the next page.
+- Nothing after the table is kept with it. A group with `keepWithNext` that ends with such a table, and a group with `keepTogether` that holds one, are `DOCUMENT_INVALID`. Where only blocks that produce nothing follow the table in the group (an empty group, say), the group's `keepWithNext` has no effect. A heading before the table stays with its first row.
+- The row stays one `TR` in the tag tree, and each cell one `TD`.
+- `LAYOUT_IMPOSSIBLE` is left for a line, or a heading with the line after it, that fits on no page below the header rows; the error names the block (`content[0].rows[2][1]`, or a block inside the cell's group).
+
+A table whose rows all fit where they stand is laid out exactly as without the option.
+
+`rules` as an object sets the lines: `width` in points (greater than 0, at most 10) and `color` (`#rrggbb`), both required. It draws a line under every row, header rows included. `vertical: true` adds a line between each two columns, in the middle of the gutter when there is one, and `frame: true` adds a line at the top and at both sides, so that with both every cell is closed on all four sides. A table that continues on another page is closed on each page: the line under its last row there, and with `frame` a top line above the repeated header rows, or above the first row when the table has no header. Where `splitRows` cuts a row, the lines between columns and the side lines run along every piece; the line under the row is drawn under its last piece, and with `frame` a line also closes the piece at the cut, so the table is closed at the bottom of the page. `rules: true` draws its line under the last piece only.
 
 The lines are drawn inside the table, over the padding of the cells: they never change the width of a column, the height of a row or where a page breaks. A line wider than the `inset` reaches into the content of the cells, so keep the inset at least as large as the width. A row lower than the width of the lines (an empty row without inset, for example) cannot hold them: its lines are drawn where the row is and reach beyond it. Lines are artifacts and add nothing to the tag tree. Each line of each row counts against `maxItems` (see [limits.md](limits.md#limits)).
 
@@ -350,7 +366,7 @@ const reserved = spacer(mm(60), { keep: true });
 
 ## Pagination
 
-Blocks are placed from top to bottom. When the next piece does not fit, the page breaks before it, or before an earlier piece on the same page when a keep asks for that. The pieces are the lines of paragraphs and headings, the rows of tables, and every other block whole (grids, boxes, images, QR codes, lines, checkboxes).
+Blocks are placed from top to bottom. When the next piece does not fit, the page breaks before it, or before an earlier piece on the same page when a keep asks for that. The pieces are the lines of paragraphs and headings, the rows of tables (with `splitRows`, the pieces a row is cut into), and every other block whole (grids, boxes, images, QR codes, lines, checkboxes).
 
 - **Keeps.** A heading is kept with the first block after it that is not a spacer, so it is never the last visible thing on a page when more follows. `group.keepTogether` and `group.keepWithNext` keep content together; `table.keepLastRows` keeps the last rows of a table together; the header rows of a table stay with its first row.
 - **Widows and orphans.** Always on, for every paragraph (see paragraph).
