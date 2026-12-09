@@ -11,15 +11,15 @@ export interface FacePiece {
   noHyphen?: true;
 }
 
-/** A combining mark, the zero-width joiner or a variation selector: it belongs to the character before it. */
-const FOLLOWER = /[\p{M}‍︀-️\u{e0100}-\u{e01ef}]/u;
-/** Drawn as nothing, or a line break: it has no glyph to look for. */
-const NO_GLYPH = /[\n­​‌⁠]/;
+/** A combining mark or a variation selector: it belongs to the character before it. */
+const FOLLOWER = /\p{M}|[\ufe00-\ufe0f]|[\u{e0100}-\u{e01ef}]/u;
+/** Drawn as nothing (the characters the font book removes before drawing), or a line break: no glyph to look for. */
+const NO_GLYPH = /[\n\u00ad\u200b-\u200d\u2060]/;
 
 /**
  * Cuts `text` into pieces by the face each character is drawn in: the first face of the chain of `face`
- * (the face itself, then the fallback fonts in their order) that has the character. A mark, a joiner or a
- * variation selector stays in the face of the character before it when that face has it. A character that
+ * (the face itself, then the fallback fonts in their order) that has the character. A mark or a variation
+ * selector stays in the face of the character before it when that face has it. A character that
  * is not drawn (a soft hyphen, a zero-width character, a newline) stays where the character before it is.
  * A character no face has stays in `face`, where the glyph check reports it. Nothing is added, removed or
  * reordered: the pieces joined are `text`. Without fallback fonts the text is one piece.
