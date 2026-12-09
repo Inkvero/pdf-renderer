@@ -5,6 +5,7 @@ import { RenderError } from '../errors.ts';
 import type { FontBook } from '../fonts.ts';
 import { multiply } from '../path.ts';
 import { qrRects } from '../qr.ts';
+import { splitByFace } from '../text/faces.ts';
 import { breakLines } from '../text/lines.ts';
 import type { TextBound } from '../text/lines.ts';
 import type { Run } from '../text/lines.ts';
@@ -325,12 +326,18 @@ const faceOf = (book: FontBook, style: ResolvedStyle) => book.face(style.font, s
 function runsOf(block: TextBlock, ctx: LayoutContext): Run[] {
   const { book } = ctx;
   const blockStyle = resolveStyle(ctx.style, block);
-  return block.content.map((inline): Run => {
+  return block.content.flatMap((inline): Run[] => {
     const style = typeof inline === 'object' && 'text' in inline ? resolveStyle(ctx.style, block, inline) : blockStyle;
     const run = { face: faceOf(book, style), size: style.size, color: style.color, features: style.features, lang: style.lang };
-    if (typeof inline === 'string') return { ...run, text: book.cleanText(inline) };
-    if ('text' in inline) return { ...run, text: book.cleanText(inline.text) };
-    return { ...run, text: '', token: 'pageNumber' in inline ? 'pageNumber' : 'pageCount' };
+    // A page token is never cut: its digits are drawn in the face of the run.
+    if (typeof inline === 'object' && !('text' in inline)) return [{ ...run, text: '', token: 'pageNumber' in inline ? 'pageNumber' : 'pageCount' }];
+    const text = book.cleanText(typeof inline === 'string' ? inline : inline.text);
+    // Without fallback fonts the run is as it always was. With them, this is the one place a character
+    // gets the face it is drawn in.
+    if (book.chain(run.face).length === 1) return [{ ...run, text }];
+    const pieces = splitByFace(book, run.face, text, ctx.checkpoint);
+    if (pieces.length === 0) return [{ ...run, text }];
+    return pieces.map((piece) => ({ ...run, ...piece }));
   });
 }
 

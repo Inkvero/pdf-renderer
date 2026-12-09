@@ -1,0 +1,66 @@
+// Copyright 2026 The Inkvero Authors
+// SPDX-License-Identifier: Apache-2.0
+
+import type { Face, FontBook } from '../fonts.ts';
+
+/** A piece of a text, drawn in one face. */
+export interface FacePiece {
+  face: Face;
+  text: string;
+  /** Set on a piece in a fallback face that has no hyphen (U+002D): no line may end there with an added hyphen. */
+  noHyphen?: true;
+}
+
+/** A combining mark, the zero-width joiner or a variation selector: it belongs to the character before it. */
+const FOLLOWER = /[\p{M}‍︀-️\u{e0100}-\u{e01ef}]/u;
+/** Drawn as nothing, or a line break: it has no glyph to look for. */
+const NO_GLYPH = /[\n­​‌⁠]/;
+
+/**
+ * Cuts `text` into pieces by the face each character is drawn in: the first face of the chain of `face`
+ * (the face itself, then the fallback fonts in their order) that has the character. A mark, a joiner or a
+ * variation selector stays in the face of the character before it when that face has it. A character that
+ * is not drawn (a soft hyphen, a zero-width character, a newline) stays where the character before it is.
+ * A character no face has stays in `face`, where the glyph check reports it. Nothing is added, removed or
+ * reordered: the pieces joined are `text`. Without fallback fonts the text is one piece.
+ *
+ * Linear in the text: at most one glyph lookup per face of the chain for each character. `checkpoint` is
+ * called once per character and may throw to stop.
+ */
+export function splitByFace(book: FontBook, face: Face, text: string, checkpoint?: () => void): FacePiece[] {
+  if (text === '') return [];
+  const chain = book.chain(face);
+  if (chain.length === 1) return [{ face, text }];
+  const pieces: FacePiece[] = [];
+  let current = face;
+  let start = 0;
+  let at = 0;
+  const close = (end: number): void => {
+    if (end === start) return;
+    const piece: FacePiece = { face: current, text: text.slice(start, end) };
+    if (current !== face && !book.has(current, 0x2d)) piece.noHyphen = true;
+    pieces.push(piece);
+    start = end;
+  };
+  for (const ch of text) {
+    checkpoint?.();
+    const codePoint = ch.codePointAt(0) as number;
+    let next = current;
+    if (!NO_GLYPH.test(ch) && !(FOLLOWER.test(ch) && at > 0 && book.has(current, codePoint))) {
+      next = face;
+      for (const candidate of chain) {
+        if (book.has(candidate, codePoint)) {
+          next = candidate;
+          break;
+        }
+      }
+    }
+    if (next !== current) {
+      close(at);
+      current = next;
+    }
+    at += ch.length;
+  }
+  close(at);
+  return pieces;
+}

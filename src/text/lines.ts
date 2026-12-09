@@ -16,6 +16,8 @@ export interface Run {
   lang: string;
   /** Replaced by the page number or page count later; laid out as `'000'`. */
   token?: 'pageNumber' | 'pageCount';
+  /** Set on a run in a fallback face without a hyphen: no line ends after it with an added hyphen. */
+  noHyphen?: true;
 }
 
 /** One laid-out line. `text` of each run is drawn verbatim and is exactly `width` wide. */
@@ -168,13 +170,6 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
     return span !== undefined && span.run.token !== undefined && span.start < pos;
   };
 
-  const breaks: { position: number; required: boolean }[] = [];
-  const breaker = new LineBreaker(all);
-  for (let b = breaker.nextBreak(); b; b = breaker.nextBreak()) {
-    checkpoint();
-    if (!insideToken(b.position)) breaks.push({ position: b.position, required: b.required });
-  }
-
   /** End of the content in [start, end): trailing spaces, newlines and invisible characters removed. */
   const contentEnd = (start: number, end: number): number => {
     let stop = end;
@@ -185,6 +180,29 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
     }
     return stop;
   };
+
+  /**
+   * Whether a hyphen added at `pos` would be drawn in a face that has none: the hyphen joins the last run
+   * with visible text before it. Such a position is no break at all. Only fallback faces are marked, so
+   * without fallback fonts nothing is looked up.
+   */
+  const someNoHyphen = spans.some((span) => span.run.noHyphen);
+  const noHyphenAt = (pos: number): boolean => {
+    if (!someNoHyphen) return false;
+    // The blanks before `pos` back to the start of its span or further: bounded by the checkpoint of the caller's loop.
+    const stop = contentEnd(0, pos);
+    return stop > 0 && spans[spanAfter(stop - 1)]!.run.noHyphen === true;
+  };
+
+  const breaks: { position: number; required: boolean }[] = [];
+  const breaker = new LineBreaker(all);
+  for (let b = breaker.nextBreak(); b; b = breaker.nextBreak()) {
+    checkpoint();
+    if (insideToken(b.position)) continue;
+    // A break after a soft hyphen shows a hyphen: none where the face before it has no hyphen.
+    if (b.position < all.length && all[b.position - 1] === SOFT_HYPHEN && noHyphenAt(b.position)) continue;
+    breaks.push({ position: b.position, required: b.required });
+  }
 
   /** The runs of a line covering [start, end), with a hyphen appended when `hyphen` is set. */
   const place = (start: number, end: number, hyphen: boolean): { pieces: Piece[]; width: number } => {
@@ -263,7 +281,7 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
     const span = spans[spanAfter(segStart)]!;
     const cuts = hyphenationPoints(word, span.run.lang)
       .map((point) => segStart + point)
-      .filter((cut) => !insideToken(cut));
+      .filter((cut) => !insideToken(cut) && !noHyphenAt(cut));
     return largestFitting(cuts, (cut) => fits(start, cut, true));
   };
 
