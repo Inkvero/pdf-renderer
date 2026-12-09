@@ -381,7 +381,7 @@ The PDF is tagged for accessibility. The tag tree follows the content: `Document
 
 Text read through the tag tree (by a screen reader, or a tool that extracts text by structure) is the text of the paragraph or heading, whatever the line breaks:
 
-- A line that was broken at a space ends with that space. It is drawn after the last character of the line, in the font of that character, and takes no room: line widths and alignment do not count it. That font must have a space, or the render fails with `MISSING_GLYPH`.
+- A line that was broken at a space ends with that space. It is drawn by itself to the right of the last run of the line, in the font of that run, and takes no room: line widths and alignment do not count it, and nothing on the page moves. That font must have a space, or the render fails with `MISSING_GLYPH`.
 - A hyphen added at a line break (by hyphenation, or at a soft hyphen) is read as a soft hyphen (U+00AD), so the word is read whole. The run that ends with it is a `Span` element under the paragraph or heading, with the text as it is read in `/ActualText`. Tools that show the glyphs of a `Span` and not its `/ActualText` (poppler's `pdfinfo -struct-text`, for one) still print the hyphen.
 - A hyphen of the text itself stays, and a word cut at the line width is read whole.
 - A newline (`\n`) in the text adds nothing: `Line one\nLine two` is read as `Line oneLine two`.

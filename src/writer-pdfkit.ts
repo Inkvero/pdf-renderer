@@ -325,9 +325,14 @@ const draw = (doc: PDFDocument, shared: Shared, item: Item | Shape): void => {
       // With the alphabetic baseline pdfkit puts the baseline exactly at y; no ascent conversion needed.
       doc.font(item.face.key).fontSize(item.size).fillColor(item.color);
       shared.layouts?.install(doc);
-      // A line broken at a space ends with that space, which takes no room on the line: the text read
-      // through the tag tree has it between the lines.
-      doc.text(item.end === 'space' ? `${item.text} ` : item.text, item.x, item.baseline, { lineBreak: false, features: item.features, baseline: 'alphabetic' });
+      doc.text(item.text, item.x, item.baseline, { lineBreak: false, features: item.features, baseline: 'alphabetic' });
+      // A line broken at a space ends with that space, so that the text read through the tag tree has it
+      // between the lines. It is drawn by itself, to the right of the run: as a part of the run's text it
+      // would be shaped with it, and in a right-to-left run be put first and move the line.
+      if (item.end === 'space') {
+        const width = doc.widthOfString(item.text, { features: item.features });
+        doc.text(' ', item.x + width, item.baseline, { lineBreak: false, features: item.features, baseline: 'alphabetic' });
+      }
       return;
     case 'rect': {
       if (!item.fill && !item.stroke) return;

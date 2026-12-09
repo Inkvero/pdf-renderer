@@ -10,8 +10,8 @@ import { heading, pageCount, pageNumber, paragraph, render, table, text } from '
 import type { DocumentNode } from '../src/index.ts';
 import { breakLines } from '../src/text/lines.ts';
 import type { Line, Run } from '../src/text/lines.ts';
-import { checkPdf } from './support/checks.ts';
-import { basicFixture } from './support/fixtures.ts';
+import { checkPdf, rasterize } from './support/checks.ts';
+import { basicFixture, loadFont } from './support/fixtures.ts';
 import { structureText } from './support/struct.ts';
 
 const { fonts } = basicFixture();
@@ -128,7 +128,37 @@ describe('text read through the tag tree', () => {
     await checkPdf(result!.pdf);
   }, 60_000);
 
-  it('keeps page-number lines where they were, and reads a hyphen after a page number as a soft hyphen', async ({ skip }) => {
+  it('draws the same page for lines broken at a space as for the same lines ended by hand, left to right and right to left', async ({ skip }) => {
+    const withMono = [...fonts, { family: 'DejaVu Sans Mono', weight: 400 as const, style: 'normal' as const, data: loadFont('DejaVuSansMono.ttf') }];
+    const arabic = ['\u0628\u0627\u0628 \u0628\u064A\u062A', '\u0643\u062A\u0627\u0628 \u0628\u0627\u0628', '\u0628\u064A\u062A'];
+    const german = ['Die Abrechnung der', 'Betriebskosten und', 'Heizkosten liegt bei'];
+    // Arabic is laid out from right to left by the shaper.
+    const samples: [string, string[], object, number?][] = [
+      ['Inter', german, {}],
+      ['Inter', german, { align: 'right' }],
+      ['DejaVu Sans Mono', arabic, {}, 60],
+      ['DejaVu Sans Mono', arabic, { align: 'center' }, 60],
+    ];
+    for (const [font, lines, style, bodyWidth = 110] of samples) {
+      const page = async (value: string): Promise<{ png: Uint8Array | null; pdf: Uint8Array }> => {
+        const document = documentOf([paragraph([value], style)], bodyWidth);
+        const { pdf } = await render({ ...document, style: { ...document.style, font } }, { fonts: withMono });
+        return { png: await rasterize(pdf, 200), pdf };
+      };
+      const broken = await page(lines.join(' '));
+      const byHand = await page(lines.join('\n'));
+      if (!broken.png || !byHand.png) skip('poppler is not installed');
+      // Broken, the text read through the tag tree has a space for every line break; ended by hand it has
+      // none there. (The order of right-to-left characters in a run is the reader's, so spaces are counted.)
+      const spaces = async (pdf: Uint8Array): Promise<number> => (await structureText(pdf))!.blocks[0]!.text.split(' ').length - 1;
+      const inLines = lines.join('').split(' ').length - 1;
+      expect(await spaces(broken.pdf), font).toBe(inLines + lines.length - 1);
+      expect(await spaces(byHand.pdf), font).toBe(inLines);
+      expect(Buffer.from(broken.png!).equals(Buffer.from(byHand.png!)), `${font} ${JSON.stringify(style)}`).toBe(true);
+    }
+  }, 60_000);
+
+  it('reads a hyphen after a page number as a soft hyphen, and adds no Span in a footer', async ({ skip }) => {
     const footer = { content: [paragraph(['Seite ', pageNumber(), ' von ', pageCount(), ' der Betriebskostenabrechnung'], { align: 'right', hyphenate: true })] };
     const document = documentOf([paragraph([BODY])], 60, { footer, height: 600, margins: { top: 50, right: 50, bottom: 150, left: 50 } });
     const { pdf } = await render(document, { fonts });
@@ -139,6 +169,7 @@ describe('text read through the tag tree', () => {
     expect(structure!.blocks.map((block) => block.text)).toEqual([BODY]);
     const inBody = await read(documentOf([paragraph(['Seite ', pageNumber(), '­zahl von ', pageCount(), '­zahl und weiter'])], 38));
     expect(inBody!.texts[0]!.replaceAll('­', '')).toBe('Seite 1zahl von 1zahl und weiter');
+    expect(inBody!.spans.map((span) => span.glyphs)).toEqual(['1-', '1-']);
     for (const span of inBody!.spans) expect(span.glyphs).toBe(`${span.actual.slice(0, -1)}-`);
   });
 
