@@ -11,7 +11,7 @@ export interface FacePiece {
   noHyphen?: true;
 }
 
-/** How many more pieces the texts of one block may be cut into; past it, `fail` makes the error. */
+/** How many more cuts the texts of one block may get; past it, `fail` makes the error. */
 export interface PieceLimit {
   left: number;
   fail: () => Error;
@@ -44,37 +44,53 @@ const RIGHT_TO_LEFT = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc\u{10800}-\u{10ff
 const IGNORABLE = /\p{Default_Ignorable_Code_Point}/u;
 
 /**
- * Whether a fallback face may supply the character: only what is listed here, never "everything but".
- * Every other character stays in the face of its text, as it is without fallback fonts. Tested before
- * every rule that can place a character.
+ * Whether a fallback face may supply the character: only what is listed here, never "everything but". A
+ * text is cut for fallback fonts only when all its characters are of these.
  */
 export const fallbackMaySupply = (ch: string): boolean => SUPPLIED_SCRIPT.test(ch) && !RIGHT_TO_LEFT.test(ch) && !IGNORABLE.test(ch);
 
 /**
  * Cuts `text` into pieces by the face each character is drawn in: the first face of the chain of `face`
- * (the face itself, then the fallback fonts in their order) that has the character, for the characters a
- * fallback face may supply (`fallbackMaySupply`). Every other character stays in `face`, where the glyph
- * check reports it when `face` lacks it; so does a character no face has. A mark stays in the face of the
- * character before it, in the same text, when that face has it. A character that is not drawn (a soft
- * hyphen, a zero-width character, a newline) stays where the character before it is. Nothing is added,
- * removed or reordered: the pieces joined are `text`. Without fallback fonts the text is one piece.
+ * (the face itself, then the fallback fonts in their order) that has the character. A mark stays in the
+ * face of the character before it when that face has it. A character that is not drawn (a soft hyphen, a
+ * zero-width character, a newline) stays where the character before it is. A character no face has stays
+ * in `face`, where the glyph check reports it. Nothing is added, removed or reordered: the pieces joined
+ * are `text`. Without fallback fonts the text is one piece.
  *
- * Linear in the text: at most one glyph lookup per face of the chain for each character. `checkpoint` is
- * called once per character and may throw to stop. `limit` bounds the pieces, and so the memory, before
- * they are made: without it a text that changes face at every character costs an object per character.
+ * Only a text made of the characters a fallback face may supply (`fallbackMaySupply`) is cut at all. The
+ * shaper lays out each piece by what it holds, so every piece of a cut text, in whichever face, must be
+ * shaped as it would be among Latin text; a text that holds any other character stays whole in `face`, as
+ * it is without fallback fonts, and when `face` lacks that character the render fails here with
+ * `MISSING_GLYPH` for it.
+ *
+ * Linear in the text: two passes, at most one glyph lookup per face of the chain for each character.
+ * `checkpoint` is called for each character of each pass and may throw to stop. `limit` bounds the cuts,
+ * and so the memory, before the pieces are made: without it a text that changes face at every character
+ * costs an object per character.
  */
 export function splitByFace(book: FontBook, face: Face, text: string, checkpoint?: () => void, limit?: PieceLimit): FacePiece[] {
   if (text === '') return [];
   const chain = book.chain(face);
   if (chain.length === 1) return [{ face, text }];
+  // The invariant of every cut: all of the text is of the listed characters. Otherwise no cut.
+  let whole = false;
+  for (const ch of text) {
+    checkpoint?.();
+    if (NO_GLYPH.test(ch) || fallbackMaySupply(ch)) continue;
+    // The font of the text must have it, as without fallback fonts: say so for this character.
+    book.assertGlyphs(face, ch);
+    whole = true;
+  }
+  if (whole) return [{ face, text }];
   const pieces: FacePiece[] = [];
   let current = face;
   let start = 0;
   let at = 0;
   const close = (end: number): void => {
     if (end === start) return;
-    if (limit) {
-      // Before the piece is made: a text of very many pieces stops here, holding only the pieces so far.
+    if (limit && pieces.length > 0) {
+      // Before the piece is made: a text cut very many times stops here, holding only the pieces so far.
+      // A text that is not cut counts nothing.
       limit.left -= 1;
       if (limit.left < 0) throw limit.fail();
     }
@@ -89,9 +105,6 @@ export function splitByFace(book: FontBook, face: Face, text: string, checkpoint
     let next = current;
     if (NO_GLYPH.test(ch)) {
       // Stays where it is.
-    } else if (!fallbackMaySupply(ch)) {
-      // First of the rules that place a character: no other rule may put it into a fallback face.
-      next = face;
     } else if (!(MARK.test(ch) && at > 0 && book.has(current, codePoint))) {
       next = face;
       for (const candidate of chain) {

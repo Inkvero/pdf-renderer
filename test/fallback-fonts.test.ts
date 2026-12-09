@@ -177,80 +177,93 @@ describe('splitByFace', () => {
   });
 
   it('keeps a character no face has in the face of the run', () => {
-    expect(split(`a${NOWHERE}${BOX}`)).toEqual([[I, `a${NOWHERE}`], [M, BOX]]);
-    expect(split(`${BOX}${NOWHERE}`)).toEqual([[M, BOX], [I, NOWHERE]]);
-    // Outside the basic plane too.
+    // U+1F600 belongs to no script and neither font has it.
+    expect(split(`a\u{1f600}${BOX}`)).toEqual([[I, 'a\u{1f600}'], [M, BOX]]);
     expect(split(`${BOX}\u{1f600}a`)).toEqual([[M, BOX], [I, '\u{1f600}a']]);
   });
 
-  it('takes no character of a right-to-left script from a fallback face', () => {
-    // DejaVu Sans Mono has U+0627 (Arabic alef); the shaper would draw a piece with it from right to left.
-    expect(book.has(book.face(MONO, 400, false), 0x627)).toBe(true);
-    expect(split(`${BOX}\u0627${BOX}`)).toEqual([[M, BOX], [I, '\u0627'], [M, BOX]]);
-    expect(split('a\u05d0\ufb1d\u{1e900}b')).toEqual([[I, 'a\u05d0\ufb1d\u{1e900}b']]);
-  });
+  /** The error of a text with a character outside the list that the face of the text lacks. */
+  const missing = (value: string): unknown => {
+    try {
+      split(value);
+    } catch (error) {
+      expect(error).toBeInstanceOf(RenderError);
+      return { code: (error as RenderError).code, ...(error as RenderError).details };
+    }
+    return 'no error';
+  };
 
-  it('takes no right-to-left mark from a fallback face either, though the character before it is drawn there', () => {
-    // U+0615 and U+064B are Arabic marks DejaVu Sans Mono has: kept with the box, the piece would be shaped
-    // from right to left.
-    expect(book.has(book.face(MONO, 400, false), 0x615)).toBe(true);
-    expect(/\p{M}/u.test('\u0615')).toBe(true);
-    expect(split(`${BOX}\u0615\u064b${BOX}`)).toEqual([[M, BOX], [I, '\u0615\u064b'], [M, BOX]]);
-    expect(split(`${BOX}\u05b0`)).toEqual([[M, BOX], [I, '\u05b0']]);
-  });
-
-  it('takes no direction mark or other ignorable character from a fallback face', () => {
-    // Even after a character drawn there, and CGJ (U+034F) though it is a mark.
-    for (const ch of ['\u200e', '\u200f', '\u202b', '\u202e', '\u2067', '\ufeff', '\u034f', '\u061c', '\u180e']) {
-      const got = split(`${BOX}${ch}${BOX}`);
-      expect(got.filter(([, piece]) => piece.includes(ch)).map(([key]) => key), ch.codePointAt(0)!.toString(16)).toEqual([I]);
+  it('refuses a character outside the listed scripts that the font of the text lacks, whatever the fallback fonts have', () => {
+    // DejaVu Sans Mono has U+0627 (Arabic alef), U+0615 and U+064B (Arabic marks) and U+0E81 (Lao).
+    for (const codePoint of [0x627, 0x615, 0x64b, 0xe81]) expect(book.has(book.face(MONO, 400, false), codePoint)).toBe(true);
+    const error = (char: string): unknown => ({ code: 'MISSING_GLYPH', char, font: 'Inter-400-normal' });
+    expect(missing(`${BOX}ا${BOX}`)).toEqual(error('U+0627'));
+    expect(missing(`${BOX}ًؕ`)).toEqual(error('U+0615'));
+    expect(missing('xກ່ຳy')).toEqual(error('U+0E81'));
+    expect(missing(`a中${BOX}`)).toEqual(error('U+4E2D'));
+    // Direction marks and other ignorable characters, and variation selectors.
+    for (const ch of ['‎', '‏', '‫', '‮', '⁧', '﻿', '؜', '️']) {
+      expect(missing(`${BOX}${ch}${BOX}`), ch.codePointAt(0)!.toString(16)).toEqual(error(`U+${ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`));
     }
   });
 
-  it('takes no variation selector from a fallback face', () => {
-    expect(split(`${BOX}\ufe0f${BOX}`)).toEqual([[M, BOX], [I, '\ufe0f'], [M, BOX]]);
+  it('does not cut a text that holds a character outside the listed scripts, though its font has it', () => {
+    // The text in DejaVu Sans Mono, Inter as the fallback: U+01C6 is in Inter only. A piece that began
+    // with the Arabic word would be laid out from right to left, the English after it included.
+    const other = new FontBook(fonts, { fallbackFonts: ['Inter'] });
+    const monoFace = other.face(MONO, 400, false);
+    const cut = (value: string): [string, string][] => splitByFace(other, monoFace, value).map((piece) => [piece.face.key, piece.text]);
+    expect(other.has(monoFace, 0x1c6)).toBe(false);
+    expect(cut('Done ǆ and more.')).toEqual([[M, 'Done '], [I, 'ǆ'], [M, ' and more.']]);
+    const arabic = 'Done ǆ باب is the Arabic word for door.';
+    expect(cut(arabic)).toEqual([[M, arabic]]);
+    const lao = 'Status: ǆ ບຳ means nothing here.';
+    expect(cut(lao)).toEqual([[M, lao]]);
+    // A mark from the fallback font would cut it as well: U+20DD is in Inter only.
+    const marked = 'x⃝ باب is a word.';
+    expect(cut(marked)).toEqual([[M, marked]]);
+    // Each text by itself: another text of the same paragraph is cut as before.
+    expect(cut('ǆ')).toEqual([[I, 'ǆ']]);
   });
 
-  it('takes a character of a script with its own shaping from no fallback face', () => {
-    // DejaVu Sans Mono has Lao. Cut out of its Latin neighbours, a Lao piece would be shaped as Lao.
-    expect(book.has(book.face(MONO, 400, false), 0x0e81)).toBe(true);
-    expect(split('x\u0e81\u0ec8\u0eb3y')).toEqual([[I, 'x\u0e81\u0ec8\u0eb3y']]);
-    expect(split(`${BOX}\u0e81${BOX}`)).toEqual([[M, BOX], [I, '\u0e81'], [M, BOX]]);
-  });
-
-  it('supplies only characters of the listed scripts, for every character the fallback font has', () => {
+  it('cuts only texts made of the listed scripts, for every character the fallback font has', () => {
     const listed = new Set(['Common', 'Inherited', 'Latin', 'Greek', 'Cyrillic']);
     const supplied = new Map<string, number>();
-    const kept = new Map<string, number>();
+    const refused = new Map<string, number>();
     for (const ch of monoOnly()) {
-      if (/[\n\u00ad\u200b-\u200d\u2060]/.test(ch)) continue;
+      if (/[\n­​-‍⁠]/.test(ch)) continue;
       const script = scriptOf(ch);
       const name = `U+${ch.codePointAt(0)!.toString(16)} ${script}`;
-      const got = split(`a${ch}b`);
-      const fromFallback = got.some(([key, piece]) => key === M && piece.includes(ch));
-      const tally = fromFallback ? supplied : kept;
+      const got = missing(`a${ch}b`);
+      const tally = got === 'no error' ? supplied : refused;
       tally.set(script, (tally.get(script) ?? 0) + 1);
-      if (fromFallback) expect(listed.has(script), name).toBe(true);
-      else expect(got, name).toEqual([[I, `a${ch}b`]]);
+      if (got === 'no error') {
+        expect(listed.has(script), name).toBe(true);
+        expect(split(`a${ch}b`).some(([key, piece]) => key === M && piece.includes(ch)), name).toBe(true);
+      } else expect(got, name).toMatchObject({ code: 'MISSING_GLYPH', font: 'Inter-400-normal' });
     }
     // The fallback font is used for the listed scripts and for nothing else it has.
     expect([...supplied.keys()].sort()).toEqual(['Common', 'Cyrillic', 'Greek', 'Inherited', 'Latin']);
-    expect(kept.has('Lao')).toBe(true);
-    expect(kept.has('Arabic')).toBe(true);
-    for (const script of kept.keys()) {
-      // Kept though listed: the characters of right-to-left blocks and the ignorable ones.
+    expect(refused.has('Lao')).toBe(true);
+    expect(refused.has('Arabic')).toBe(true);
+    for (const script of refused.keys()) {
+      // Refused though listed: the characters of right-to-left blocks and the ignorable ones.
       if (listed.has(script)) expect(['Common', 'Inherited']).toContain(script);
     }
   });
 
-  it('stops at the limit of pieces before it makes the next one', () => {
+  it('stops at the limit of cuts before it makes the next piece', () => {
     const fail = (): Error => new Error('too many');
-    const limit = { left: 3, fail };
+    // Two cuts make three pieces.
+    const limit = { left: 2, fail };
     expect(splitByFace(book, face, `a${BOX}a`, undefined, limit)).toHaveLength(3);
     expect(limit.left).toBe(0);
     expect(() => splitByFace(book, face, `a${BOX}`.repeat(50_000), undefined, { left: 3, fail })).toThrow('too many');
-    // Text in one face is one piece whatever its length.
-    expect(splitByFace(book, face, 'a'.repeat(50_000), undefined, { left: 1, fail })).toHaveLength(1);
+    // Text in one face is one piece whatever its length, and counts nothing.
+    const none = { left: 0, fail };
+    expect(splitByFace(book, face, 'a'.repeat(50_000), undefined, none)).toHaveLength(1);
+    expect(splitByFace(book, face, BOX.repeat(50_000), undefined, none)).toHaveLength(1);
+    expect(none.left).toBe(0);
   });
 
   it('keeps a mark with the character before it when that face has the mark', () => {
@@ -266,12 +279,12 @@ describe('splitByFace', () => {
     expect(split(`\u00ad${BOX}`)).toEqual([[I, '\u00ad'], [M, BOX]]);
   });
 
-  it('calls the checkpoint for every character', () => {
+  it('calls the checkpoint for every character of both passes', () => {
     let calls = 0;
     splitByFace(book, face, `ab${BOX}\u{1f600}`, () => {
       calls += 1;
     });
-    expect(calls).toBe(4);
+    expect(calls).toBe(8);
   });
 });
 
@@ -323,6 +336,26 @@ describe('layout with fallback fonts', () => {
     const error = await errorOf(() => render(documentOf([paragraph([`${BOX} \u0627`])]), { fonts, fallbackFonts: [MONO] }));
     expect(error.code).toBe('MISSING_GLYPH');
     expect(error.details).toEqual({ char: 'U+0627', font: 'Inter-400-normal' });
+  });
+
+  it('fails as without the option when a text that needs a fallback holds a script of its own in the text font', async () => {
+    // In 0.3.0 this document fails for U+01C6. Cut for the fallback font, its English would be drawn reversed.
+    const content = [paragraph(['Done ǆ باب is the Arabic word for door.'], { font: MONO })];
+    const without = await errorOf(() => render(documentOf(content), { fonts }));
+    const withOption = await errorOf(() => render(documentOf(content), { fonts, fallbackFonts: ['Inter'] }));
+    expect(without.code).toBe('MISSING_GLYPH');
+    expect(without.details).toEqual({ char: 'U+01C6', font: `${MONO}-400-normal` });
+    expect(withOption.details).toEqual(without.details);
+    // Without the character that needs the fallback, both render the same bytes.
+    const plain = [paragraph(['Done باب is the Arabic word for door.'], { font: MONO })];
+    expect((await render(documentOf(plain), { fonts, fallbackFonts: ['Inter'] })).sha256).toBe((await render(documentOf(plain), { fonts })).sha256);
+  });
+
+  it('counts no cut where nothing falls back: the same bytes at any number of texts', async () => {
+    const texts = ['a', ...Array.from({ length: 600 }, () => '­'), 'b'];
+    const limits = { maxItems: 500 };
+    const plain = await render(documentOf([paragraph(texts)]), { fonts, limits });
+    expect((await render(documentOf([paragraph(texts)]), { fonts, fallbackFonts: [MONO], limits })).sha256).toBe(plain.sha256);
   });
 
   it('refuses a paragraph cut into more pieces than maxItems before it is laid out', async () => {
