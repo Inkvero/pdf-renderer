@@ -377,9 +377,16 @@ Blocks are placed from top to bottom. When the next piece does not fit, the page
 
 ## Tags
 
-The PDF is tagged for accessibility. The tag tree follows the content: `Document` at the root, then `H1`, `H2`, `P`, `Table` (with `TR`, `TH`, `TD`), `Figure` (with alt text) and `Sect`. Grids, boxes, groups, lines, spacers and the squares of checkboxes add no elements; headers, footers, decorative images, rules and frames are marked as artifacts. A language is written on an element only where it differs from the language around it.
+The PDF is tagged for accessibility. The tag tree follows the content: `Document` at the root, then `H1`, `H2`, `P`, `Table` (with `TR`, `TH`, `TD`), `Figure` (with alt text) and `Sect`, and `Span` inside a paragraph or heading for a run that ends with a hyphen added at a line break. Grids, boxes, groups, lines, spacers and the squares of checkboxes add no elements; headers, footers, decorative images, rules and frames are marked as artifacts. A language is written on an element only where it differs from the language around it.
 
-Text read through the tag tree (by a screen reader, or a tool that extracts text by structure) joins the lines of a paragraph without a space and keeps the hyphens of hyphenated line breaks. Text extracted by its position on the page is not affected.
+Text read through the tag tree (by a screen reader, or a tool that extracts text by structure) is the text of the paragraph or heading, whatever the line breaks:
+
+- A line that was broken at a space ends with that space. It is drawn by itself to the right of the last run of the line, in the font of that run, and takes no room: line widths and alignment do not count it, and nothing on the page moves. That font must have a space, or the render fails with `MISSING_GLYPH`.
+- A hyphen added at a line break (by hyphenation, or at a soft hyphen) is read as a soft hyphen (U+00AD), so the word is read whole. The run that ends with it is a `Span` element under the paragraph or heading, with the text as it is read in `/ActualText`. Tools that show the glyphs of a `Span` and not its `/ActualText` (poppler's `pdfinfo -struct-text`, for one) still print the hyphen.
+- A hyphen of the text itself stays, and a word cut at the line width is read whole.
+- A newline (`\n`) in the text adds nothing: `Line one\nLine two` is read as `Line oneLine two`.
+
+Headers, footers and other artifacts get the space but no `Span`. Text extracted by its position on the page is not affected.
 
 ## Nesting
 

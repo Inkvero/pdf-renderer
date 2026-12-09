@@ -30,11 +30,18 @@ const groupByRef = (items: Item[]): Item[][] => {
   const groups: Item[][] = [];
   for (const item of items) {
     const last = groups[groups.length - 1];
-    if (last && sameRef(last[0]!, item)) last.push(item);
+    if (last && !readsOtherwise(item) && !readsOtherwise(last[0]!) && sameRef(last[0]!, item)) last.push(item);
     else groups.push([item]);
   }
   return groups;
 };
+
+/** A tagged run that ends with a hyphen added at a line break: it is a group of its own, read without it. */
+const readsOtherwise = (item: Item): item is Extract<Item, { kind: 'text' }> & { tag: number } =>
+  item.kind === 'text' && item.end === 'hyphen' && 'tag' in item;
+
+/** A soft hyphen: what a hyphen added at a line break is read as, so that the word is read whole. */
+const SOFT_HYPHEN = '\u00AD';
 
 /** Each distinct PNG once, by content, opened in order of first use: the same bytes are embedded once. */
 class Images {
@@ -220,6 +227,7 @@ interface LayoutFont {
  * its glyphs, twice to measure it), and with OpenType features it caches nothing. Each embedded font of the
  * document gets a memory of its last layout, keyed on the text and the features, so the second and third
  * layouts of the same text are the first one again; pdfkit only reads a layout, so the bytes do not change.
+ * A single space is the exception: it is laid out each time and leaves the memory as it is.
  * The memory relies on pdfkit's private `_font` and `layoutRun`: where they are missing or behave
  * otherwise, nothing is installed and text is drawn as without it, only slower. Exported for tests.
  * @internal
@@ -240,6 +248,9 @@ export class LayoutMemory {
     let last: { text: string; features: string | undefined; run: unknown } | undefined;
     let working = true;
     font.layoutRun = (text: string, features?: string[]): unknown => {
+      // The space drawn at the end of a line broken at a space is laid out and not remembered: the layout
+      // of the line before it stays, for a next line with the same text.
+      if (text === ' ') return original.call(font, text, features);
       const key = features === undefined ? undefined : JSON.stringify(features);
       if (working && last !== undefined && last.text === text && last.features === key) return last.run;
       const run: unknown = original.call(font, text, features);
@@ -319,6 +330,13 @@ const draw = (doc: PDFDocument, shared: Shared, item: Item | Shape): void => {
       doc.font(item.face.key).fontSize(item.size).fillColor(item.color);
       shared.layouts?.install(doc);
       doc.text(item.text, item.x, item.baseline, { lineBreak: false, features: item.features, baseline: 'alphabetic' });
+      // A line broken at a space ends with that space, so that the text read through the tag tree has it
+      // between the lines. It is drawn by itself, to the right of the run: as a part of the run's text it
+      // would be shaped with it, and in a right-to-left run be put first and move the line.
+      if (item.end === 'space') {
+        const width = doc.widthOfString(item.text, { features: item.features });
+        doc.text(' ', item.x + width, item.baseline, { lineBreak: false, features: item.features, baseline: 'alphabetic' });
+      }
       return;
     case 'rect': {
       if (!item.fill && !item.stroke) return;
@@ -508,7 +526,18 @@ export class PdfkitWriter implements Writer {
         const shared: Shared = { images, gradients: new Map(), budget, checkpoint, layouts, transparency };
         for (const group of groupByRef(page.items)) {
           const ref = group[0]!;
-          if ('tag' in ref) {
+          if (readsOtherwise(ref)) {
+            // The text as it is read, without the hyphen of the line break, on a Span of its own under the
+            // paragraph. The text is final here: a page number in it has its digits.
+            checkpoint();
+            const span = doc.struct('Span', { actual: ref.text.slice(0, -1) + SOFT_HYPHEN });
+            elements.get(ref.tag)!.element.add(span);
+            const content = doc.markStructureContent('Span');
+            drawAll(doc, shared, group);
+            doc.endMarkedContent();
+            span.add(content);
+            span.end();
+          } else if ('tag' in ref) {
             const { type, element } = elements.get(ref.tag)!;
             const content = doc.markStructureContent(type);
             drawAll(doc, shared, group);

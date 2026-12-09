@@ -86,6 +86,7 @@ declare module 'pdfkit' {
     strokeColor(color: string): this;
     lineWidth(width: number): this;
     text(text: string, x: number, y: number, options?: TextOptions): this;
+    widthOfString(text: string, options?: TextOptions): number;
     rect(x: number, y: number, width: number, height: number): this;
     roundedRect(x: number, y: number, width: number, height: number, radius: number): this;
     moveTo(x: number, y: number): this;
@@ -107,7 +108,7 @@ declare module 'pdfkit' {
     image(image: PDFImage, x: number, y: number, options: { width: number; height: number }): this;
     save(): this;
     restore(): this;
-    struct(type: string, options?: { lang?: string; alt?: string }): PDFStructureElement;
+    struct(type: string, options?: { lang?: string; alt?: string; actual?: string }): PDFStructureElement;
     addStructure(element: PDFStructureElement): this;
     markStructureContent(type: string): PDFStructureContent;
     markContent(tag: 'Artifact', options: { type: 'Layout' | 'Pagination' }): this;

@@ -224,7 +224,9 @@ describe('breakLines against the previous line breaking', () => {
       expect(violation(trace, width), `paragraph ${i} at width ${width}`).toBeUndefined();
       const lines = plain(trace.lines) as unknown[];
       const before = plain(referenceBreakLines(runs, width, opts)) as unknown[];
-      const first = lines.findIndex((line, k) => JSON.stringify(line) !== JSON.stringify(before[k]));
+      // How a line ends for a reader of the tag tree is new: the previous line breaking did not say it.
+      const unmarked = (line: unknown): unknown => ({ ...(line as Line), end: undefined });
+      const first = lines.findIndex((line, k) => JSON.stringify(unmarked(line)) !== JSON.stringify(before[k]));
       // Where the two first differ, a no-break group is in play: the previous breaking never cut next to one,
       // and let a group that did not fit a line of its own overflow it.
       const textAt = (list: unknown[], k: number): string => ((list[k] as Line | undefined)?.runs ?? []).map((r) => r.text).join('');
@@ -491,6 +493,18 @@ describe('layout memory of the writer', () => {
     expect(Object.hasOwn(a.font, 'layoutRun')).toBe(false);
     a.font.layoutRun('Summe!', ['tnum']);
     expect(a.calls).toHaveLength(5);
+  });
+
+  it('keeps the layout of a line over the space drawn after it', () => {
+    const memory = new LayoutMemory();
+    const a = fakeFont(layout);
+    memory.install(docWith(a.font));
+    const first = a.font.layoutRun('Summe der Kosten', []);
+    a.font.layoutRun(' ', []);
+    expect(a.font.layoutRun('Summe der Kosten', [])).toBe(first);
+    a.font.layoutRun(' ', []);
+    expect(a.calls).toEqual(['Summe der Kosten|[]', ' |[]', ' |[]']);
+    memory.clear();
   });
 
   it('installs nothing, and throws nothing, when the font or its layoutRun is missing or unexpected', () => {
