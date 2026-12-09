@@ -1,5 +1,13 @@
 # @inkvero/pdf-renderer
 
+## 0.3.0
+
+### Minor Changes
+
+- 882190c: Tables can be ruled in a chosen width and colour, with lines between columns and a frame: `rules` now also takes `{ width, color, vertical?, frame? }` (type `TableRules`). The object form draws a line under every row, header rows included; `vertical` adds the lines between columns and `frame` the top and side lines, and a table that continues on another page is closed on each page. The lines are artifacts drawn over the cell padding, so they change no column width, row height or page break; each counts against `maxItems`. `rules: true` and tables without rules give the same bytes as before.
+- b0f5433: Table rows can continue on the next page: with `splitRows: true` on a table, a body row that does not fit the space left on the page is cut between two lines of its text and continues below the repeated header rows, so a cell may hold more text than fits on one page. The body cells of such a table hold text only (paragraphs, headings and groups of them); other blocks there are `DOCUMENT_INVALID`, and so is such a table as the end of a group with `keepWithNext` or inside a group with `keepTogether`. Every cell of a row starts on the same page, widow and orphan control applies inside the cells, and the row stays one `TR` in the tag tree. A framed table is closed where a row is cut. Only a line, or a heading with the line after it, that fits on no page is still `LAYOUT_IMPOSSIBLE`. Without the option the output is the same bytes as before, and so it is with the option for a table whose rows all fit where they stand.
+- cee599a: Text read through the tag tree is now the text of the paragraph or heading: a line that was broken at a space ends with that space, and a hyphen added at a line break is read as a soft hyphen, so a screen reader reads `Wohnungseigentümerinnen` whole where the page shows `Wohnungsei-` and `gentümerinnen`. The space is drawn by itself to the right of the last run of the line, in that run's font, and takes no room; the hyphenated run is a `Span` element with `/ActualText`. Nothing visible changes, and text extracted by position is the same. A document without such a line break has the same bytes as before; others differ in these additions only. The font of the last run of a line broken at a space must have a space character, or the render fails with `MISSING_GLYPH`. A newline in a text still adds nothing to the text read through the tag tree.
+
 ## 0.2.0
 
 ### Minor Changes
