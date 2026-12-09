@@ -422,7 +422,8 @@ function layoutGroup(block: Extract<Block, { type: 'group' }>, width: number, ct
   const fragments = layoutBlocks(block.content, width, ctx, `${ctx.path}.content`);
   if (block.keepTogether) fragments.slice(1).forEach(avoidBreak);
   const last = fragments[fragments.length - 1];
-  if (block.keepWithNext && last) last.keepWithNext = true;
+  // A row that may be split is never kept with what follows: it is cut where it does not fit.
+  if (block.keepWithNext && last && !last.split) last.keepWithNext = true;
   return fragments;
 }
 

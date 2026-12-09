@@ -217,6 +217,25 @@ describe('table splitRows, keeps around the table', () => {
     for (const block of fine) expect(() => lay([block, p('Nach')])).not.toThrow();
   });
 
+  it('never keeps the table with what follows, whatever the group ends with', () => {
+    const endings: Block[][] = [
+      [group([])],
+      [group([group([]), group([])])],
+      [{ type: 'section', content: [] }],
+      [table({ columns: ONE, rows: [] })],
+      [group([]), table({ columns: ONE, rows: [] }), group([group([])])],
+    ];
+    for (const ending of endings) {
+      for (const n of [21, 22, 23]) {
+        const kept = group([split(n), ...ending], { keepWithNext: true });
+        // What follows is placed as after the same table outside a group.
+        for (const after of [[heading(2, ['Kopf']), p('Nach')], [p('Nach')], [split(3)]]) {
+          expect(lay([kept, ...after]).pages.map(texts)).toEqual(lay([split(n), ...after]).pages.map(texts));
+        }
+      }
+    }
+  });
+
   it('refuses the table in a group with keepTogether', () => {
     const refused: [Block, string][] = [
       [group([split(), p('a')], { keepTogether: true }), 'content[0].content[0]'],

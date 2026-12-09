@@ -394,7 +394,6 @@ export function layoutTable(block: TableBlock, width: number, ctx: LayoutContext
           spaceAfter: self.spaceAfter,
           path,
           ...(self.repeat ? { repeat: self.repeat } : {}),
-          ...(self.keepWithNext ? { keepWithNext: true as const } : {}),
         },
         () => itemsOf(to, ends, tailHeight, false, true),
       );
