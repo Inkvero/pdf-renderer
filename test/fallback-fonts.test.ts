@@ -5,6 +5,8 @@
 // The test fonts: Inter lacks U+2610, U+2611, U+2660 and U+0627, which DejaVu Sans Mono has; neither has
 // U+4E2D. Inter has U+20DD (a combining circle), DejaVu Sans Mono does not; both have U+0301.
 
+import * as fontkit from 'fontkit';
+import type { Font } from 'fontkit';
 import { describe, expect, it } from 'vitest';
 import { heading, pageNumber, paragraph, render, RenderError, table, text, validateDocument } from '../src/index.ts';
 import type { Block, DocumentNode, FontInput, RenderOptions } from '../src/index.ts';
@@ -13,7 +15,7 @@ import type { Face } from '../src/fonts.ts';
 import { createLayoutContext } from '../src/layout/blocks.ts';
 import { paginate } from '../src/layout/paginate.ts';
 import { breakLinesTraced } from '../src/text/lines.ts';
-import { splitByFace } from '../src/text/faces.ts';
+import { fallbackMaySupply, splitByFace } from '../src/text/faces.ts';
 import { basicFixture, loadFont } from './support/fixtures.ts';
 import { structureText } from './support/struct.ts';
 
@@ -22,10 +24,26 @@ const MONO = 'DejaVu Sans Mono';
 const mono: FontInput = { family: MONO, weight: 400, style: 'normal', data: loadFont('DejaVuSansMono.ttf') };
 const fonts = [...inter, mono];
 
-const BOX = '☐';
-const TICKED = '☑';
-const SPADE = '♠';
-const NOWHERE = '中';
+/** The fonts read directly, for expectations that do not come from the font book. */
+const monoFont = fontkit.create(loadFont('DejaVuSansMono.ttf')) as Font;
+const interFont = fontkit.create(loadFont('Inter-Regular.ttf')) as Font;
+/** Every character up to U+1FFFF that DejaVu Sans Mono has and Inter lacks. */
+const monoOnly = (): string[] => {
+  const chars: string[] = [];
+  for (let codePoint = 0x20; codePoint <= 0x1ffff; codePoint += 1) {
+    if (codePoint >= 0xd800 && codePoint <= 0xdfff) continue;
+    if (monoFont.glyphForCodePoint(codePoint).id !== 0 && interFont.glyphForCodePoint(codePoint).id === 0) chars.push(String.fromCodePoint(codePoint));
+  }
+  return chars;
+};
+const SCRIPTS = ['Common', 'Inherited', 'Latin', 'Greek', 'Cyrillic', 'Arabic', 'Hebrew', 'Lao', 'Thai', 'Armenian', 'Georgian', 'Canadian_Aboriginal', 'Braille', 'Nko', 'Tifinagh', 'Lisu'];
+/** The script of a character, from the Unicode data of the runtime; `Other` for one not in the list. */
+const scriptOf = (ch: string): string => SCRIPTS.find((script) => new RegExp(`\\p{Script=${script}}`, 'u').test(ch)) ?? 'Other';
+
+const BOX = '\u2610';
+const TICKED = '\u2611';
+const SPADE = '\u2660';
+const NOWHERE = '\u4e2d';
 
 const PAGE = { width: 595.28, height: 841.89, margins: { top: 56, right: 56, bottom: 56, left: 56 } };
 
@@ -145,7 +163,7 @@ describe('splitByFace', () => {
   const M = `${MONO}-400-normal`;
 
   it('leaves text the face has in one piece', () => {
-    expect(split('Größe: 12 m² → fertig')).toEqual([[I, 'Größe: 12 m² → fertig']]);
+    expect(split('Größe: 12 m\u00b2 \u2192 fertig')).toEqual([[I, 'Größe: 12 m\u00b2 \u2192 fertig']]);
     expect(split('')).toEqual([]);
   });
 
@@ -189,6 +207,42 @@ describe('splitByFace', () => {
     }
   });
 
+  it('takes no variation selector from a fallback face', () => {
+    expect(split(`${BOX}\ufe0f${BOX}`)).toEqual([[M, BOX], [I, '\ufe0f'], [M, BOX]]);
+  });
+
+  it('takes a character of a script with its own shaping from no fallback face', () => {
+    // DejaVu Sans Mono has Lao. Cut out of its Latin neighbours, a Lao piece would be shaped as Lao.
+    expect(book.has(book.face(MONO, 400, false), 0x0e81)).toBe(true);
+    expect(split('x\u0e81\u0ec8\u0eb3y')).toEqual([[I, 'x\u0e81\u0ec8\u0eb3y']]);
+    expect(split(`${BOX}\u0e81${BOX}`)).toEqual([[M, BOX], [I, '\u0e81'], [M, BOX]]);
+  });
+
+  it('supplies only characters of the listed scripts, for every character the fallback font has', () => {
+    const listed = new Set(['Common', 'Inherited', 'Latin', 'Greek', 'Cyrillic']);
+    const supplied = new Map<string, number>();
+    const kept = new Map<string, number>();
+    for (const ch of monoOnly()) {
+      if (/[\n\u00ad\u200b-\u200d\u2060]/.test(ch)) continue;
+      const script = scriptOf(ch);
+      const name = `U+${ch.codePointAt(0)!.toString(16)} ${script}`;
+      const got = split(`a${ch}b`);
+      const fromFallback = got.some(([key, piece]) => key === M && piece.includes(ch));
+      const tally = fromFallback ? supplied : kept;
+      tally.set(script, (tally.get(script) ?? 0) + 1);
+      if (fromFallback) expect(listed.has(script), name).toBe(true);
+      else expect(got, name).toEqual([[I, `a${ch}b`]]);
+    }
+    // The fallback font is used for the listed scripts and for nothing else it has.
+    expect([...supplied.keys()].sort()).toEqual(['Common', 'Cyrillic', 'Greek', 'Inherited', 'Latin']);
+    expect(kept.has('Lao')).toBe(true);
+    expect(kept.has('Arabic')).toBe(true);
+    for (const script of kept.keys()) {
+      // Kept though listed: the characters of right-to-left blocks and the ignorable ones.
+      if (listed.has(script)) expect(['Common', 'Inherited']).toContain(script);
+    }
+  });
+
   it('stops at the limit of pieces before it makes the next one', () => {
     const fail = (): Error => new Error('too many');
     const limit = { left: 3, fail };
@@ -201,15 +255,15 @@ describe('splitByFace', () => {
 
   it('keeps a mark with the character before it when that face has the mark', () => {
     // Both faces have U+0301: it stays with the box, though Inter comes first in the chain.
-    expect(split(`${BOX}́a`)).toEqual([[M, `${BOX}́`], [I, 'a']]);
+    expect(split(`${BOX}\u0301a`)).toEqual([[M, `${BOX}\u0301`], [I, 'a']]);
     // DejaVu has no U+20DD: the first face that has it.
-    expect(split(`${BOX}⃝a`)).toEqual([[M, BOX], [I, '⃝a']]);
-    expect(split('á')).toEqual([[I, 'á']]);
+    expect(split(`${BOX}\u20dda`)).toEqual([[M, BOX], [I, '\u20dda']]);
+    expect(split('a\u0301')).toEqual([[I, 'a\u0301']]);
   });
 
   it('keeps invisible characters and newlines with the character before them', () => {
-    expect(split(`${BOX}­${BOX}​\n${BOX}`)).toEqual([[M, `${BOX}­${BOX}​\n${BOX}`]]);
-    expect(split(`­${BOX}`)).toEqual([[I, '­'], [M, BOX]]);
+    expect(split(`${BOX}\u00ad${BOX}\u200b\n${BOX}`)).toEqual([[M, `${BOX}\u00ad${BOX}\u200b\n${BOX}`]]);
+    expect(split(`\u00ad${BOX}`)).toEqual([[I, '\u00ad'], [M, BOX]]);
   });
 
   it('calls the checkpoint for every character', () => {
@@ -248,7 +302,7 @@ describe('layout with fallback fonts', () => {
   });
 
   it('changes nothing without the option, and nothing with it when no character needs a fallback', async () => {
-    const content = [heading(1, ['Übergabe']), paragraph(['Zählerstand: 12 m² → fertig', text(' fett', { weight: 700 })]), table({ columns: [{ fr: 1 }, { fr: 1 }], rows: [[paragraph(['a']), paragraph(['b'])]] })];
+    const content = [heading(1, ['Übergabe']), paragraph(['Zählerstand: 12 m\u00b2 \u2192 fertig', text(' fett', { weight: 700 })]), table({ columns: [{ fr: 1 }, { fr: 1 }], rows: [[paragraph(['a']), paragraph(['b'])]] })];
     const plain = await render(documentOf(content), { fonts: inter });
     const registered = await render(documentOf(content), { fonts });
     const withOption = await render(documentOf(content), { fonts, fallbackFonts: [MONO] });
@@ -283,12 +337,34 @@ describe('layout with fallback fonts', () => {
     await render(documentOf([paragraph([`a${BOX}`.repeat(100)])]), { fonts, fallbackFonts: [MONO], limits: { maxItems: 500 } });
   });
 
+  it('reads every character the fallback font supplies back as itself', async (ctx) => {
+    // Each supplied character between Latin letters, 24 to a paragraph: read through the tag tree, the
+    // text is the source text (compared in NFC: a base and its mark may be read as one character).
+    const chars = monoOnly().filter((ch) => fallbackMaySupply(ch) && !/\p{M}/u.test(ch) && !/\s/u.test(ch));
+    expect(chars.length).toBeGreaterThan(500);
+    const sources: string[] = [];
+    for (let i = 0; i < chars.length; i += 24) sources.push(chars.slice(i, i + 24).map((ch) => `a${ch}b`).join(' '));
+    const { pdf } = await render(documentOf(sources.map((source) => paragraph([source]))), { fonts, fallbackFonts: [MONO], limits: { maxPages: 200 } });
+    const read = await structureText(pdf);
+    if (read === null) return ctx.skip();
+    const got = read.blocks.map((block) => block.text.normalize('NFC'));
+    const want = sources.map((source) => source.normalize('NFC'));
+    const wrong = want.flatMap((source, i) => (got[i] === source ? [] : [`${source} read as ${got[i]}`]));
+    expect(wrong).toEqual([]);
+  }, 120_000);
+
+  it('refuses a character of a script with its own shaping, though a fallback font has it', async () => {
+    const error = await errorOf(() => render(documentOf([paragraph(['x\u0e81\u0ec8\u0eb3y'])]), { fonts, fallbackFonts: [MONO] }));
+    expect(error.code).toBe('MISSING_GLYPH');
+    expect(error.details).toEqual({ char: 'U+0E81', font: 'Inter-400-normal' });
+  });
+
   it('reads through the tag tree as the source text', async (ctx) => {
     const source = `${BOX} Heizung geprüft ${TICKED} Zähler ${SPADE}${SPADE} abgelesen und alles in Ordnung befunden ${BOX}`;
     const { pdf } = await render(documentOf([paragraph([source], { hyphenate: true })]), { fonts, fallbackFonts: [MONO] });
     const read = await structureText(pdf);
     if (read === null) return ctx.skip();
-    expect(read.blocks.map((block) => block.text.replace(/­/g, ''))).toEqual([source]);
+    expect(read.blocks.map((block) => block.text.replace(/\u00ad/g, ''))).toEqual([source]);
   });
 
   it('renders the same bytes twice', async () => {
@@ -306,7 +382,7 @@ describe('a hyphen added at a line break', () => {
       return !(face.key.startsWith(MONO) && codePoint === 0x2d) && super.has(face, codePoint);
     }
   }
-  const boxes = `${BOX.repeat(6)}­${BOX.repeat(6)}`;
+  const boxes = `${BOX.repeat(6)}\u00ad${BOX.repeat(6)}`;
   const trace = (book: FontBook, value: string, width: number): { texts: string[]; ends: (string | undefined)[] } => {
     const face = book.face('Inter', 400, false);
     const runs = splitByFace(book, face, value).map((piece) => ({ ...piece, size: 10, color: '#000000', features: [], lang: 'de' }));
@@ -320,17 +396,32 @@ describe('a hyphen added at a line break', () => {
     expect(trace(book, boxes, 50)).toEqual({ texts: [`${BOX.repeat(6)}-`, BOX.repeat(6)], ends: ['hyphen', undefined] });
   });
 
-  it('is no break when the face of the run has no hyphen: the word is cut at the edge instead', () => {
+  it('is not shown when the face of the run has no hyphen: the soft hyphen is still a break', () => {
     const book = new NoHyphen(fonts, { fallbackFonts: [MONO] });
-    const got = trace(book, boxes, 50);
-    expect(got.texts.join('')).toBe(BOX.repeat(12));
-    expect(got.texts.every((line) => !line.includes('-'))).toBe(true);
-    expect(got.ends.every((end) => end !== 'hyphen')).toBe(true);
+    expect(trace(book, boxes, 50)).toEqual({ texts: [BOX.repeat(6), BOX.repeat(6)], ends: [undefined, undefined] });
+    // Hyphenation offers no point after such a character either, and nothing is drawn in '-'.
+    const mixed = trace(book, `${BOX}Wohnungseigentum${BOX}\u00ad${BOX}verwaltung`, 45);
+    expect(mixed.texts.join('').replace(/-/g, '')).toBe(`${BOX}Wohnungseigentum${BOX}${BOX}verwaltung`);
+    for (const line of mixed.texts) if (line.endsWith('-')) expect(line.at(-2)).not.toBe(BOX);
+  });
+
+  it('breaks a run of 20,000 soft hyphens after such a character in work that grows with its length', () => {
+    const book = new NoHyphen(fonts, { fallbackFonts: [MONO] });
+    const timed = (count: number): number => {
+      const started = performance.now();
+      trace(book, `${BOX}${'\u00ad'.repeat(count)}end`, 50);
+      return performance.now() - started;
+    };
+    timed(1_000);
+    const small = timed(5_000);
+    const large = timed(20_000);
+    // Four times the text: about four times the work. Quadratic would be sixteen times.
+    expect(large).toBeLessThan(Math.max(small, 5) * 10);
   });
 
   it('still breaks at a soft hyphen in the text before a fallback run', () => {
     const book = new NoHyphen(fonts, { fallbackFonts: [MONO] });
-    const got = trace(book, `Zähler­stand${BOX}`, 40);
+    const got = trace(book, `Zähler\u00adstand${BOX}`, 40);
     expect(got.texts[0]).toBe('Zähler-');
   });
 });

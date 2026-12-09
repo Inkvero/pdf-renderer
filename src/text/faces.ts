@@ -17,39 +17,47 @@ export interface PieceLimit {
   fail: () => Error;
 }
 
-/** A combining mark or a variation selector: it belongs to the character before it. */
-const FOLLOWER = /\p{M}|[\ufe00-\ufe0f]|[\u{e0100}-\u{e01ef}]/u;
+/** A combining mark: it belongs to the character before it. */
+const MARK = /\p{M}/u;
 /** Drawn as nothing (the characters the font book removes before drawing), or a line break: no glyph to look for. */
 const NO_GLYPH = /[\n\u00ad\u200b-\u200d\u2060]/;
 
 /**
- * A character of a right-to-left script (Hebrew, Arabic, Syriac, Thaana, N'Ko and the other blocks of the
- * bidirectional classes R and AL). Right-to-left text is not supported: the shaper would reorder a piece
- * that holds one, with the symbols and digits next to it. So no fallback face ever supplies one; it stays in
- * the face of the text, as it is without fallback fonts.
+ * The scripts a fallback face may supply: the scripts this library lays out (Latin, Greek, Cyrillic), the
+ * characters that belong to no script (symbols, punctuation, digits) and the marks that take the script of
+ * their base. A piece of these is shaped as it would be among Latin text. A character of any other script
+ * is not: once cut out of its neighbours, the shaper lays the piece out by the rules of that script
+ * (reordering, joining, decomposing), which this library does not support.
+ */
+const SUPPLIED_SCRIPT = /[\p{Script=Common}\p{Script=Inherited}\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}]/u;
+/**
+ * The blocks of the right-to-left scripts (Hebrew, Arabic, Syriac, Thaana, N'Ko and the others of the
+ * bidirectional classes R and AL). Some of their characters belong to no script (the Arabic comma, the
+ * ornate parentheses); they are used with those scripts only, and stay out with them.
  */
 const RIGHT_TO_LEFT = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u;
-
 /**
- * A character that is to be ignored when it cannot be shown (a direction mark or embedding, a byte order
- * mark, a filler and the like), other than a variation selector. A font that has a glyph for one draws
- * an empty glyph that reads back as a space, so no fallback face supplies one either: it stays in the face
- * of the text, as it is without fallback fonts.
+ * A character that is ignored when it cannot be shown: a direction mark or embedding, a byte order mark, a
+ * variation selector, a filler. A font that has a glyph for one draws an empty glyph that reads back as a
+ * space.
  */
 const IGNORABLE = /\p{Default_Ignorable_Code_Point}/u;
-const VARIATION_SELECTOR = /[\ufe00-\ufe0f]|[\u{e0100}-\u{e01ef}]/u;
-/** The characters no fallback face ever supplies. Tested before every rule that can place a character. */
-const neverFromFallback = (ch: string): boolean => RIGHT_TO_LEFT.test(ch) || (IGNORABLE.test(ch) && !VARIATION_SELECTOR.test(ch));
+
+/**
+ * Whether a fallback face may supply the character: only what is listed here, never "everything but".
+ * Every other character stays in the face of its text, as it is without fallback fonts. Tested before
+ * every rule that can place a character.
+ */
+export const fallbackMaySupply = (ch: string): boolean => SUPPLIED_SCRIPT.test(ch) && !RIGHT_TO_LEFT.test(ch) && !IGNORABLE.test(ch);
 
 /**
  * Cuts `text` into pieces by the face each character is drawn in: the first face of the chain of `face`
- * (the face itself, then the fallback fonts in their order) that has the character. A mark or a variation
- * selector stays in the face of the character before it, in the same text, when that face has it. A character that
- * is not drawn (a soft hyphen, a zero-width character, a newline) stays where the character before it is.
- * A character no face has stays in `face`, where the glyph check reports it, and so does every character
- * of a right-to-left script and every ignorable character such as a direction mark, whatever the fallback
- * fonts have. Nothing is added, removed or
- * reordered: the pieces joined are `text`. Without fallback fonts the text is one piece.
+ * (the face itself, then the fallback fonts in their order) that has the character, for the characters a
+ * fallback face may supply (`fallbackMaySupply`). Every other character stays in `face`, where the glyph
+ * check reports it when `face` lacks it; so does a character no face has. A mark stays in the face of the
+ * character before it, in the same text, when that face has it. A character that is not drawn (a soft
+ * hyphen, a zero-width character, a newline) stays where the character before it is. Nothing is added,
+ * removed or reordered: the pieces joined are `text`. Without fallback fonts the text is one piece.
  *
  * Linear in the text: at most one glyph lookup per face of the chain for each character. `checkpoint` is
  * called once per character and may throw to stop. `limit` bounds the pieces, and so the memory, before
@@ -81,10 +89,10 @@ export function splitByFace(book: FontBook, face: Face, text: string, checkpoint
     let next = current;
     if (NO_GLYPH.test(ch)) {
       // Stays where it is.
-    } else if (neverFromFallback(ch)) {
-      // First of the rules that place a character: no other rule may put one into a fallback face.
+    } else if (!fallbackMaySupply(ch)) {
+      // First of the rules that place a character: no other rule may put it into a fallback face.
       next = face;
-    } else if (!(FOLLOWER.test(ch) && at > 0 && book.has(current, codePoint))) {
+    } else if (!(MARK.test(ch) && at > 0 && book.has(current, codePoint))) {
       next = face;
       for (const candidate of chain) {
         if (book.has(candidate, codePoint)) {
