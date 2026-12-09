@@ -165,6 +165,13 @@ describe('splitByFace', () => {
     expect(split(`${BOX}\u{1f600}a`)).toEqual([[M, BOX], [I, '\u{1f600}a']]);
   });
 
+  it('takes no character of a right-to-left script from a fallback face', () => {
+    // DejaVu Sans Mono has U+0627 (Arabic alef); the shaper would draw a piece with it from right to left.
+    expect(book.has(book.face(MONO, 400, false), 0x627)).toBe(true);
+    expect(split(`${BOX}\u0627${BOX}`)).toEqual([[M, BOX], [I, '\u0627'], [M, BOX]]);
+    expect(split('a\u05d0\ufb1d\u{1e900}b')).toEqual([[I, 'a\u05d0\ufb1d\u{1e900}b']]);
+  });
+
   it('keeps a mark with the character before it when that face has the mark', () => {
     // Both faces have U+0301: it stays with the box, though Inter comes first in the chain.
     expect(split(`${BOX}́a`)).toEqual([[M, `${BOX}́`], [I, 'a']]);
@@ -229,6 +236,12 @@ describe('layout with fallback fonts', () => {
     const error = await errorOf(() => render(documentOf([paragraph([`${BOX} ${NOWHERE}`])]), { fonts, fallbackFonts: [MONO] }));
     expect(error.code).toBe('MISSING_GLYPH');
     expect(error.details).toEqual({ char: 'U+4E2D', font: 'Inter-400-normal' });
+  });
+
+  it('refuses a right-to-left character the font of the text lacks, though a fallback font has it', async () => {
+    const error = await errorOf(() => render(documentOf([paragraph([`${BOX} \u0627`])]), { fonts, fallbackFonts: [MONO] }));
+    expect(error.code).toBe('MISSING_GLYPH');
+    expect(error.details).toEqual({ char: 'U+0627', font: 'Inter-400-normal' });
   });
 
   it('reads through the tag tree as the source text', async (ctx) => {

@@ -45,7 +45,7 @@ const result = await render(document, {
 - No hyphen is added at a line break after a character from a fallback face that has no hyphen-minus (U+002D), as many symbol fonts have none: neither at a soft hyphen nor by hyphenation. The word then breaks at another place or, when nothing else fits, where it reaches the edge.
 - A character from a fallback font sits on the baseline of its line with its own font's shapes: it may look lighter, heavier or wider than its neighbours. There is no kerning between characters of different fonts.
 - Each stretch of text in another face is one more item against `maxItems`.
-- Fallback fonts do not add scripts: right-to-left and bidirectional text and the other scripts listed in the README stay unsupported, whatever fonts are registered.
+- Fallback fonts do not add scripts. A character of a right-to-left script (Hebrew, Arabic and the others of that kind) is never taken from a fallback font: when the font of the text lacks it, the render fails with `MISSING_GLYPH`, though a fallback font has it. Right-to-left and bidirectional text and the other scripts listed in the README stay unsupported, whatever fonts are registered.
 
 What is refused, with `DOCUMENT_INVALID` and the path `options.fallbackFonts` or `options.fallbackFonts[i]`: a value that is not an array, more than 8 entries (checked before any entry is read), an entry that is not a string, a family named twice, a family with no registered font, a family without a face of weight 400 and style normal, and a family with a face that has no space character.
 

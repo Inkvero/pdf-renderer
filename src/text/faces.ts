@@ -17,11 +17,20 @@ const FOLLOWER = /\p{M}|[\ufe00-\ufe0f]|[\u{e0100}-\u{e01ef}]/u;
 const NO_GLYPH = /[\n\u00ad\u200b-\u200d\u2060]/;
 
 /**
+ * A character of a right-to-left script (Hebrew, Arabic, Syriac, Thaana, N'Ko and the other blocks of the
+ * bidirectional classes R and AL). Right-to-left text is not supported: the shaper would reorder a piece
+ * that holds one, with the symbols and digits next to it. So no fallback face ever supplies one; it stays in
+ * the face of the text, as it is without fallback fonts.
+ */
+const RIGHT_TO_LEFT = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u;
+
+/**
  * Cuts `text` into pieces by the face each character is drawn in: the first face of the chain of `face`
  * (the face itself, then the fallback fonts in their order) that has the character. A mark or a variation
  * selector stays in the face of the character before it when that face has it. A character that
  * is not drawn (a soft hyphen, a zero-width character, a newline) stays where the character before it is.
- * A character no face has stays in `face`, where the glyph check reports it. Nothing is added, removed or
+ * A character no face has stays in `face`, where the glyph check reports it, and so does every character
+ * of a right-to-left script, whatever the fallback fonts have. Nothing is added, removed or
  * reordered: the pieces joined are `text`. Without fallback fonts the text is one piece.
  *
  * Linear in the text: at most one glyph lookup per face of the chain for each character. `checkpoint` is
@@ -48,7 +57,7 @@ export function splitByFace(book: FontBook, face: Face, text: string, checkpoint
     let next = current;
     if (!NO_GLYPH.test(ch) && !(FOLLOWER.test(ch) && at > 0 && book.has(current, codePoint))) {
       next = face;
-      for (const candidate of chain) {
+      for (const candidate of RIGHT_TO_LEFT.test(ch) ? [face] : chain) {
         if (book.has(candidate, codePoint)) {
           next = candidate;
           break;
