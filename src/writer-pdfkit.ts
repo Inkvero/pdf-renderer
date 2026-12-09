@@ -30,11 +30,18 @@ const groupByRef = (items: Item[]): Item[][] => {
   const groups: Item[][] = [];
   for (const item of items) {
     const last = groups[groups.length - 1];
-    if (last && sameRef(last[0]!, item)) last.push(item);
+    if (last && !readsOtherwise(item) && !readsOtherwise(last[0]!) && sameRef(last[0]!, item)) last.push(item);
     else groups.push([item]);
   }
   return groups;
 };
+
+/** A tagged run that ends with a hyphen added at a line break: it is a group of its own, read without it. */
+const readsOtherwise = (item: Item): item is Extract<Item, { kind: 'text' }> & { tag: number } =>
+  item.kind === 'text' && item.end === 'hyphen' && 'tag' in item;
+
+/** A soft hyphen: what a hyphen added at a line break is read as, so that the word is read whole. */
+const SOFT_HYPHEN = '\u00AD';
 
 /** Each distinct PNG once, by content, opened in order of first use: the same bytes are embedded once. */
 class Images {
@@ -318,7 +325,9 @@ const draw = (doc: PDFDocument, shared: Shared, item: Item | Shape): void => {
       // With the alphabetic baseline pdfkit puts the baseline exactly at y; no ascent conversion needed.
       doc.font(item.face.key).fontSize(item.size).fillColor(item.color);
       shared.layouts?.install(doc);
-      doc.text(item.text, item.x, item.baseline, { lineBreak: false, features: item.features, baseline: 'alphabetic' });
+      // A line broken at a space ends with that space, which takes no room on the line: the text read
+      // through the tag tree has it between the lines.
+      doc.text(item.end === 'space' ? `${item.text} ` : item.text, item.x, item.baseline, { lineBreak: false, features: item.features, baseline: 'alphabetic' });
       return;
     case 'rect': {
       if (!item.fill && !item.stroke) return;
@@ -508,7 +517,18 @@ export class PdfkitWriter implements Writer {
         const shared: Shared = { images, gradients: new Map(), budget, checkpoint, layouts, transparency };
         for (const group of groupByRef(page.items)) {
           const ref = group[0]!;
-          if ('tag' in ref) {
+          if (readsOtherwise(ref)) {
+            // The text as it is read, without the hyphen of the line break, on a Span of its own under the
+            // paragraph. The text is final here: a page number in it has its digits.
+            checkpoint();
+            const span = doc.struct('Span', { actual: ref.text.slice(0, -1) + SOFT_HYPHEN });
+            elements.get(ref.tag)!.element.add(span);
+            const content = doc.markStructureContent('Span');
+            drawAll(doc, shared, group);
+            doc.endMarkedContent();
+            span.add(content);
+            span.end();
+          } else if ('tag' in ref) {
             const { type, element } = elements.get(ref.tag)!;
             const content = doc.markStructureContent(type);
             drawAll(doc, shared, group);

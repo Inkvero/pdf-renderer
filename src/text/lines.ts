@@ -28,7 +28,17 @@ export interface Line {
   descent: number;
   /** `lineHeight` resolved against the largest font size on the line. */
   height: number;
+  /**
+   * How the line ends when its text is read on, set only on a line with runs: `'space'` when it was broken
+   * at a space (which is not part of any run), `'hyphen'` when the last run ends with a hyphen added at the
+   * break. Absent at a forced line break, after a hyphen of the text itself, inside a word cut at the line
+   * width and at the end of the text.
+   */
+  end?: LineEnd;
 }
+
+/** See `Line.end`. */
+export type LineEnd = 'space' | 'hyphen';
 
 export interface BreakOptions {
   align: 'left' | 'right' | 'center';
@@ -508,6 +518,13 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
       opts.natural && stop - pos > MAX_LINE
         ? makeLine({ pieces: [], width: chunkedWidth(pos, stop) }, maxWidth, opts)
         : makeLine(place(pos, end, hyphen), maxWidth, opts);
+    // The one place that knows how the line ends: whether a hyphen was added, or which characters were
+    // left out between the content and the break.
+    if (line.runs.length > 0) {
+      const left = all.slice(stop, end);
+      if (hyphen) line.end = 'hyphen';
+      else if (end < all.length && left.includes(' ') && !left.includes('\n')) line.end = 'space';
+    }
     lines.push(line);
     ends.push({ start: pos, end, hyphen });
     if (opts.bound) {

@@ -224,7 +224,9 @@ describe('breakLines against the previous line breaking', () => {
       expect(violation(trace, width), `paragraph ${i} at width ${width}`).toBeUndefined();
       const lines = plain(trace.lines) as unknown[];
       const before = plain(referenceBreakLines(runs, width, opts)) as unknown[];
-      const first = lines.findIndex((line, k) => JSON.stringify(line) !== JSON.stringify(before[k]));
+      // How a line ends for a reader of the tag tree is new: the previous line breaking did not say it.
+      const unmarked = (line: unknown): unknown => ({ ...(line as Line), end: undefined });
+      const first = lines.findIndex((line, k) => JSON.stringify(unmarked(line)) !== JSON.stringify(before[k]));
       // Where the two first differ, a no-break group is in play: the previous breaking never cut next to one,
       // and let a group that did not fit a line of its own overflow it.
       const textAt = (list: unknown[], k: number): string => ((list[k] as Line | undefined)?.runs ?? []).map((r) => r.text).join('');

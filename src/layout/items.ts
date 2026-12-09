@@ -5,6 +5,7 @@
 // All lengths are in points; the origin is the top left of the page and y grows downwards.
 
 import type { Face } from '../fonts.ts';
+import type { LineEnd } from '../text/lines.ts';
 
 export type TagType = 'Document' | 'Sect' | 'H1' | 'H2' | 'P' | 'Table' | 'TR' | 'TH' | 'TD' | 'Figure';
 
@@ -39,6 +40,12 @@ export type Item =
        * once the numbers are known. Ignored by the writer.
        */
       line?: TokenLine;
+      /**
+       * On the last run of a line, how the line ends for a reader of the tag tree (see `Line.end`). Not part
+       * of `text`, which stays exactly what is measured: for `'space'` the writer draws one space after the
+       * text, for `'hyphen'` it gives the run the text without the hyphen as its `/ActualText`.
+       */
+      end?: LineEnd;
     } & TagRef)
   | ({
       kind: 'rect';

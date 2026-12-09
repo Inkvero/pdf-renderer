@@ -401,6 +401,13 @@ function layoutText(block: TextBlock, width: number, ctx: LayoutContext): Fragme
         ...ref(),
       });
     }
+    // The end of the line goes on its last drawn run. The space is drawn in that run's font, so the font
+    // must have one.
+    const lastItem = items[items.length - 1];
+    if (line.end && lastItem?.kind === 'text') {
+      if (line.end === 'space') book.assertGlyphs(lastItem.face, ' ');
+      lastItem.end = line.end;
+    }
     const last = index === lines.length - 1;
     const widowOrOrphan = index > 0 && (index === 1 || last);
     return {

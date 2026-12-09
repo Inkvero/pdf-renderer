@@ -228,3 +228,101 @@ export const pdfinfoStructTypes = (pdf: Uint8Array): Promise<string[] | null> =>
       return null;
     }
   });
+
+/** One element as `pdfinfo -struct-text` prints it: its type and, in order, its text pieces and children. */
+interface PopplerNode {
+  type: string;
+  parts: (string | PopplerNode)[];
+}
+
+/**
+ * The text of every paragraph and heading as a reader of the tag tree gets it, in document order, or `null`
+ * when poppler is missing locally. The text of each marked-content sequence comes from
+ * `pdfinfo -struct-text`; poppler prints the glyphs of a `Span` element and not its `/ActualText`, so each
+ * `Span` is replaced by the `/ActualText` that pdf-lib reads from the same element. `spans` lists every
+ * `Span` with both texts.
+ */
+export const structureText = async (
+  pdf: Uint8Array,
+): Promise<{ blocks: { type: string; text: string }[]; spans: { glyphs: string; actual: string }[] } | null> => {
+  const stdout = await withPdfFile(pdf, async (_dir, file) => {
+    try {
+      return (await execFileAsync('pdfinfo', ['-struct-text', file], { maxBuffer: 256 * 1024 * 1024 })).stdout;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      if (process.env.CI) throw new Error('pdfinfo is required in CI: pdfinfo is not available');
+      console.warn('struct: skipping the pdfinfo -struct-text check (pdfinfo is not available)');
+      return null;
+    }
+  });
+  if (stdout === null) return null;
+
+  // The printed tree: two spaces per level; a text piece is a quoted line and may hold line breaks.
+  const top: PopplerNode = { type: '', parts: [] };
+  const stack: { indent: number; node: PopplerNode }[] = [{ indent: -1, node: top }];
+  const lines = stdout.split('\n');
+  for (let i = 0; i < lines.length; i += 1) {
+    let line = lines[i]!;
+    if (line.trim() === '') continue;
+    const indent = /^ */.exec(line)![0].length;
+    const body = line.slice(indent);
+    while (stack[stack.length - 1]!.indent >= indent) stack.pop();
+    const parent = stack[stack.length - 1]!.node;
+    if (body.startsWith('"')) {
+      while (!(line.endsWith('"') && line.length > indent + 1) && i + 1 < lines.length) {
+        i += 1;
+        line += `\n${lines[i]!}`;
+      }
+      parent.parts.push(line.slice(indent + 1, -1));
+    } else {
+      const node: PopplerNode = { type: /^[A-Za-z0-9]+/.exec(body)?.[0] ?? '?', parts: [] };
+      parent.parts.push(node);
+      stack.push({ indent, node });
+    }
+  }
+
+  // The /ActualText of every Span, in the same order (parents before children) as poppler prints them.
+  const doc = await PDFDocument.load(pdf, { updateMetadata: false });
+  const actuals: string[] = [];
+  const collect = (dict: PDFDict): void => {
+    if (text(dict.get(PDFName.of('S'))) === 'Span') {
+      const actual = text(dict.get(PDFName.of('ActualText')));
+      if (actual === undefined) throw new Error('a Span element has no /ActualText');
+      actuals.push(actual);
+    }
+    const kids = doc.context.lookup(dict.get(PDFName.of('K')));
+    for (const kid of kids instanceof PDFArray ? kids.asArray() : kids === undefined ? [] : [kids]) {
+      const value = doc.context.lookup(kid);
+      if (value instanceof PDFDict && text(value.get(PDFName.of('Type'))) !== 'MCR') collect(value);
+    }
+  };
+  const rootDict = doc.catalog.lookupMaybe(PDFName.of('StructTreeRoot'), PDFDict);
+  if (rootDict) collect(rootDict);
+
+  const blocks: { type: string; text: string }[] = [];
+  const spans: { glyphs: string; actual: string }[] = [];
+  let next = 0;
+  const glyphsOf = (node: PopplerNode): string => node.parts.map((part) => (typeof part === 'string' ? part : glyphsOf(part))).join('');
+  const textOf = (node: PopplerNode): string =>
+    node.parts
+      .map((part) => {
+        if (typeof part === 'string') return part;
+        if (part.type !== 'Span') return textOf(part);
+        const actual = actuals[next];
+        if (actual === undefined) throw new Error('poppler prints more Span elements than the file has');
+        next += 1;
+        spans.push({ glyphs: glyphsOf(part), actual });
+        return actual;
+      })
+      .join('');
+  const walk = (node: PopplerNode): void => {
+    if (/^(P|H[1-6])$/.test(node.type)) {
+      blocks.push({ type: node.type, text: textOf(node) });
+      return;
+    }
+    for (const part of node.parts) if (typeof part !== 'string') walk(part);
+  };
+  walk(top);
+  if (next !== actuals.length) throw new Error(`the file has ${actuals.length} Span elements, poppler printed ${next}`);
+  return { blocks, spans };
+};
