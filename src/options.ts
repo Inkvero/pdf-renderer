@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { RenderError } from './errors.ts';
+import { MAX_FALLBACK_FONTS } from './fonts.ts';
 import type { FontInput } from './fonts.ts';
 
 /** The limits of a render; documented on the public `Limits` type. */
@@ -49,6 +50,8 @@ export interface OptionsSnapshot {
   timeoutMs: number | undefined;
   limits: LimitValues;
   fonts: FontInput[];
+  /** The families of the fallback fonts, in order; none twice. */
+  fallbackFonts: string[];
   assets: Record<string, AssetInput>;
   /** The bytes of all fonts and assets, counted against `limits.maxInputBytes`. */
   inputBytes: number;
@@ -78,7 +81,7 @@ const isPlain = (value: unknown): value is Record<string, unknown> => {
 };
 
 /** The fields of the options; any other key is refused, so that a misspelt one cannot drop a bound. */
-const OPTION_KEYS = ['fonts', 'assets', 'signal', 'timeoutMs', 'limits'];
+const OPTION_KEYS = ['fonts', 'fallbackFonts', 'assets', 'signal', 'timeoutMs', 'limits'];
 
 const tooMany = (limit: 'maxFonts' | 'maxAssets', value: number): RenderError =>
   new RenderError('LIMIT_EXCEEDED', `more than ${value} ${limit === 'maxFonts' ? 'fonts' : 'assets'}`, { limit, value });
@@ -204,6 +207,26 @@ function readFonts(value: unknown, budget: ByteBudget): FontInput[] {
   return fonts;
 }
 
+/**
+ * The families of the fallback fonts: absent, or a list of at most `MAX_FALLBACK_FONTS` strings, none twice;
+ * the count is checked before any entry is read. Whether each is a registered family is for the font book.
+ */
+function readFallbackFonts(value: unknown): string[] {
+  if (value === undefined) return [];
+  const length = read('options.fallbackFonts', () => (Array.isArray(value) ? ((value as unknown[]).length as unknown) : undefined));
+  if (typeof length !== 'number' || !Number.isInteger(length) || length < 0) throw invalid('options.fallbackFonts', 'must be a list of font families');
+  if (length > MAX_FALLBACK_FONTS) throw invalid('options.fallbackFonts', `must name at most ${MAX_FALLBACK_FONTS} font families`);
+  const families: string[] = [];
+  for (let i = 0; i < length; i += 1) {
+    const path = `options.fallbackFonts[${i}]`;
+    const family = read(path, () => (value as unknown[])[i]);
+    if (typeof family !== 'string') throw invalid(path, 'must be a string, the family of a registered font');
+    if (families.includes(family)) throw invalid(path, 'is named twice');
+    families.push(family);
+  }
+  return families;
+}
+
 const ASSET_SHAPE = 'must be { type: "png" | "svg", data: Uint8Array }';
 
 const malformedAsset = (name: string): RenderError =>
@@ -242,8 +265,8 @@ function readAssets(value: unknown, budget: ByteBudget): Record<string, AssetInp
 }
 
 /**
- * Refuses keys other than the five options, then reads the options once, in this order: the signal (an aborted one stops here with `ABORTED`), the time
- * limit, the limits, then the fonts and the assets, whose counts are bounded before any entry is read and
+ * Refuses keys other than the six options, then reads the options once, in this order: the signal (an aborted one stops here with `ABORTED`), the time
+ * limit, the limits, then the fonts, the fallback font families and the assets, whose counts are bounded before any entry is read and
  * whose bytes are counted against `maxInputBytes` before they are copied. Nothing after this reads the
  * caller's objects again, except `signal.aborted`. Whatever cannot be read is `DOCUMENT_INVALID` with the
  * path of the field.
@@ -261,8 +284,9 @@ export function readOptions(options: unknown): OptionsSnapshot {
   const limits = readLimits(read('options.limits', () => o.limits));
   const budget: ByteBudget = { used: 0, max: limits.maxInputBytes };
   const fonts = readFonts(read('options.fonts', () => o.fonts), budget);
+  const fallbackFonts = readFallbackFonts(read('options.fallbackFonts', () => o.fallbackFonts));
   const assets = readAssets(read('options.assets', () => o.assets), budget);
-  return { signal, timeoutMs, limits, fonts, assets, inputBytes: budget.used };
+  return { signal, timeoutMs, limits, fonts, fallbackFonts, assets, inputBytes: budget.used };
 }
 
 /** What `checkAsset` takes from its caller: the bytes, copied, and its three options. */

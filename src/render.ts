@@ -93,6 +93,12 @@ export interface Limits {
 export interface RenderOptions {
   /** At most 64; more is `LIMIT_EXCEEDED` with `{ limit: 'maxFonts', value: 64 }`. The bytes are copied. */
   fonts: FontInput[];
+  /**
+   * Families of `fonts`, in order, that a character is drawn from when the font of its text has no glyph
+   * for it: the first that has it. At most 8, none twice, each with a face of weight 400 and style normal,
+   * and a space in every face; anything else is `DOCUMENT_INVALID`. Without it, nothing falls back.
+   */
+  fallbackFonts?: string[];
   /** At most 256; more is `LIMIT_EXCEEDED` with `{ limit: 'maxAssets', value: 256 }`. The bytes are copied. */
   assets?: Record<string, { type: 'png' | 'svg'; data: Uint8Array }>;
   signal?: AbortSignal;
@@ -212,13 +218,13 @@ export async function render(document: DocumentNode, options: RenderOptions): Pr
 async function renderDocument(document: unknown, options: RenderOptions): Promise<RenderResult> {
   const started = performance.now();
   // The caller's objects are read here, once; everything after works on this copy (except `signal.aborted`).
-  const { signal, timeoutMs, limits, fonts, assets: assetInput, inputBytes } = readOptions(options);
+  const { signal, timeoutMs, limits, fonts, fallbackFonts, assets: assetInput, inputBytes } = readOptions(options);
   const guard = createGuard({ signal, timeoutMs, started });
 
   // The size check bounds everything after it, so it runs before the tree is validated or anything is read.
   const input = readInput(document, inputBytes, limits.maxInputBytes, guard.checkpoint);
   const doc = checkTree(input.document, { checkpoint: guard.checkpoint });
-  const book = new FontBook(fonts, { checkpoint: guard.checkpoint, maxShapedCharacters: limits.maxShapedCharacters });
+  const book = new FontBook(fonts, { checkpoint: guard.checkpoint, maxShapedCharacters: limits.maxShapedCharacters, fallbackFonts });
   const assets = await resolveAssets(assetInput, guard, limits);
   // Glyphs are checked as text is laid out, on exactly the text that is drawn.
   const ctx = createLayoutContext(doc, book, {

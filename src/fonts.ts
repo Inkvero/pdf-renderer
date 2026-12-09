@@ -84,7 +84,15 @@ export interface FontBookOptions {
    * @internal
    */
   maxShapedCharacters?: number;
+  /**
+   * The families of the fallback fonts, in order, as `readOptions` read them: at most `MAX_FALLBACK_FONTS`
+   * strings, none twice.
+   */
+  fallbackFonts?: readonly string[];
 }
+
+/** The most fallback font families a render takes. */
+export const MAX_FALLBACK_FONTS = 8;
 
 /**
  * Registered faces, with measuring and glyph checks. Remembers the widths it has measured, so the same
@@ -93,6 +101,10 @@ export interface FontBookOptions {
  */
 export class FontBook {
   readonly #faces = new Map<string, Face>();
+  /** Family, weight and style of each face. */
+  readonly #names = new Map<Face, { family: string; weight: number; italic: boolean }>();
+  readonly #fallbacks: readonly string[];
+  readonly #chains = new Map<Face, readonly Face[]>();
   /**
    * Widths by face (its number in `#faceIds`), size, features and visible text, in two generations: new
    * widths go into `#recent`; when its keys pass half the bound it becomes `#older` and the old `#older` is
@@ -124,14 +136,53 @@ export class FontBook {
       }
       const font = parse(input);
       const upem = font.unitsPerEm;
-      this.#faces.set(key, {
+      const face: Face = {
         key,
         data: input.data,
         ascent: (size) => (font.ascent / upem) * size,
         descent: (size) => (Math.abs(font.descent) / upem) * size,
         _font: font,
-      });
+      };
+      this.#faces.set(key, face);
+      this.#names.set(face, { family: input.family, weight: input.weight, italic: input.style === 'italic' });
     }
+    this.#fallbacks = [...(options.fallbackFonts ?? [])];
+    this.#fallbacks.forEach((family, index) => {
+      options.checkpoint?.();
+      const path = `options.fallbackFonts[${index}]`;
+      const refuse = (reason: string): RenderError =>
+        new RenderError('DOCUMENT_INVALID', `${path}: fallback font "${family}" ${reason}`, { path, family, reason });
+      const faces = [...this.#names].filter(([, name]) => name.family === family).map(([face]) => face);
+      if (faces.length === 0) throw refuse('is not a registered font family');
+      if (!this.#faces.has(keyOf(family, 400, false))) throw refuse('has no face of weight 400 and style normal');
+      // A line broken at a space ends with a space drawn in the face of its last run.
+      for (const face of faces) if (!this.has(face, 0x20)) throw refuse(`has no space character in ${face.key}`);
+    });
+  }
+
+  /**
+   * The faces a character of a run in `face` may be drawn in, in order: `face`, then for each fallback
+   * family its face of the same weight and style or, without one, its face of weight 400 and style normal.
+   * No face is in it twice; without fallback fonts it is `face` alone.
+   */
+  chain(face: Face): readonly Face[] {
+    const known = this.#chains.get(face);
+    if (known) return known;
+    const chain = [face];
+    const name = this.#names.get(face);
+    if (name) {
+      for (const family of this.#fallbacks) {
+        const next = this.#faces.get(keyOf(family, name.weight, name.italic)) ?? this.#faces.get(keyOf(family, 400, false));
+        if (next && !chain.includes(next)) chain.push(next);
+      }
+    }
+    this.#chains.set(face, chain);
+    return chain;
+  }
+
+  /** Whether the face has a glyph for the code point. */
+  has(face: Face, codePoint: number): boolean {
+    return (face._font as Font).glyphForCodePoint(codePoint).id !== 0;
   }
 
   face(family: string, weight: number, italic: boolean): Face {
