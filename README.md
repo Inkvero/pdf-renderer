@@ -57,7 +57,7 @@ Any other key is refused, symbol and non-enumerable keys included, so a misspelt
 ## What it does
 
 - **Blocks:** headings (two levels), paragraphs, tables, grids, boxes, lines, checkboxes, PNG and SVG images, QR codes, placed blocks at a fixed position, groups, sections, page breaks and spacers.
-- **Text:** font, size, weight, italic, colour, line height, OpenType features (tabular figures, for example), language; left, right or centred lines; hyphenation for German, English, Turkish and Bosnian; page numbers and the page count anywhere in the text.
+- **Text:** font, size, weight, italic, colour, line height, OpenType features (tabular figures, for example), language; left, right or centred lines; hyphenation for German, English, Turkish and Bosnian; page numbers and the page count anywhere in the text; fallback fonts for characters the font of the text lacks.
 - **Pages:** any page size and margins, headers and footers (a different one on the first page if you like), widow and orphan control, keeps, table header rows repeated on every page, the last rows of a table kept together, and table rows that continue on the next page.
 - **Accessibility:** a tag tree that follows the content, alt text for images and QR codes, the language of the document and of sections in other languages.
 
@@ -70,7 +70,7 @@ Every node of the document tree is described in [docs/document-tree.md](docs/doc
 - No PDF/A-3 with embedded files, no PDF/UA claim, no watermarks, links or bookmarks.
 - It does not work on existing PDFs (merging, stamping) and does not turn pages into images.
 - Scripts: left-to-right scripts that need no reordering or complex shaping, such as Latin, Greek and Cyrillic. Right-to-left and bidirectional text, CJK line breaking and Indic scripts are not supported.
-- Fonts: static TrueType or OpenType files only. Variable fonts are refused. A weight or style with no registered face is an error; it is never synthesised.
+- Fonts: static TrueType or OpenType files only. Variable fonts are refused. A weight or style with no registered face is an error; it is never synthesised. A character the font of its text lacks is an error too, unless a [fallback font](docs/render.md#fallback-fonts) has it.
 - Hyphenation is off by default, and only for the four languages above.
 
 ## Known limits

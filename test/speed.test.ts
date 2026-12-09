@@ -573,4 +573,35 @@ describe('writer with and without the layout memory', () => {
     expect(on.layouts).toBeGreaterThan(0);
     expect(on.layouts * 2).toBeLessThan(off.layouts);
   });
+
+  it('lays out each drawn text once too when every line changes font for a fallback character', async () => {
+    // U+2610 is in DejaVu Sans Mono only: each row draws Inter, the fallback face and Inter again.
+    const mixed = {
+      ...document,
+      content: Array.from({ length: 60 }, (_, i) => paragraph([`\u2610 ${randomWords(3, random(40 + i))} \u2610 ${i}`])),
+    };
+    const write = async (reuseLayouts: boolean): Promise<{ pdf: Uint8Array; layouts: number; texts: number; faces: number }> => {
+      const fresh = new FontBook(fontsOf(), { fallbackFonts: ['Mono'] });
+      const doc = validateDocument(structuredClone(mixed));
+      const laidOut = paginate(doc, createLayoutContext(doc, fresh));
+      const items = laidOut.pages.flatMap((page) => page.items).filter((item) => item.kind === 'text');
+      const proto = Object.getPrototypeOf(fresh.face('Inter', 400, false)._font) as { layout: (...args: unknown[]) => unknown };
+      const original = proto.layout;
+      let layouts = 0;
+      const spy = vi.spyOn(proto, 'layout').mockImplementation(function (this: unknown, ...args: unknown[]) {
+        layouts += 1;
+        return original.apply(this, args);
+      });
+      const pdf = await new PdfkitWriter({ reuseLayouts }).write(laidOut, { title: 't', author: 'a', lang: 'de', creationDate: '2026-12-01', producer: 'p' });
+      spy.mockRestore();
+      return { pdf, layouts, texts: items.length, faces: new Set(items.map((item) => item.face.key)).size };
+    };
+    const on = await write(true);
+    const off = await write(false);
+    expect(on.faces).toBeGreaterThan(1);
+    expect(Buffer.from(on.pdf).equals(Buffer.from(off.pdf))).toBe(true);
+    // A change of font between two texts forgets nothing: each font remembers its own last layout.
+    expect(on.layouts * 2).toBeLessThan(off.layouts);
+    expect(on.layouts).toBeLessThanOrEqual(on.texts * 1.5);
+  });
 });

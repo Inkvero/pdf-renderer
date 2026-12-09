@@ -39,6 +39,7 @@ These cannot be changed:
 | --- | --- |
 | At most 64 fonts per render | `LIMIT_EXCEEDED`, `{ limit: 'maxFonts', value: 64 }` |
 | At most 256 assets per render | `LIMIT_EXCEEDED`, `{ limit: 'maxAssets', value: 256 }` |
+| At most 8 fallback font families per render | `DOCUMENT_INVALID`, with the path `options.fallbackFonts` |
 | Lengths, font sizes, counts, strings and language tags of the document tree within the bounds listed in [document-tree.md](document-tree.md#bounds) | `DOCUMENT_INVALID` |
 | QR code modules of at least 0.1 point | `DOCUMENT_INVALID`, with the path of the QR code's `size` |
 | Blocks nested at most 64 levels deep | `DOCUMENT_INVALID` |
@@ -68,7 +69,7 @@ Long documents are slow (see the timings in the [README](../README.md#timings)).
 | Code | When | `details` |
 | --- | --- | --- |
 | `DOCUMENT_INVALID` | The document tree or the options are malformed or outside their bounds, or the options have an unknown key; a font cannot be read, is a variable font or a collection, or is registered twice; no face is registered for a family, weight and style that the text uses; a QR payload cannot be encoded, or its modules would be smaller than 0.1 point. | `path`: in the tree relative to the document (`meta.title`, `content[0].rows[1][0]`, `page.header.content[0]`), in the options starting with `options.` (`options.limits.maxPages`, `options.fonts[0].data`, `options.assets.logo.data`, `options.timeoutMs`, `options.signal`). `family` and `reason` for a font file; `family`, `weight` and `italic` for a missing face. |
-| `MISSING_GLYPH` | A character that is drawn is not in the font used for it. | `char` (for example `U+20AC`) and `font` (for example `Inter-400-normal`). |
+| `MISSING_GLYPH` | A character that is drawn is not in the font of its text, nor in any of the [fallback fonts](render.md#fallback-fonts). | `char` (for example `U+20AC`) and `font`, the face of the text (for example `Inter-400-normal`). |
 | `ASSET_INVALID` | An asset is malformed, outside the accepted PNG or SVG subset, over `maxImagePixels`, or named by an image but not passed; or an SVG drawing is too large or too small for the image block that places it. | `asset` and `reason`; for an SVG refused where it is placed, also the `path` of the image block; for an SVG refused for a filter, live text or a blend mode, also `feature` (see [Refusals with a feature](#refusals-with-a-feature)). |
 | `LIMIT_EXCEEDED` | A limit or a fixed bound is passed. | `limit` (a field of `Limits`, or `maxFonts` or `maxAssets`) and `value`. |
 | `TIMEOUT` | The render took longer than `timeoutMs`. | `timeoutMs`. |

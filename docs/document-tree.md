@@ -138,7 +138,7 @@ The `content` of a paragraph or heading, and the `label` of a checkbox, is a lis
 | `{ pageNumber: true }` | `pageNumber()` | The number of the page it is drawn on. |
 | `{ pageCount: true }` | `pageCount()` | The number of pages of the document. |
 
-A newline (`\n`) in a text starts a new line. A tab becomes a space, and the other control characters below U+0020 are removed. DEL (U+007F) and the C1 control characters (U+0080 to U+009F) are not removed; fonts usually have no glyph for them, so they give `MISSING_GLYPH`. A soft hyphen (U+00AD) is a place where a word may break, with a hyphen drawn when it does (a soft hyphen at the very end of the text draws nothing); a no-break space (U+00A0) joins two words. Every character must be in the font used for it, or the render fails with `MISSING_GLYPH`.
+A newline (`\n`) in a text starts a new line. A tab becomes a space, and the other control characters below U+0020 are removed. DEL (U+007F) and the C1 control characters (U+0080 to U+009F) are not removed; fonts usually have no glyph for them, so they give `MISSING_GLYPH`. A soft hyphen (U+00AD) is a place where a word may break, with a hyphen drawn when it does (a soft hyphen at the very end of the text draws nothing); a no-break space (U+00A0) joins two words. Every character must be in the font used for it or in one of the [fallback fonts](render.md#fallback-fonts) of the render, or the render fails with `MISSING_GLYPH`.
 
 Page numbers and counts are measured with a placeholder of three digits while lines are broken, and drawn with the real numbers once the page count is known. They work in the page body as well as in headers and footers.
 

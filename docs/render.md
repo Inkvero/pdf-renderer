@@ -11,19 +11,43 @@ const document = validateDocument(JSON.parse(await readFile('statement.json', 'u
 const result = await render(document, { fonts });
 ```
 
-`options` is a plain object with the fields below (type `RenderOptions`); any other key, symbol and non-enumerable keys included, is refused with `DOCUMENT_INVALID` and the path `options.<key>` (a symbol is named as `Symbol(description)`), so a misspelt option cannot be ignored silently. Every problem in the options is reported with a path that starts with `options.`, for example `options.fonts[0].data`, `options.assets.logo.data`, `options.limits.maxPages`, `options.timeoutMs` or `options.signal`.
+`options` is a plain object with the fields below (type `RenderOptions`); any other key, symbol and non-enumerable keys included, is refused with `DOCUMENT_INVALID` and the path `options.<key>` (a symbol is named as `Symbol(description)`), so a misspelt option cannot be ignored silently. Every problem in the options is reported with a path that starts with `options.`, for example `options.fonts[0].data`, `options.fallbackFonts[1]`, `options.assets.logo.data`, `options.limits.maxPages`, `options.timeoutMs` or `options.signal`.
 
 ## Options
 
 | Field | Type | Description |
 | --- | --- | --- |
 | `fonts` | `FontInput[]`, required | The font faces the text uses, each `{ family, weight, style, data }`: `family` a name of your choice, used as `font` in styles; `weight` `400`, `600` or `700`; `style` `'normal'` or `'italic'`; `data` the bytes of a static TrueType or OpenType file as a `Uint8Array` (a Node `Buffer` works). At most 64. Variable fonts and font collections are refused, and so is the same family, weight and style twice. |
+| `fallbackFonts` | `string[]`, optional | Families of `fonts`, in order, to draw a character from when the font of its text has no glyph for it. At most 8, none twice; each needs a face of weight `400` and style `'normal'`, and every face of such a family needs a space character. See [Fallback fonts](#fallback-fonts). |
 | `assets` | object, optional | The images that `image` blocks name, each `name: { type, data }`: `type` `'png'` or `'svg'`, `data` the file's bytes as a `Uint8Array`. At most 256. Every asset passed is checked, used or not. Which files are accepted: [limits.md](limits.md#png). |
 | `limits` | `Partial<Limits>`, optional | Changes to the default limits, for example `{ maxPages: 20 }`. See [limits.md](limits.md#limits). |
 | `timeoutMs` | number, optional | A time limit in milliseconds, a finite number greater than 0. Past it, the render rejects with `TIMEOUT`. It measures wall time: renders running at the same time share one thread, so each one's time limit also counts the turns the others take (see [limits.md](limits.md#time-limit-and-abort)). |
 | `signal` | `AbortSignal`, optional | Aborting it stops the render with `ABORTED`; an already aborted signal stops it before any work. |
 
 The options, the fonts and the assets are read once, at the start of a render, and the bytes are copied; changing them afterwards has no effect on the render.
+
+## Fallback fonts
+
+Text is drawn in the font its style names. With `fallbackFonts`, a character that font has no glyph for is drawn from the first fallback family that has one:
+
+```ts
+const result = await render(document, {
+  fonts: [...inter, { family: 'Symbols', weight: 400, style: 'normal', data: symbols }],
+  fallbackFonts: ['Symbols'],
+});
+```
+
+- The order of a character's fonts is: the face of its text, then each fallback family in the order given. From a fallback family the face of the same weight and style is taken, or, when the family has none, its face of weight 400 and style normal. Weight and style are never synthesised.
+- The choice is made for each character. Neighbouring characters in the same face are drawn together, so text that needs no fallback is measured, broken into lines and drawn exactly as without the option: a document in which no character falls back has the same bytes, and a fallback font that is never used is not embedded.
+- A combining mark or a variation selector stays in the face of the character before it when that face has it. Soft hyphens, zero-width characters and newlines have no glyph and stay where the character before them is.
+- A character that no face in the order has still fails with `MISSING_GLYPH`; `font` in its details is the face of the text, not a fallback face.
+- Page numbers and page counts are always drawn in the face of their text.
+- No hyphen is added at a line break after a character from a fallback face that has no hyphen-minus (U+002D), as many symbol fonts have none: neither at a soft hyphen nor by hyphenation. The word then breaks at another place or, when nothing else fits, where it reaches the edge.
+- A character from a fallback font sits on the baseline of its line with its own font's shapes: it may look lighter, heavier or wider than its neighbours. There is no kerning between characters of different fonts.
+- Each stretch of text in another face is one more item against `maxItems`.
+- Fallback fonts do not add scripts: right-to-left and bidirectional text and the other scripts listed in the README stay unsupported, whatever fonts are registered.
+
+What is refused, with `DOCUMENT_INVALID` and the path `options.fallbackFonts` or `options.fallbackFonts[i]`: a value that is not an array, more than 8 entries (checked before any entry is read), an entry that is not a string, a family named twice, a family with no registered font, a family without a face of weight 400 and style normal, and a family with a face that has no space character.
 
 Loading a PNG and an SVG and using them in `image` blocks:
 
