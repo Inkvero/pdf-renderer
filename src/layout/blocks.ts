@@ -136,6 +136,8 @@ export const onOnePage = (ctx: LayoutContext, path: string): LayoutContext =>
 export interface Budget {
   items: number;
   segments: number;
+  /** The limit `items` is charged against. */
+  maxItems: number;
 }
 
 /**
@@ -150,7 +152,7 @@ export function createLayoutContext(
   const tags: TagNode[] = [{ id: 0, type: 'Document', parent: null, lang: doc.meta.lang }];
   const maxItems = options.limits?.maxItems ?? Infinity;
   const maxSegments = options.limits?.maxPathSegments ?? Infinity;
-  const budget: Budget = { items: 0, segments: 0 };
+  const budget: Budget = { items: 0, segments: 0, maxItems };
   const charge = (items: number, segments = 0): void => {
     budget.items += items;
     if (budget.items > maxItems) {
@@ -326,6 +328,14 @@ const faceOf = (book: FontBook, style: ResolvedStyle) => book.face(style.font, s
 function runsOf(block: TextBlock, ctx: LayoutContext): Run[] {
   const { book } = ctx;
   const blockStyle = resolveStyle(ctx.style, block);
+  // With fallback fonts, the texts of one block are cut into at most `maxItems` pieces: nearly every piece
+  // becomes an item or more, so a block of more could not be drawn anyway, and the bound holds before the
+  // pieces are made, not after the lines are.
+  const { maxItems } = ctx.budget;
+  const pieceLimit = {
+    left: maxItems,
+    fail: () => new RenderError('LIMIT_EXCEEDED', `the document needs more than ${maxItems} items`, { limit: 'maxItems', value: maxItems }),
+  };
   return block.content.flatMap((inline): Run[] => {
     const style = typeof inline === 'object' && 'text' in inline ? resolveStyle(ctx.style, block, inline) : blockStyle;
     const run = { face: faceOf(book, style), size: style.size, color: style.color, features: style.features, lang: style.lang };
@@ -335,7 +345,7 @@ function runsOf(block: TextBlock, ctx: LayoutContext): Run[] {
     // Without fallback fonts the run is as it always was. With them, this is the one place a character
     // gets the face it is drawn in.
     if (book.chain(run.face).length === 1) return [{ ...run, text }];
-    const pieces = splitByFace(book, run.face, text, ctx.checkpoint);
+    const pieces = splitByFace(book, run.face, text, ctx.checkpoint, pieceLimit);
     if (pieces.length === 0) return [{ ...run, text }];
     return pieces.map((piece) => ({ ...run, ...piece }));
   });

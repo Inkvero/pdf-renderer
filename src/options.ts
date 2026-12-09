@@ -266,7 +266,7 @@ function readAssets(value: unknown, budget: ByteBudget): Record<string, AssetInp
 
 /**
  * Refuses keys other than the six options, then reads the options once, in this order: the signal (an aborted one stops here with `ABORTED`), the time
- * limit, the limits, then the fonts and the assets, whose counts are bounded before any entry is read and
+ * limit, the limits, then the fonts, the fallback font families and the assets, whose counts are bounded before any entry is read and
  * whose bytes are counted against `maxInputBytes` before they are copied. Nothing after this reads the
  * caller's objects again, except `signal.aborted`. Whatever cannot be read is `DOCUMENT_INVALID` with the
  * path of the field.

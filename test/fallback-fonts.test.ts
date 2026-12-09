@@ -172,6 +172,33 @@ describe('splitByFace', () => {
     expect(split('a\u05d0\ufb1d\u{1e900}b')).toEqual([[I, 'a\u05d0\ufb1d\u{1e900}b']]);
   });
 
+  it('takes no right-to-left mark from a fallback face either, though the character before it is drawn there', () => {
+    // U+0615 and U+064B are Arabic marks DejaVu Sans Mono has: kept with the box, the piece would be shaped
+    // from right to left.
+    expect(book.has(book.face(MONO, 400, false), 0x615)).toBe(true);
+    expect(/\p{M}/u.test('\u0615')).toBe(true);
+    expect(split(`${BOX}\u0615\u064b${BOX}`)).toEqual([[M, BOX], [I, '\u0615\u064b'], [M, BOX]]);
+    expect(split(`${BOX}\u05b0`)).toEqual([[M, BOX], [I, '\u05b0']]);
+  });
+
+  it('takes no direction mark or other ignorable character from a fallback face', () => {
+    // Even after a character drawn there, and CGJ (U+034F) though it is a mark.
+    for (const ch of ['\u200e', '\u200f', '\u202b', '\u202e', '\u2067', '\ufeff', '\u034f', '\u061c', '\u180e']) {
+      const got = split(`${BOX}${ch}${BOX}`);
+      expect(got.filter(([, piece]) => piece.includes(ch)).map(([key]) => key), ch.codePointAt(0)!.toString(16)).toEqual([I]);
+    }
+  });
+
+  it('stops at the limit of pieces before it makes the next one', () => {
+    const fail = (): Error => new Error('too many');
+    const limit = { left: 3, fail };
+    expect(splitByFace(book, face, `a${BOX}a`, undefined, limit)).toHaveLength(3);
+    expect(limit.left).toBe(0);
+    expect(() => splitByFace(book, face, `a${BOX}`.repeat(50_000), undefined, { left: 3, fail })).toThrow('too many');
+    // Text in one face is one piece whatever its length.
+    expect(splitByFace(book, face, 'a'.repeat(50_000), undefined, { left: 1, fail })).toHaveLength(1);
+  });
+
   it('keeps a mark with the character before it when that face has the mark', () => {
     // Both faces have U+0301: it stays with the box, though Inter comes first in the chain.
     expect(split(`${BOX}́a`)).toEqual([[M, `${BOX}́`], [I, 'a']]);
@@ -242,6 +269,18 @@ describe('layout with fallback fonts', () => {
     const error = await errorOf(() => render(documentOf([paragraph([`${BOX} \u0627`])]), { fonts, fallbackFonts: [MONO] }));
     expect(error.code).toBe('MISSING_GLYPH');
     expect(error.details).toEqual({ char: 'U+0627', font: 'Inter-400-normal' });
+  });
+
+  it('refuses a paragraph cut into more pieces than maxItems before it is laid out', async () => {
+    const many = `a${BOX}`.repeat(300);
+    const error = await errorOf(() => render(documentOf([paragraph([many])]), { fonts, fallbackFonts: [MONO], limits: { maxItems: 500 } }));
+    expect(error.code).toBe('LIMIT_EXCEEDED');
+    expect(error.details).toEqual({ limit: 'maxItems', value: 500 });
+    // Two texts of one paragraph share the bound; the same text without fallback fonts is not cut at all.
+    const split = await errorOf(() => render(documentOf([paragraph([`a${BOX}`.repeat(150), text(`a${BOX}`.repeat(150), { weight: 700 })])]), { fonts, fallbackFonts: [MONO], limits: { maxItems: 500 } }));
+    expect(split.details).toEqual({ limit: 'maxItems', value: 500 });
+    await render(documentOf([paragraph(['ab'.repeat(300)])]), { fonts, fallbackFonts: [MONO], limits: { maxItems: 500 } });
+    await render(documentOf([paragraph([`a${BOX}`.repeat(100)])]), { fonts, fallbackFonts: [MONO], limits: { maxItems: 500 } });
   });
 
   it('reads through the tag tree as the source text', async (ctx) => {
