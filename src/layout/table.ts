@@ -120,7 +120,7 @@ function columnGeometry(
 function rightEdge(item: Item | Shape, book: FontBook): number {
   switch (item.kind) {
     case 'text':
-      return item.x + book.measure(item.face, item.text, item.size, item.features);
+      return item.x + book.measure(item.face, item.text, item.size, item.features, item.shaping);
     case 'rect':
     case 'png':
       return item.x + item.width;

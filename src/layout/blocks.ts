@@ -5,7 +5,8 @@ import { RenderError } from '../errors.ts';
 import type { FontBook } from '../fonts.ts';
 import { multiply } from '../path.ts';
 import { qrRects } from '../qr.ts';
-import { splitByFace } from '../text/faces.ts';
+import { bidiRuns } from '../text/bidi-runs.ts';
+import { needsBidi, splitByFace } from '../text/faces.ts';
 import { breakLines, MAX_LINE } from '../text/lines.ts';
 import type { TextBound } from '../text/lines.ts';
 import type { Run } from '../text/lines.ts';
@@ -351,6 +352,15 @@ function runsOf(block: TextBlock, ctx: LayoutContext): Run[] {
     left: maxItems,
     fail: () => new RenderError('LIMIT_EXCEEDED', `the document needs more than ${maxItems} items`, { limit: 'maxItems', value: maxItems }),
   };
+  // A paragraph with right-to-left text is cut by its levels and scripts as well (see `bidiRuns`); every other
+  // paragraph as it always was.
+  const styled = block.content.map((inline): Run => {
+    const style = typeof inline === 'object' && 'text' in inline ? resolveStyle(ctx.style, block, inline) : blockStyle;
+    const run = { face: faceOf(book, style), size: style.size, color: style.color, features: style.features, lang: style.lang };
+    if (typeof inline === 'object' && !('text' in inline)) return { ...run, text: '', token: 'pageNumber' in inline ? 'pageNumber' : 'pageCount' };
+    return { ...run, text: book.cleanText(typeof inline === 'string' ? inline : inline.text) };
+  });
+  if (needsBidi(styled.map((run) => run.text).join(''))) return bidiRuns(styled, book, ctx.path, ctx.checkpoint, pieceLimit);
   return block.content.flatMap((inline): Run[] => {
     const style = typeof inline === 'object' && 'text' in inline ? resolveStyle(ctx.style, block, inline) : blockStyle;
     const run = { face: faceOf(book, style), size: style.size, color: style.color, features: style.features, lang: style.lang };
@@ -383,7 +393,7 @@ function layoutText(block: TextBlock, width: number, ctx: LayoutContext): Fragme
    * first, as it is when the whole paragraph is laid out before its height counts.
    */
   const missingGlyphFirst = (all: Run[], { fail }: { fail: () => Error }): Error => {
-    for (const run of all) book.assertGlyphs(run.face, run.token ? DIGITS : book.visibleText(run.text).replace(/\n/g, ''));
+    for (const run of all) book.assertGlyphs(run.face, run.token ? DIGITS : (run.shaping ? book.drawnText(run.text, run.shaping) : book.visibleText(run.text)).replace(/\n/g, ''));
     return fail();
   };
   const lines = breakLines(runs, width, {
@@ -414,6 +424,8 @@ function layoutText(block: TextBlock, width: number, ctx: LayoutContext): Fragme
       ? { align: style.align, width }
       : undefined;
     const items: Item[] = [];
+    // The runs of a line of a paragraph with right-to-left text share its text as typed, for the tag tree.
+    const logical = line.logical === undefined ? undefined : { text: line.logical };
     for (const run of line.runs) {
       if (run.text === '') continue;
       // Exactly the text that is drawn; a page token may show any digits.
@@ -428,6 +440,8 @@ function layoutText(block: TextBlock, width: number, ctx: LayoutContext): Fragme
         size: run.size,
         color: run.color,
         features: run.features,
+        ...(run.shaping ? { shaping: run.shaping } : {}),
+        ...(logical ? { logical } : {}),
         ...(run.token ? { token: run.token } : {}),
         ...(tokenLine ? { line: tokenLine } : {}),
         ...ref(),

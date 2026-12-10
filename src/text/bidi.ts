@@ -49,7 +49,7 @@ const ISOLATE = /[\u2066-\u2069]/;
  * Characters that rule X9 removes: the embedding and override characters LRE, RLE, PDF, LRO and RLO, and the
  * characters of class BN this library lets through (soft hyphen, zero-width space, joiners, word joiner).
  */
-export const REMOVED_BY_X9 = /[\u202a-\u202e\u00ad\u200b-\u200d\u2060\ufeff]/;
+export const REMOVED_BY_X9: RegExp = /[\u202a-\u202e\u00ad\u200b-\u200d\u2060\ufeff]/;
 
 /**
  * Rule L1 for the line [start, end) of `text`: its levels, with the level of every segment or paragraph

@@ -133,7 +133,7 @@ describe('the order of a line with right-to-left text', () => {
       await render(document, { fonts });
       await render(documentOf([paragraph(['Gr\u00f6\u00dfe 12 m\u00b2 (gepr\u00fcft) \u2192 fertig, 01.11.2026, 1.234,56 \u20ac'])]), { fonts: FONTS, fallbackFonts: FALLBACK });
       expect(calls).toBe(0);
-      await render(documentOf([paragraph(['Kunde: \u05d3\u05d5\u05d3'])]), { fonts: FONTS, fallbackFonts: FALLBACK });
+      await render(documentOf([paragraph([textOf(byName('L01'))])]), { fonts: FONTS, fallbackFonts: FALLBACK });
       expect(calls).toBe(1);
     } finally {
       useParagraphLevels(before);
@@ -146,7 +146,9 @@ describe('the order of a line with right-to-left text', () => {
         const family = (item: TextItem): string => item.face.key.replace(/-\d+-(normal|italic)$/, '');
         for (let i = 1; i < line.length; i += 1) {
           const [a, b] = [line[i - 1]!, line[i]!];
-          if (a.shaping?.script && a.shaping.script === b.shaping?.script && a.shaping.level === b.shaping.level) {
+          // Letters of one stretch: a punctuation mark or digit the face lacks may come from another font.
+          const letters = (item: TextItem): boolean => /[\p{Script=Hebrew}\p{Script=Arabic}]/u.test(item.text.replace(/[\u0600-\u0605\u060c\u061b\u061f\u0640\u0660-\u066d]/g, ''));
+          if (a.shaping?.script && a.shaping.script === b.shaping?.script && a.shaping.level === b.shaping.level && letters(a) && letters(b)) {
             expect(family(b), `${sample.name}`).toBe(family(a));
           }
         }
@@ -162,13 +164,14 @@ describe('Arabic joining', () => {
     const runs: string[][] = [];
     let previous: TextItem | undefined;
     for (const item of line) {
-      const arabic = item.shaping?.script === 'arab' && item.shaping.direction === 'rtl';
+      // Drawn in the Arabic font: a character it lacks (a plus sign, a square bracket) is drawn from another font.
+      const arabic = item.shaping?.script === 'arab' && item.shaping.direction === 'rtl' && item.face.key.startsWith(ARABIC);
       if (!arabic) {
         previous = undefined;
         continue;
       }
       const names = book.shape(item.face, item.text, item.features, item.shaping!).glyphs.map((glyph) => glyph.name);
-      if (previous && previous.shaping!.level === item.shaping!.level) runs[runs.length - 1]!.unshift(...names);
+      if (previous && previous.shaping!.level === item.shaping!.level) runs[runs.length - 1]!.push(...names);
       else runs.push(names);
       previous = item;
     }
@@ -196,17 +199,18 @@ describe('Arabic joining', () => {
   it('joins across a change of style inside a word, cut where it was typed', () => {
     const items = textItems(layOut([paragraph(['Kundin: ', text('\u0641\u0627\u0637', { weight: 700 }), '\u0645\u0629'])]));
     const arabic = items.filter((item) => item.shaping?.script === 'arab');
+    // In the order they are shown: the regular end of the word on the left, its bold start on the right.
     expect(arabic.map((item) => [item.face.key, item.text])).toEqual([
-      [`${ARABIC}-700-normal`, '\u0641\u0627\u0637'],
       [`${ARABIC}-400-normal`, '\u0645\u0629'],
+      [`${ARABIC}-700-normal`, '\u0641\u0627\u0637'],
     ]);
-    expect(arabic[0]!.shaping).toMatchObject({ joinAfter: true });
-    expect(arabic[1]!.shaping).toMatchObject({ joinBefore: true });
+    expect(arabic[0]!.shaping).toMatchObject({ joinBefore: true });
+    expect(arabic[1]!.shaping).toMatchObject({ joinAfter: true });
   });
 
   it('draws bold Arabic from the regular face when the fallback family has no bold face', () => {
     const regularOnly = new FontBook(FONTS.filter((font) => !(font.family === ARABIC && font.weight === 700)), { fallbackFonts: FALLBACK });
-    const items = textItems(layOut([paragraph([text('Fett \u0645\u0631\u062d\u0628\u0627', { weight: 700 })])], regularOnly));
+    const items = textItems(layOut([blockOf(byName('T-bold-arabic'), 'paragraph')], regularOnly));
     expect(items.filter((item) => item.shaping?.script === 'arab').map((item) => item.face.key)).toEqual([`${ARABIC}-400-normal`]);
   });
 });
@@ -225,7 +229,7 @@ describe('measuring and drawing', () => {
         glyphs: book.shape(item.face, item.text, item.features, item.shaping!).glyphs.map((glyph) => glyph.id),
         width: book.measure(item.face, item.text, item.size, item.features, item.shaping),
       }));
-    const got = drawn.filter((run) => run.text !== ' ');
+    const got = drawn;
     expect(got.map(({ text: t, glyphs }) => ({ text: t, glyphs }))).toEqual(expected.map(({ text: t, glyphs }) => ({ text: t, glyphs })));
     got.forEach((run, i) => expect(Math.abs(run.width - expected[i]!.width)).toBeLessThanOrEqual(1e-6));
   });
@@ -242,10 +246,12 @@ describe('measuring and drawing', () => {
 describe('the text read back through the structure tree', () => {
   for (const context of ['paragraph', 'heading', 'cell'] as const) {
     it(`reads every sample line as typed, as ${context}`, async ({ skip }) => {
-      const { pdf } = await render(documentOf(SAMPLE_LINES.map((line) => blockOf(line, context))), { fonts: FONTS, fallbackFonts: FALLBACK });
+      // A heading keeps with what follows: each is followed by a paragraph of its own, which is not compared.
+      const content = SAMPLE_LINES.flatMap((line) => (context === 'heading' ? [blockOf(line, context), paragraph(['Ende'])] : [blockOf(line, context)]));
+      const { pdf } = await render(documentOf(content), { fonts: FONTS, fallbackFonts: FALLBACK });
       const structure = await structureText(pdf);
       if (!structure) skip('poppler is not installed');
-      const texts = structure!.blocks.filter((block) => block.type !== 'TD' && block.type !== 'TR' && block.type !== 'Table').map((block) => block.text);
+      const texts = structure!.blocks.filter((block) => (context === 'heading' ? block.type === 'H2' : block.type === 'P')).map((block) => block.text);
       expect(texts).toEqual(SAMPLE_LINES.map(textOf));
       await checkPdf(pdf);
     }, 120_000);
@@ -341,8 +347,8 @@ describe('what a paragraph with right-to-left text may hold', () => {
   });
 
   it('adds no hyphen inside a Hebrew or Arabic word', () => {
-    const word = '\u05d1\u05d9\u05ea\u05d4\u05e1\u05e4\u05e8\u05d4\u05d2\u05d3\u05d5\u05dc';
-    const items = textItems(layOut([paragraph([`Ein Wort ${word} ${word} ${word} ${word}`], { hyphenate: true, size: 14 } as never)]));
+    const items = textItems(layOut([table({ columns: [{ width: 70 }], rows: [[paragraph(inlines(byName('T-long-hebrew')), { hyphenate: true })]] })]));
+    expect(drawnLines(items).length).toBeGreaterThan(2);
     for (const item of items) if (item.shaping?.direction === 'rtl') expect(item.text).not.toContain('-');
   });
 
