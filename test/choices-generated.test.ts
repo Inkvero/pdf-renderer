@@ -13,6 +13,7 @@ import { choices, mm, pageNumber, render, text } from '../src/index.ts';
 import { createLayoutContext, layoutBlock, naturalWidth } from '../src/layout/blocks.ts';
 import type { Item } from '../src/layout/items.ts';
 import type { DocumentNode, Inline } from '../src/tree.ts';
+import { EPSILON } from '../src/units.ts';
 import { validateDocument } from '../src/validate.ts';
 import { basicFixture } from './support/fixtures.ts';
 import { structureText } from './support/struct.ts';
@@ -26,7 +27,6 @@ const book = new FontBook(fonts);
 const BLOCKS = 2_000;
 /** Every this many blocks is also rendered and read back through the tag tree. */
 const READ_BACK_EVERY = 20;
-const EPSILON = 1e-6;
 
 /** A small deterministic generator (mulberry32). */
 const random = (seed: number): (() => number) => {

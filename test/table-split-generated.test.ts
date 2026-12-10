@@ -12,6 +12,7 @@ import { createLayoutContext } from '../src/layout/blocks.ts';
 import type { Item, LaidOut } from '../src/layout/items.ts';
 import { paginate } from '../src/layout/paginate.ts';
 import type { Block, Column, DocumentNode } from '../src/tree.ts';
+import { EPSILON } from '../src/units.ts';
 import { validateDocument } from '../src/validate.ts';
 import { basicFixture } from './support/fixtures.ts';
 
@@ -23,7 +24,6 @@ const LINE = 14;
 const MARGIN = 20;
 const BODY_WIDTH = 720;
 const TALL = 14_000;
-const EPSILON = 1e-6;
 
 /** A small deterministic generator (mulberry32). */
 const random = (seed: number): (() => number) => {

@@ -5,13 +5,11 @@ import { RenderError } from '../errors.ts';
 import type { FontBook } from '../fonts.ts';
 import { runSteps } from '../guard.ts';
 import type { Band, DocumentNode } from '../tree.ts';
+import { EPSILON } from '../units.ts';
 import { avoidBreak, layoutBlock, layoutBlocks } from './blocks.ts';
 import type { Fragment, LayoutContext, SplitFragment } from './blocks.ts';
 import { asLayoutArtifact, countItems, translate } from './items.ts';
 import type { Item, LaidOut, Page, TokenLine } from './items.ts';
-
-/** Rounding slack when comparing lengths. */
-const EPSILON = 1e-6;
 
 /** Share of the margin used as the band offset when a band sets none. */
 const DEFAULT_OFFSET = 0.4;

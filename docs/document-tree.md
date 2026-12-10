@@ -162,7 +162,7 @@ const subtitle = heading(2, ['Details'], { color: '#1d6a86' });
 
 `paragraph(content, style?)`. A list of inlines and the paragraph style fields. Tagged `P`. A paragraph with no visible text takes the height of one empty line and gets no tag.
 
-Lines are broken first-fit: each line takes as many words as fit. Text is left, right or centre aligned; there is no justified text. A word, or a group of words joined by no-break spaces, that is wider than a line of its own is cut at the line width without a hyphen. A single line is cut after 2,048 UTF-16 code units even if more would fit; this only matters at font sizes below about half a point.
+Lines are broken first-fit: each line takes as many words as fit. A line fits when it is no wider than its width plus a millionth of a point, so text given exactly its own width (by an `auto` column, for one) stays on one line however the lengths around it round. Text is left, right or centre aligned; there is no justified text. A word, or a group of words joined by no-break spaces, that is wider than a line of its own is cut at the line width without a hyphen. A single line is cut after 2,048 UTF-16 code units even if more would fit; this only matters at font sizes below about half a point.
 
 A paragraph can break across pages between any two lines, with widow and orphan control: a single first line is not left at the bottom of a page, and a single last line is not carried to the top of the next. This is given up only where there is no other place to break.
 

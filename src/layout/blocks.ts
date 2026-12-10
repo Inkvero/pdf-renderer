@@ -10,7 +10,7 @@ import { breakLines, MAX_LINE } from '../text/lines.ts';
 import type { TextBound } from '../text/lines.ts';
 import type { Run } from '../text/lines.ts';
 import type { Block, DocumentNode, Inline } from '../tree.ts';
-import { mm } from '../units.ts';
+import { EPSILON, mm } from '../units.ts';
 import { countItems, translate } from './items.ts';
 import type { Item, ResolvedAssets, Shape, TagNode, TagRef, TagType, TokenLine } from './items.ts';
 import { documentStyle, resolveStyle, spaceAfterOf } from './style.ts';
@@ -485,8 +485,6 @@ function layoutSection(block: Extract<Block, { type: 'section' }>, width: number
   return fragments;
 }
 
-/** Rounding slack when comparing lengths. */
-const EPSILON = 1e-6;
 const CHECKBOX_SIZE = mm(4);
 /** The gap between a checkbox and its label, relative to the size of the checkbox. */
 const CHECKBOX_GAP = 0.5;

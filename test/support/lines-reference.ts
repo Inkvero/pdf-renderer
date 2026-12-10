@@ -11,6 +11,7 @@ import type { Face, FontBook } from '../../src/fonts.ts';
 import { hyphenationPoints } from '../../src/hyphenate.ts';
 import type { Line, Run } from '../../src/text/lines.ts';
 import type { Size } from '../../src/tree.ts';
+import { EPSILON } from '../../src/units.ts';
 
 /** `FontBook.measure` as it was: every call shapes the visible text with fontkit, nothing remembered. */
 export const measureDirect = (book: FontBook, face: Face, text: string, size: number, features: string[] = []): number => {
@@ -112,7 +113,7 @@ export function referenceBreakLines(runs: Run[], maxWidth: number, opts: BreakOp
   };
 
   const fits = (start: number, end: number, hyphen: boolean): boolean =>
-    place(start, end, hyphen).width <= maxWidth;
+    place(start, end, hyphen).width <= maxWidth + EPSILON;
 
   const charLength = (pos: number): number => ((all.codePointAt(pos) as number) > 0xffff ? 2 : 1);
 
