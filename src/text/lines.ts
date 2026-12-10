@@ -5,6 +5,7 @@ import { LineBreaker } from 'linebreak';
 import type { Face, FontBook } from '../fonts.ts';
 import { hyphenationPoints } from '../hyphenate.ts';
 import type { Size } from '../tree.ts';
+import { EPSILON } from '../units.ts';
 
 /** A piece of text in one style. */
 export interface Run {
@@ -116,7 +117,7 @@ interface Piece {
  * First-fit line breaking of styled runs into lines no wider than `maxWidth` where at all possible. Every
  * width in the result is measured exactly as the text is drawn; where a line ends is found from estimates
  * and confirmed by exact measurement, which gives first fit whenever a line grows wider with every piece
- * added to it.
+ * added to it. A line fits when it is no wider than `maxWidth` plus `EPSILON`.
  */
 export function breakLines(runs: Run[], maxWidth: number, opts: BreakOptions): Line[] {
   return breakLinesTraced(runs, maxWidth, opts).lines;
@@ -236,8 +237,10 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
 
   // Without a limit every line fits whatever its width, as long as no width can be NaN: nothing is measured.
   const unlimited = maxWidth === Infinity && spans.every((span) => book.measuresFinite(span.run.face));
+  // A line fits within the rounding slack: a width made of the line's own width and other lengths can give
+  // back a hair less when those lengths are taken off again.
   const fits = (start: number, end: number, hyphen: boolean): boolean =>
-    contentEnd(start, end) - start <= MAX_LINE && (unlimited || place(start, end, hyphen).width <= maxWidth);
+    contentEnd(start, end) - start <= MAX_LINE && (unlimited || place(start, end, hyphen).width <= maxWidth + EPSILON);
 
   const charLength = (pos: number): number => ((all.codePointAt(pos) as number) > 0xffff ? 2 : 1);
 

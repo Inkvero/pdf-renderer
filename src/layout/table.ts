@@ -5,6 +5,7 @@ import { RenderError } from '../errors.ts';
 import type { FontBook } from '../fonts.ts';
 import { pathBounds } from '../path.ts';
 import type { Block, Column, TableRules } from '../tree.ts';
+import { EPSILON } from '../units.ts';
 import { avoidBreak, layoutBlock, naturalWidth, onOnePage, stack } from './blocks.ts';
 import type { Fragment, LayoutContext, SplitFragment, TagParent } from './blocks.ts';
 import { asLayoutArtifact, countItems, translate } from './items.ts';
@@ -14,8 +15,6 @@ import { spaceAfterOf } from './style.ts';
 type TableBlock = Extract<Block, { type: 'table' }>;
 type GridBlock = Extract<Block, { type: 'grid' }>;
 
-/** Rounding slack when comparing lengths. */
-const EPSILON = 1e-6;
 /** Padding inside table cells when a table sets no `inset`. */
 const DEFAULT_INSET = 2;
 const RULE = { thickness: 0.3, color: '#000000' };
@@ -139,13 +138,19 @@ function rightEdge(item: Item | Shape, book: FontBook): number {
   }
 }
 
+/**
+ * How far content may reach past the right edge of its cell: the slack a line may take when it is fitted,
+ * and the same again for the rounding of moving it right (beside a checkbox's square, inside a box's inset).
+ */
+const CELL_SLACK = 2 * EPSILON;
+
 /** A cell's block laid out in `inner` width, its fragments stacked: items relative to the content box. */
 function layoutCell(block: Block, inner: number, ctx: LayoutContext): { items: Item[]; height: number } {
   // A cell is never split: breaks and keeps inside it do not apply.
   const { items, height } = stack(layoutBlock(block, inner, ctx));
   for (const item of items) {
     // A glyph wider than a narrow column would be drawn across its edge.
-    if (rightEdge(item, ctx.book) > inner + EPSILON) {
+    if (rightEdge(item, ctx.book) > inner + CELL_SLACK) {
       throw new RenderError('LAYOUT_IMPOSSIBLE', 'the content of a cell is wider than its column', { path: ctx.path });
     }
   }
@@ -229,7 +234,7 @@ function layoutRowParts(cells: Block[], geometry: Geometry, ctx: LayoutContext, 
       top.push(y);
       y += fragment.height;
       for (const item of fragment.items) {
-        if (rightEdge(item, ctx.book) > inner[c]! + EPSILON) {
+        if (rightEdge(item, ctx.book) > inner[c]! + CELL_SLACK) {
           throw new RenderError('LAYOUT_IMPOSSIBLE', 'the content of a cell is wider than its column', { path: cellCtx.path });
         }
       }
