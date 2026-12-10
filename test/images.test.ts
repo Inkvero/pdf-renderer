@@ -439,6 +439,10 @@ describe('image block, vertical alignment', () => {
       const error = await errorOf(() => validateDocument(documentOf([p('Text'), logo('wide', { valign })])));
       expect(error.code).toBe('DOCUMENT_INVALID');
       expect(error.details).toEqual({ path: 'content[1].valign' });
+      expect(error.message).toContain('must be one of "top", "middle", "bottom"');
+    }
+    for (const valign of ['top', 'middle', 'bottom']) {
+      expect(() => validateDocument(documentOf([p('Text'), logo('wide', { valign })]))).not.toThrow();
     }
   });
 
