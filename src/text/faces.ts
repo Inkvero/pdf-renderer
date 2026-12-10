@@ -131,3 +131,14 @@ export function splitByFace(book: FontBook, face: Face, text: string, checkpoint
   close(at);
   return pieces;
 }
+
+/**
+ * Checks the text of a paragraph that holds right-to-left characters before any work on it: its length, the
+ * characters it may hold and how deep its isolates and embeddings nest. Throws `DOCUMENT_INVALID` at `path`.
+ */
+export function checkRightToLeft(text: string, path: string, checkpoint?: () => void): void {
+  void text;
+  void path;
+  void checkpoint;
+  throw new Error('internal error: right-to-left text is not implemented');
+}

@@ -6,6 +6,29 @@ import type { Font } from 'fontkit';
 import { refuseCharacter, RenderError } from './errors.ts';
 import { fontKey } from './font-key.ts';
 
+/**
+ * How a piece of a paragraph with right-to-left text is shaped: always with an explicit direction, and with an
+ * explicit script for Hebrew and Arabic. Text without right-to-left characters has none and is shaped as it
+ * always was.
+ */
+export interface Shaping {
+  /** `hebr` or `arab`; absent, the script the shaper takes from the text itself. */
+  script?: 'hebr' | 'arab';
+  direction: 'ltr' | 'rtl';
+  /** The embedding level of the piece (UAX #9): even left to right, odd right to left. */
+  level: number;
+  /** Shaped as joined to the letter before it in the text, across a change of style inside an Arabic word. */
+  joinBefore?: true;
+  /** Shaped as joined to the letter after it in the text. */
+  joinAfter?: true;
+}
+
+/** A shaped piece: its glyphs and their positions, in font units, in the order they are drawn. */
+export interface ShapedRun {
+  glyphs: readonly { id: number; name: string; advanceWidth: number }[];
+  positions: readonly { xAdvance: number; yAdvance: number; xOffset: number; yOffset: number }[];
+}
+
 export interface FontInput {
   family: string;
   weight: 400 | 600 | 700;
@@ -394,8 +417,24 @@ export class FontBook {
     return found;
   }
 
-  /** Advance width in points, with kerning and standard ligatures; `features` are extra OpenType tags. */
-  measure(face: Face, text: string, size: number, features: string[] = []): number {
+  /**
+   * The glyphs of a piece of a paragraph with right-to-left text, shaped with its explicit script and
+   * direction, in the order they are drawn.
+   */
+  shape(face: Face, text: string, features: string[], shaping: Shaping): ShapedRun {
+    void face;
+    void text;
+    void features;
+    void shaping;
+    throw new Error('internal error: shaping with an explicit direction is not implemented');
+  }
+
+  /**
+   * Advance width in points, with kerning and standard ligatures; `features` are extra OpenType tags. With
+   * `shaping`, the piece is shaped with that script and direction (see `shape`).
+   */
+  measure(face: Face, text: string, size: number, features: string[] = [], shaping?: Shaping): number {
+    if (shaping) throw new Error('internal error: shaping with an explicit direction is not implemented');
     const visible = this.visibleText(text);
     if (visible === '') return 0;
     if (visible.length > MAX_SHAPED) {

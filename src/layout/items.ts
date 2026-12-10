@@ -4,7 +4,7 @@
 // What layout hands to the writer: pages of positioned items and the structure tree they belong to.
 // All lengths are in points; the origin is the top left of the page and y grows downwards.
 
-import type { Face } from '../fonts.ts';
+import type { Face, Shaping } from '../fonts.ts';
 import type { LineEnd } from '../text/lines.ts';
 
 export type TagType = 'Document' | 'Sect' | 'H1' | 'H2' | 'P' | 'Table' | 'TR' | 'TH' | 'TD' | 'Figure';
@@ -46,6 +46,13 @@ export type Item =
        * text, for `'hyphen'` it gives the run the text without the hyphen as its `/ActualText`.
        */
       end?: LineEnd;
+      /** Set on every run of a paragraph with right-to-left text: how it is shaped (see `Shaping`). */
+      shaping?: Shaping;
+      /**
+       * Shared by the runs of one line of a paragraph with right-to-left text: the line's text as it was typed,
+       * which the writer gives the line as its `/ActualText`. The runs are in the order they are shown.
+       */
+      logical?: { text: string };
     } & TagRef)
   | ({
       kind: 'rect';

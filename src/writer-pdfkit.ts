@@ -4,7 +4,7 @@
 import type PDFDocument from 'pdfkit';
 import type { DocumentOptions, PDFGradient, PDFImage, PDFStructureElement } from 'pdfkit';
 import { RenderError } from './errors.ts';
-import type { Face } from './fonts.ts';
+import type { Face, Shaping } from './fonts.ts';
 import type { Guard } from './guard.ts';
 import { sha256 } from './hash.ts';
 import { sameClip } from './layout/items.ts';
@@ -237,8 +237,13 @@ export class LayoutMemory {
   /** The fonts given a memory, with what puts each back as it was. */
   private readonly installed = new Map<object, () => void>();
 
-  /** Gives the current font of `doc` its memory, once per font. */
-  install(doc: PDFDocument): void {
+  /**
+   * Gives the current font of `doc` its memory, once per font. With `shaping`, the next text drawn is shaped
+   * with that script and direction; when that cannot be arranged, an internal error: such text is never drawn
+   * with the shaping pdfkit would choose.
+   */
+  install(doc: PDFDocument, shaping?: Shaping): void {
+    if (shaping) throw new Error('internal error: shaping with an explicit direction is not implemented');
     const font = (doc as unknown as { _font?: unknown })._font as Partial<LayoutFont> | null | undefined;
     if (typeof font !== 'object' || font === null || this.installed.has(font)) return;
     const original = font.layoutRun;
@@ -423,7 +428,15 @@ export class PdfkitWriter implements Writer {
    * after every page. `reuseLayouts: false` switches the layout memory off (see `LayoutMemory`), for tests.
    */
   constructor(
-    options: { maxGradientStops?: number; maxGradients?: number; maxPathSegments?: number; guard?: Guard; reuseLayouts?: boolean } = {},
+    options: {
+      maxGradientStops?: number;
+      maxGradients?: number;
+      maxPathSegments?: number;
+      guard?: Guard;
+      reuseLayouts?: boolean;
+      /** Called with the text, the glyph ids and the width in points of every run drawn with a shaping, for tests. */
+      observe?: (text: string, glyphs: number[], width: number) => void;
+    } = {},
   ) {
     this.maxGradientStops = options.maxGradientStops ?? Infinity;
     this.maxGradients = options.maxGradients ?? Infinity;
