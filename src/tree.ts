@@ -67,6 +67,11 @@ export type Block =
       maxWidth: number;
       maxHeight: number;
       align?: 'left' | 'right' | 'center';
+      /**
+       * With a value the block is `maxHeight` high and the image sits at its top, middle or bottom; without
+       * one the block is as high as the image.
+       */
+      valign?: 'top' | 'middle' | 'bottom';
       alt?: string;
       decorative?: boolean;
     }
