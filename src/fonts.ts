@@ -25,10 +25,20 @@ export interface Face {
   readonly _font: unknown;
 }
 
-/** Characters that take no space and are never reported as missing. */
-const INVISIBLE = new Set([0x00ad, 0x200b, 0x200c, 0x200d, 0x2060]);
-/** Any of `INVISIBLE`: text without one is visible as it stands. */
-const INVISIBLE_CHAR = /[\u00ad\u200b-\u200d\u2060]/;
+/**
+ * The characters that are never drawn: soft hyphen (U+00AD) and the zero-width characters U+200B, U+200C,
+ * U+200D and U+2060. They take no space, are never reported as missing and are removed before drawing. The
+ * one list of them: the font book and the cut for fallback fonts (`src/text/faces.ts`) both read it.
+ */
+export const NEVER_DRAWN: ReadonlySet<number> = new Set([0x00ad, 0x200b, 0x200c, 0x200d, 0x2060]);
+/** Any of `NEVER_DRAWN`: text without one is visible as it stands. */
+const NEVER_DRAWN_CHAR = new RegExp(`[${[...NEVER_DRAWN].map((codePoint) => `\\u{${codePoint.toString(16)}}`).join('')}]`, 'u');
+/**
+ * The variation selectors U+FE0E and U+FE0F (text and emoji presentation), which pasted text often has after
+ * a symbol: `cleanText` removes them, so text with them is laid out, drawn and read back exactly as without
+ * them. Only these two; the other variation selectors are characters like any other.
+ */
+const PRESENTATION_SELECTOR = /[\ufe0e\ufe0f]/;
 /** Tab, carriage return or another control character below U+0020 except newline: what `cleanText` changes. */
 // oxlint-disable-next-line no-control-regex -- control characters are exactly what it looks for
 const CONTROL_CHAR = /[\u0000-\u0009\u000b-\u001f]/;
@@ -254,24 +264,28 @@ export class FontBook {
   }
 
   /**
-   * The text as it is drawn: soft hyphen (U+00AD) and the zero-width characters U+200B, U+200C, U+200D
-   * and U+2060 are removed. `measure` measures exactly this string.
+   * The text as it is drawn: the characters of `NEVER_DRAWN` (soft hyphen and the zero-width characters
+   * U+200B, U+200C, U+200D and U+2060) are removed. `measure` measures exactly this string.
    */
   visibleText(text: string): string {
-    if (!INVISIBLE_CHAR.test(text)) return text;
+    if (!NEVER_DRAWN_CHAR.test(text)) return text;
     let out = '';
     for (const ch of text) {
-      if (!INVISIBLE.has(ch.codePointAt(0) as number)) out += ch;
+      if (!NEVER_DRAWN.has(ch.codePointAt(0) as number)) out += ch;
     }
     return out;
   }
 
-  /** Tab becomes a space, carriage returns and other control characters are removed, newlines stay. */
+  /**
+   * Tab becomes a space, carriage returns and other control characters are removed, newlines stay; the
+   * variation selectors U+FE0E and U+FE0F are removed. Every text is cleaned before it is laid out.
+   */
   cleanText(text: string): string {
-    if (!CONTROL_CHAR.test(text)) return text;
+    if (!CONTROL_CHAR.test(text) && !PRESENTATION_SELECTOR.test(text)) return text;
     let out = '';
     for (const ch of text) {
       if (ch === '\t') out += ' ';
+      else if (ch === '\ufe0e' || ch === '\ufe0f') continue;
       else if (ch === '\n' || ch >= ' ') out += ch;
     }
     return out;
@@ -281,7 +295,7 @@ export class FontBook {
   assertGlyphs(face: Face, text: string): void {
     for (const ch of text) {
       const codePoint = ch.codePointAt(0) as number;
-      if (INVISIBLE.has(codePoint)) continue;
+      if (NEVER_DRAWN.has(codePoint)) continue;
       if ((face._font as Font).glyphForCodePoint(codePoint).id === 0) {
         const hex = codePoint.toString(16).toUpperCase().padStart(4, '0');
         throw new RenderError(

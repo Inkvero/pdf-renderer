@@ -10,7 +10,7 @@ import type { Fragment, LayoutContext } from '../src/layout/blocks.ts';
 import type { Item } from '../src/layout/items.ts';
 import { flow, paginate } from '../src/layout/paginate.ts';
 import { runSteps } from '../src/guard.ts';
-import { pageCount, pageNumber, paragraph, table } from '../src/index.ts';
+import { pageCount, pageNumber, paragraph, render, table } from '../src/index.ts';
 import { createLayoutContext } from '../src/layout/blocks.ts';
 import { validateDocument } from '../src/validate.ts';
 import { LayoutMemory, PdfkitWriter } from '../src/writer-pdfkit.ts';
@@ -306,6 +306,66 @@ describe('no call to the shaper with more than MAX_SHAPED characters', () => {
     expect(lines.map((l) => l.runs.map((r) => r.text).join('')).join('')).toBe(group);
     expect(seen.largest).toBeLessThanOrEqual(MAX_SHAPED);
     expect(seen.chars).toBeLessThanOrEqual(15 * 150_000);
+  });
+});
+
+describe('variation selectors U+FE0E and U+FE0F', () => {
+  const SHAPES = {
+    'a run of 10,000 after one letter': (ch: string): string => `a${ch.repeat(10_000)}`,
+    '10,000 pairs of a letter and a selector': (ch: string): string => `a${ch}`.repeat(10_000),
+  };
+
+  it('breaks 10,000 selectors into exactly the lines, and measures exactly the texts, of the text without them', () => {
+    /** The lines, and the texts measured on the way, of a fresh font book. */
+    const traced = (value: string): { lines: unknown; measured: string[] } => {
+      const fresh = new FontBook([{ family: 'Inter', weight: 400, style: 'normal', data: loadFont('Inter-Regular.ttf') }]);
+      const face = fresh.face('Inter', 400, false);
+      const measured: string[] = [];
+      const measure = fresh.measure.bind(fresh);
+      vi.spyOn(fresh, 'measure').mockImplementation((f, text, size, features) => {
+        measured.push(text);
+        return measure(f, text, size, features);
+      });
+      const lines = breakLines([run(value, { face })], 475, options({ book: fresh, fallback: { face, size: 10 } }));
+      return { lines: lines.map((line) => ({ texts: line.runs.map((r) => r.text), width: line.width, end: line.end })), measured };
+    };
+    for (const make of Object.values(SHAPES)) {
+      const plain = traced(make(''));
+      for (const selector of ['\ufe0f', '\ufe0e']) expect(traced(make(selector))).toEqual(plain);
+    }
+  });
+
+  it('renders 10,000 selectors as the same bytes as the text without them', async () => {
+    const documentOf = (value: string): Parameters<typeof render>[0] => ({
+      meta: { title: 'Kosten', author: 'Example Author', lang: 'de', creationDate: '2026-12-01' },
+      page: { width: 595.28, height: 841.89, margins: { top: 50, right: 50, bottom: 50, left: 50 } },
+      style: { font: 'Inter', size: 10 },
+      content: [paragraph([value])],
+    });
+    const fonts = [{ family: 'Inter', weight: 400 as const, style: 'normal' as const, data: loadFont('Inter-Regular.ttf') }];
+    for (const make of Object.values(SHAPES)) {
+      const plain = await render(documentOf(make('')), { fonts });
+      for (const selector of ['\ufe0f', '\ufe0e']) expect((await render(documentOf(make(selector)), { fonts })).sha256).toBe(plain.sha256);
+    }
+  });
+
+  it('removes selectors in time linear in the text', { timeout: 60_000 }, () => {
+    const timed = (count: number): number => {
+      const value = 'a\ufe0f'.repeat(count);
+      let best = Infinity;
+      for (let i = 0; i < 5; i += 1) {
+        const started = performance.now();
+        book.cleanText(value);
+        best = Math.min(best, performance.now() - started);
+      }
+      return best;
+    };
+    timed(10_000);
+    // Large enough that both are well above the noise of the timer: about 16 ms and 85 ms here.
+    const small = timed(250_000);
+    const large = timed(1_000_000);
+    // Four times the text: about four times the work. Quadratic would be sixteen times.
+    expect(large).toBeLessThan(Math.max(small, 5) * 6);
   });
 });
 

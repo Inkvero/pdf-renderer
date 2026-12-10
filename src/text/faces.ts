@@ -1,6 +1,7 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { NEVER_DRAWN } from '../fonts.ts';
 import type { Face, FontBook } from '../fonts.ts';
 
 /** A piece of a text, drawn in one face. */
@@ -23,8 +24,11 @@ export interface PieceLimit {
  * of the fallback face, where each space would otherwise be a stretch of its own.
  */
 const FOLLOWER = /\p{M}|[ \u00a0]/u;
-/** Drawn as nothing (the characters the font book removes before drawing), or a line break: no glyph to look for. */
-const NO_GLYPH = /[\n\u00ad\u200b-\u200d\u2060]/;
+/**
+ * Drawn as nothing (`NEVER_DRAWN`, the characters the font book removes before drawing), or a newline (a
+ * line break, which is not drawn either but is not removed): no glyph to look for.
+ */
+const noGlyph = (codePoint: number): boolean => codePoint === 0x0a || NEVER_DRAWN.has(codePoint);
 
 /**
  * The scripts a fallback face may supply: the scripts this library lays out (Latin, Greek, Cyrillic), the
@@ -80,7 +84,7 @@ export function splitByFace(book: FontBook, face: Face, text: string, checkpoint
   let whole = false;
   for (const ch of text) {
     checkpoint?.();
-    if (NO_GLYPH.test(ch) || fallbackMaySupply(ch)) continue;
+    if (noGlyph(ch.codePointAt(0) as number) || fallbackMaySupply(ch)) continue;
     // The font of the text must have it, as without fallback fonts: say so for this character.
     book.assertGlyphs(face, ch);
     whole = true;
@@ -107,7 +111,7 @@ export function splitByFace(book: FontBook, face: Face, text: string, checkpoint
     checkpoint?.();
     const codePoint = ch.codePointAt(0) as number;
     let next = current;
-    if (NO_GLYPH.test(ch)) {
+    if (noGlyph(codePoint)) {
       // Stays where it is.
     } else if (!(FOLLOWER.test(ch) && at > 0 && book.has(current, codePoint))) {
       next = face;

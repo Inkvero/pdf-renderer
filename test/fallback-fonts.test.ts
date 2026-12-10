@@ -16,6 +16,7 @@ import { createLayoutContext } from '../src/layout/blocks.ts';
 import { paginate } from '../src/layout/paginate.ts';
 import { breakLinesTraced } from '../src/text/lines.ts';
 import { fallbackMaySupply, splitByFace } from '../src/text/faces.ts';
+import { checkPdf } from './support/checks.ts';
 import { basicFixture, loadFont } from './support/fixtures.ts';
 import { structureText } from './support/struct.ts';
 
@@ -428,6 +429,83 @@ describe('layout with fallback fonts', () => {
     const b = await render(documentOf(content), { fonts, fallbackFonts: [MONO] });
     expect(b.sha256).toBe(a.sha256);
   });
+});
+
+describe('a symbol followed by a variation selector', () => {
+  const I = 'Inter-400-normal';
+  const M = `${MONO}-400-normal`;
+  const SELECTORS = /[\ufe0e\ufe0f]/g;
+  /** The three symbols as pasted text often has them, each with its selector. */
+  const PASTED = ['\u2611\ufe0f', '\u26a0\ufe0f', '\u2714\ufe0e'];
+
+  it('renders each symbol with its selector, reads back without the selector and is drawn as without it', async (ctx) => {
+    for (const symbol of PASTED) {
+      const source = `${symbol} Zählerstand geprüft`;
+      const { pdf } = await render(documentOf([paragraph([source])]), { fonts, fallbackFonts: [MONO] });
+      expect(pieces([paragraph([source])], [MONO]), symbol).toEqual(pieces([paragraph([source.replace(SELECTORS, '')])], [MONO]));
+      const read = await structureText(pdf);
+      if (read === null) return ctx.skip();
+      expect(read.blocks.map((block) => block.text)).toEqual([source.replace(SELECTORS, '')]);
+    }
+    // U+2611 and U+2714 come from the fallback font, U+26A0 from Inter.
+    expect(pieces([paragraph([PASTED.join(' ')])], [MONO])).toEqual([[M, '\u2611 '], [I, '\u26a0 '], [M, '\u2714']]);
+  });
+
+  it('fails on the symbol, not on the selector, when no font has the symbol', async () => {
+    // Inter alone has no U+2611.
+    const error = await errorOf(() => render(documentOf([paragraph(['\u2611\ufe0f erledigt'])]), { fonts }));
+    expect(error.code).toBe('MISSING_GLYPH');
+    expect(error.details).toEqual({ char: 'U+2611', font: 'Inter-400-normal' });
+  });
+
+  it('renders a selector with Inter alone, read back without it', async (ctx) => {
+    const { pdf } = await render(documentOf([paragraph(['a\ufe0fb']), paragraph(['\u26a0\ufe0f Achtung \u26a0\ufe0e'])]), { fonts: inter });
+    const read = await structureText(pdf);
+    if (read === null) return ctx.skip();
+    expect(read.blocks.map((block) => block.text)).toEqual(['ab', '\u26a0 Achtung \u26a0']);
+  });
+
+  it('draws the same as without the selectors wherever they stand', () => {
+    const sources = [
+      `\ufe0f${BOX} offen \ufe0e${TICKED}\ufe0f erledigt`,
+      `${BOX} \ufe0foffen\n\ufe0f${TICKED}\ufe0f\ufe0f`,
+      `Zähler\u00ad\ufe0fstand ${SPADE}\u0301\ufe0e`,
+      '\ufe0f',
+    ];
+    for (const source of sources) {
+      const content = [paragraph([source, text(` ${TICKED}\ufe0f fett`, { weight: 700 })])];
+      const plain = [paragraph([source.replace(SELECTORS, ''), text(` ${TICKED} fett`, { weight: 700 })])];
+      expect(pieces(content, [MONO]), JSON.stringify(source)).toEqual(pieces(plain, [MONO]));
+    }
+  });
+
+  it('still refuses a character whose only glyph would be a colour emoji, by name', async () => {
+    for (const value of ['\u{1f600}', '\u{1f600}\ufe0f', `${TICKED}\ufe0f \u{1f600}\ufe0f`, `\ufe0f\u{1f600}`]) {
+      for (const options of [{ fonts, fallbackFonts: [MONO] }, { fonts }]) {
+        const error = await errorOf(() => render(documentOf([paragraph([value])]), options));
+        expect(error.code, JSON.stringify(value)).toBe('MISSING_GLYPH');
+        // Without the fallback font, U+2611 is the first character Inter lacks.
+        const char = options.fallbackFonts || !value.includes(TICKED) ? 'U+1F600' : 'U+2611';
+        expect(error.details, JSON.stringify(value)).toEqual({ char, font: 'Inter-400-normal' });
+      }
+    }
+  });
+
+  it('changes no byte of a text without a selector (pinned from 0.4.0)', async () => {
+    const content = [
+      heading(1, ['Prüfliste \u2611 \u26a0 \u2714']),
+      paragraph(['\u2610 offen \u2611 erledigt \u26a0 Achtung \u2714 fertig']),
+      paragraph(['Be\u00adtriebs\u200bkosten Zähler\u200dstand Wort\u2060bindung und \u200c ohne Bindung ', text('\u2714 fett', { weight: 700 })], { hyphenate: true }),
+    ];
+    expect((await render(documentOf(content), { fonts, fallbackFonts: [MONO] })).sha256).toBe('66c3e4ee5fee63a6aa41b893ed3780007efa3293f6cef7b96a0bc6db21b71a81');
+    const plain = [paragraph(['Be\u00adtriebs\u200bkosten Zähler\u200dstand Wort\u2060bindung \u26a0 Achtung'])];
+    expect((await render(documentOf(plain), { fonts: inter })).sha256).toBe('ea89ab6a4b4512da67f62108568ef3f6f1c5f9cf3f8e2486341efbb04e3ecf09');
+  });
+
+  it('writes the three symbols with their selectors as valid PDF/A', async () => {
+    const { pdf } = await render(documentOf([paragraph([PASTED.join(' erledigt ')]), heading(2, [PASTED.join('')])]), { fonts, fallbackFonts: [MONO] });
+    await checkPdf(pdf);
+  }, 120_000);
 });
 
 describe('a hyphen added at a line break', () => {
