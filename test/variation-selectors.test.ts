@@ -15,6 +15,7 @@ import { createLayoutContext } from '../src/layout/blocks.ts';
 import { paginate } from '../src/layout/paginate.ts';
 import { validateDocument } from '../src/validate.ts';
 import { basicFixture, loadFont } from './support/fixtures.ts';
+import { pinnedHash } from './support/pinned.ts';
 import { FALLBACK, make, MARK, random } from './support/generated-text.ts';
 import type { Made } from './support/generated-text.ts';
 
@@ -242,6 +243,7 @@ describe('strings that are not text', () => {
       style: { font: 'Inter', size: 10 },
       content: [qr({ payload: 'https://example.com', size: 60, alt: 'Code \u2714\ufe0e' })],
     };
-    expect((await render(document, { fonts })).sha256).toBe('7aa8b7c4ee0eec11ea410852702e46a52444f504e68668d49ecdd6a83cea2bbf');
+    // The bytes 0.4.0 wrote, without the version that wrote them.
+    expect(pinnedHash((await render(document, { fonts })).pdf)).toBe('848102ea119064a113e99d8e9260570d2a1167fe1b3c82d798159d926d3c89b9');
   });
 });

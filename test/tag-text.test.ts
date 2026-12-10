@@ -4,7 +4,6 @@
 // The text of paragraphs and headings as it is read through the tag tree: a space where a line broke at a
 // space, and a break hyphen that reads as a soft hyphen.
 
-import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { FontBook } from '../src/fonts.ts';
 import { heading, pageCount, pageNumber, paragraph, render, table, text } from '../src/index.ts';
@@ -14,6 +13,7 @@ import { renderer } from '../src/version.ts';
 import type { Line, Run } from '../src/text/lines.ts';
 import { checkPdf, rasterize } from './support/checks.ts';
 import { basicFixture, loadFont } from './support/fixtures.ts';
+import { pinnedHash, unnamedText } from './support/pinned.ts';
 import { structureText } from './support/struct.ts';
 
 const { fonts } = basicFixture();
@@ -212,8 +212,7 @@ describe('text read through the tag tree', () => {
     // bytes are those version 0.2.0 wrote for this document (whole, its file had the sha256 9d09bc1d…cb7e).
     const bytes = Buffer.from(pdf).toString('latin1');
     expect(bytes.split(renderer)).toHaveLength(5);
-    const unnamed = bytes.replaceAll(renderer, 'inkvero-pdf-renderer').replace(/\/ID \[<[0-9a-f]{32}> <[0-9a-f]{32}>\]/, '/ID []');
-    expect(unnamed).not.toBe(bytes.replaceAll(renderer, 'inkvero-pdf-renderer'));
-    expect(createHash('sha256').update(unnamed, 'latin1').digest('hex')).toBe('a6e4877a7117faed05ee28e882a3108c62f42558178087e4d78a0121310a1281');
+    expect(unnamedText(pdf)).toContain('/ID []');
+    expect(pinnedHash(pdf)).toBe('a6e4877a7117faed05ee28e882a3108c62f42558178087e4d78a0121310a1281');
   });
 });
