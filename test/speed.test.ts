@@ -364,8 +364,9 @@ describe('variation selectors U+FE0E and U+FE0F', () => {
     // Large enough that both are well above the noise of the timer: about 16 ms and 85 ms here.
     const small = timed(250_000);
     const large = timed(1_000_000);
-    // Four times the text: about four times the work. Quadratic would be sixteen times.
-    expect(large).toBeLessThan(Math.max(small, 5) * 6);
+    // Four times the text: four to six times the work as measured, since the larger string also costs more
+    // memory work. Quadratic would be sixteen times.
+    expect(large).toBeLessThan(Math.max(small, 5) * 12);
   });
 });
 
