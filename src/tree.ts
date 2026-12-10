@@ -60,7 +60,27 @@ export type Block =
   | { type: 'grid'; columns: Column[]; cells: Block[][]; gutter?: number }
   | { type: 'box'; content: Block[]; stroke?: { width: number; color: string }; radius?: number; inset?: number }
   | { type: 'line'; width?: number; thickness?: number; color?: string }
-  | { type: 'checkbox'; size?: number; checked?: boolean; label?: Inline[] }
+  | {
+      type: 'checkbox';
+      size?: number;
+      checked?: boolean;
+      label?: Inline[];
+      /** From the square to the label, in points. Default: half the size. */
+      gap?: number;
+    }
+  | {
+      type: 'choices';
+      /** 1 to 100 squares with their labels, placed left to right and wrapped onto new lines like words. */
+      items: { label: Inline[]; checked?: boolean }[];
+      /** The side of each square, in points. Default `mm(4)`. */
+      size?: number;
+      /** From a square to its label, in points. Default: half the size. */
+      gap?: number;
+      /** Between the items of a line, in points. Default: the size. */
+      spacing?: number;
+      /** Between lines, in points. Default `0`. */
+      rowGap?: number;
+    }
   | {
       type: 'image';
       asset: string;
@@ -97,7 +117,7 @@ export type Block =
 
 /**
  * A header or footer, laid out on every page in the width of the page body as a pagination artifact.
- * It may hold paragraphs, headings, groups, spacers, grids, boxes, lines, checkboxes, images and QR codes;
+ * It may hold paragraphs, headings, groups, spacers, grids, boxes, lines, checkboxes, choices, images and QR codes;
  * tables, sections, page breaks and placed blocks are refused.
  */
 export interface Band {

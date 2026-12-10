@@ -88,7 +88,7 @@ const LONG_SEGMENT = 256;
  * for a hyphen and page numbers. A single line is cut at 2,048 UTF-16 code units even if more would fit,
  * which only matters for font sizes below about half a point.
  */
-const MAX_LINE = 2048;
+export const MAX_LINE = 2048;
 /** The most code units of each piece whose widths add up to the natural width of a longer line. */
 const NATURAL_CHUNK = 256;
 /** A combining mark: a piece never ends right before one where that can be avoided. */

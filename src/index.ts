@@ -24,6 +24,7 @@ export { validateDocument } from './validate.ts';
 export {
   box,
   checkbox,
+  choices,
   grid,
   group,
   heading,

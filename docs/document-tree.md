@@ -5,7 +5,7 @@ A document is a plain object: the metadata, the page setup, a default style and 
 The samples on this page import from the package:
 
 ```ts
-import { A4, box, checkbox, grid, group, heading, image, line, mm, pageBreak, pageCount, pageNumber, paragraph, placed, qr, section, spacer, table, text } from '@inkvero/pdf-renderer';
+import { A4, box, checkbox, choices, grid, group, heading, image, line, mm, pageBreak, pageCount, pageNumber, paragraph, placed, qr, section, spacer, table, text } from '@inkvero/pdf-renderer';
 import type { Band, DocumentNode, PageSetup } from '@inkvero/pdf-renderer';
 ```
 
@@ -25,7 +25,7 @@ Every number and every string that reaches the PDF has bounds, so that a tree th
 | --- | --- |
 | Page `width` and `height` | 3 to 14,400 points (the smallest and largest page side PDF/A allows) |
 | Page margins | 0 to 14,400 points each, leaving a page body wider and higher than 0 (otherwise the path is `page.margins`) |
-| Every other length: band `offset`; `inset`, `gutter`, column `width`; box `stroke.width` and `radius`; line `width` and `thickness`; checkbox `size`; image `maxWidth` and `maxHeight`; QR `size`; placed `width` and `height`; spacer `height`; `lineHeight` and `spaceAfter` in points | 0 to 14,400 points (`lineHeight` at least 0.1) |
+| Every other length: band `offset`; `inset`, `gutter`, column `width`; box `stroke.width` and `radius`; line `width` and `thickness`; checkbox `size` and `gap`; choices `size`, `gap`, `spacing` and `rowGap`; image `maxWidth` and `maxHeight`; QR `size`; placed `width` and `height`; spacer `height`; `lineHeight` and `spaceAfter` in points | 0 to 14,400 points (`lineHeight` at least 0.1) |
 | Placed `x` and `y` | -14,400 to 14,400 points |
 | Font `size` | 0.1 to 2,000 points |
 | `lineHeight` as `{ em }` | 0.1 to 100 |
@@ -34,6 +34,7 @@ Every number and every string that reaches the PDF has bounds, so that a tree th
 | `keepLastRows` | a whole number from 0 to 1,000 |
 | `quietZone` | a whole number from 0 to 100 |
 | `columns` of a table or grid | at least one |
+| `items` of a choices block | 1 to 100 |
 | `lang`, everywhere | a language tag: a first part of 2 or 3 letters, then parts of 1 to 8 letters or digits, joined by hyphens (`de`, `de-AT`, `sr-Latn-RS`), at most 64 characters; no underscore and no spaces. This is a strict subset of BCP 47: tags that start with `x-` or `i-` are refused. |
 | `meta.title`, `meta.author`, `meta.templateVersion`, every `alt` | at most 32,767 bytes as written into the PDF: a text of only ASCII characters takes one byte per character (32,767 characters); any other character makes the whole text UTF-16, two bytes per UTF-16 code unit plus two (16,382 code units) |
 | `meta.creationDate` | a real date from the year 1000 to 9999 |
@@ -83,7 +84,7 @@ A band is laid out in the width of the page body, inside the top or bottom margi
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `content` | blocks | Paragraphs, headings, groups, spacers, grids, boxes, lines, checkboxes, images and QR codes. Tables, sections, page breaks and placed blocks are refused. |
+| `content` | blocks | Paragraphs, headings, groups, spacers, grids, boxes, lines, checkboxes, choices, images and QR codes. Tables, sections, page breaks and placed blocks are refused. |
 | `offset` | number, 0 to 14,400, optional | For a header, the distance from the top edge of the page to the top of the band; for a footer, from the bottom edge to the bottom of the band. Default: 0.4 times that margin. |
 
 A band that reaches into the page body is `LAYOUT_IMPOSSIBLE` with the path of the band (`page.header`). Bands are marked as page furniture (pagination artifacts): screen readers skip them, and images and QR codes in them get no alt text in the tag tree. A band may use `pageNumber()` and `pageCount()`.
@@ -123,13 +124,13 @@ A style is resolved in this order, each step overriding the one before:
 5. the fields set on the paragraph or heading;
 6. the text fields set on a text run.
 
-Blocks that are not text (tables, grids, boxes, lines, checkboxes, images and QR codes) are followed by the document's `spaceAfter`.
+Blocks that are not text (tables, grids, boxes, lines, checkboxes, choices, images and QR codes) are followed by the document's `spaceAfter`.
 
 Hyphenation patterns exist for German (`de`), English (`en`, with US patterns), Turkish (`tr`) and Bosnian (`bs`, with the Croatian patterns). The language is matched by its first part, so `de-AT` uses `de`. Other languages are not hyphenated. A word longer than 100 characters is not hyphenated: it is cut where it reaches the edge of the line.
 
 ## Inlines
 
-The `content` of a paragraph or heading, and the `label` of a checkbox, is a list of inlines:
+The `content` of a paragraph or heading, the `label` of a checkbox and the `label` of each item of a choices block is a list of inlines:
 
 | Inline | Helper | Description |
 | --- | --- | --- |
@@ -272,10 +273,35 @@ const rule = line({ thickness: 0.75, color: '#777777' });
 
 ### checkbox
 
-`checkbox({ size?, checked?, label? })`. A square to tick by hand, drawn with a cross when `checked` is `true`. `size` defaults to `mm(4)` and is 0 to 14,400 points. The optional `label` (a list of inlines) stands to the right of the square, half the square's size away, with its first line on the bottom edge of the square; it is tagged `P`. The square itself is decoration.
+`checkbox({ size?, checked?, label?, gap? })`. A square to tick by hand, drawn with a cross when `checked` is `true`. `size` defaults to `mm(4)` and is 0 to 14,400 points. The optional `label` (a list of inlines) stands to the right of the square, `gap` points away (default: half the square's size; 0 to 14,400), with its first line on the bottom edge of the square; it is tagged `P`. The square itself is decoration. In an `auto` column a checkbox is the square, the gap and its label on one line wide.
 
 ```ts
 const consent = checkbox({ label: ['I agree to be contacted by email.'] });
+```
+
+### choices
+
+`choices({ items, size?, gap?, spacing?, rowGap? })`. Squares with their labels that flow in a line and wrap onto the next one like words: the answers of one question on a form.
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `items` | `{ label, checked? }[]` | (required) | 1 to 100 items. `label` is a list of inlines, as for a checkbox; `checked: true` draws a cross in the square. An item has no other keys. |
+| `size` | number, 0 to 14,400 | `mm(4)` | The side of each square. |
+| `gap` | number, 0 to 14,400 | half the size | From a square to its label. |
+| `spacing` | number, 0 to 14,400 | the size | Between the items of a line. |
+| `rowGap` | number, 0 to 14,400 | `0` | Between lines. |
+
+Each item is the square, the gap and its label on one line wide (a label that draws nothing leaves the square alone). Items are placed from left to right, `spacing` apart. An item goes on the current line when it fits the width that is left; otherwise it starts a new line, `rowGap` below. An item wider than the whole width has a line of its own, and its label wraps in the width to the right of its square, as a checkbox label does; when there is no room there at all, the block is `LAYOUT_IMPOSSIBLE`. When the block is laid out, a label of more than 2,048 UTF-16 code units is not measured: it counts as wider than any line, so its item stands alone and its label wraps. (The natural width of a block in an `auto` column measures every label like the text of any cell, and refuses a line of more than 20,000 code units, see table.)
+
+In a line, the first lines of all labels share one baseline, and every square sits on it with its bottom edge, as in a checkbox; a line is as tall as what it holds. In an `auto` column a choices block is all its items on one line wide.
+
+A choices block is one piece for pagination, like a grid or a box: it never splits across pages, and one taller than the page body is `LAYOUT_IMPOSSIBLE`. Each label is tagged `P`, in the order of the items; the squares and crosses are decoration. Allowed wherever a checkbox is: in table and grid cells, boxes, placed blocks, headers and footers, but not in a body cell of a table with `splitRows`.
+
+```ts
+const reason = choices({
+  items: [{ label: ['Lost'] }, { label: ['Found'], checked: true }, { label: ['Pet'] }, { label: ['Other'] }],
+  spacing: mm(6),
+});
 ```
 
 ### image
@@ -368,7 +394,7 @@ const reserved = spacer(mm(60), { keep: true });
 
 ## Pagination
 
-Blocks are placed from top to bottom. When the next piece does not fit, the page breaks before it, or before an earlier piece on the same page when a keep asks for that. The pieces are the lines of paragraphs and headings, the rows of tables (with `splitRows`, the pieces a row is cut into), and every other block whole (grids, boxes, images, QR codes, lines, checkboxes).
+Blocks are placed from top to bottom. When the next piece does not fit, the page breaks before it, or before an earlier piece on the same page when a keep asks for that. The pieces are the lines of paragraphs and headings, the rows of tables (with `splitRows`, the pieces a row is cut into), and every other block whole (grids, boxes, images, QR codes, lines, checkboxes, choices blocks).
 
 - **Keeps.** A heading is kept with the first block after it that is not a spacer, so it is never the last visible thing on a page when more follows. `group.keepTogether` and `group.keepWithNext` keep content together; `table.keepLastRows` keeps the last rows of a table together; the header rows of a table stay with its first row.
 - **Widows and orphans.** Always on, for every paragraph (see paragraph).
@@ -379,7 +405,7 @@ Blocks are placed from top to bottom. When the next piece does not fit, the page
 
 ## Tags
 
-The PDF is tagged for accessibility. The tag tree follows the content: `Document` at the root, then `H1`, `H2`, `P`, `Table` (with `TR`, `TH`, `TD`), `Figure` (with alt text) and `Sect`, and `Span` inside a paragraph or heading for a run that ends with a hyphen added at a line break. Grids, boxes, groups, lines, spacers and the squares of checkboxes add no elements; headers, footers, decorative images, rules and frames are marked as artifacts. A language is written on an element only where it differs from the language around it.
+The PDF is tagged for accessibility. The tag tree follows the content: `Document` at the root, then `H1`, `H2`, `P`, `Table` (with `TR`, `TH`, `TD`), `Figure` (with alt text) and `Sect`, and `Span` inside a paragraph or heading for a run that ends with a hyphen added at a line break. Grids, boxes, groups, lines, spacers and the squares of checkboxes and choices add no elements; headers, footers, decorative images, rules and frames are marked as artifacts. A language is written on an element only where it differs from the language around it.
 
 Text read through the tag tree (by a screen reader, or a tool that extracts text by structure) is the text of the paragraph or heading, whatever the line breaks:
 

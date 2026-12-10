@@ -10,12 +10,13 @@ import type { Fragment, LayoutContext } from '../src/layout/blocks.ts';
 import type { Item } from '../src/layout/items.ts';
 import { flow, paginate } from '../src/layout/paginate.ts';
 import { runSteps } from '../src/guard.ts';
-import { pageCount, pageNumber, paragraph, render, table } from '../src/index.ts';
+import { A4, choices, mm, pageCount, pageNumber, paragraph, render, table } from '../src/index.ts';
 import { createLayoutContext } from '../src/layout/blocks.ts';
 import { validateDocument } from '../src/validate.ts';
 import { LayoutMemory, PdfkitWriter } from '../src/writer-pdfkit.ts';
 import { breakLines, breakLinesTraced } from '../src/text/lines.ts';
 import type { BreakOptions, Line, LineTrace, Run } from '../src/text/lines.ts';
+import type { Block, DocumentNode } from '../src/tree.ts';
 import { loadFont } from './support/fixtures.ts';
 import { measureDirect, referenceBreakLines } from './support/lines-reference.ts';
 
@@ -664,5 +665,72 @@ describe('writer with and without the layout memory', () => {
     // A change of font between two texts forgets nothing: each font remembers its own last layout.
     expect(on.layouts * 2).toBeLessThan(off.layouts);
     expect(on.layouts).toBeLessThanOrEqual(on.texts * 1.5);
+  });
+});
+
+describe('the cost of choices', () => {
+  const fonts = [
+    { family: 'Inter', weight: 400 as const, style: 'normal' as const, data: loadFont('Inter-Regular.ttf') },
+    { family: 'Inter', weight: 700 as const, style: 'normal' as const, data: loadFont('Inter-Bold.ttf') },
+  ];
+  const documentOf = (content: Block[]): DocumentNode => ({
+    meta: { title: 'Formular', author: 'Example Author', lang: 'de', creationDate: '2026-12-10' },
+    page: { ...A4, height: 14_400, margins: { top: mm(20), right: mm(20), bottom: mm(20), left: mm(20) } },
+    style: { font: 'Inter', size: 9 },
+    content,
+  });
+  /** The processor time of a render, in milliseconds: less moved by other work on the machine than the clock. */
+  const cost = async (document: DocumentNode): Promise<number> => {
+    const started = process.cpuUsage();
+    await render(document, { fonts, limits: { maxPages: 2_000 } });
+    const used = process.cpuUsage(started);
+    return (used.user + used.system) / 1_000;
+  };
+  /** The best of `runs` renders of each document, taken in turns, so load on the machine hits both alike. */
+  const best = async (a: DocumentNode, b: DocumentNode, runs: number): Promise<[number, number]> => {
+    await cost(a);
+    await cost(b);
+    const times: [number[], number[]] = [[], []];
+    for (let run = 0; run < runs; run += 1) {
+      times[0].push(await cost(a));
+      times[1].push(await cost(b));
+    }
+    return [Math.min(...times[0]), Math.min(...times[1])];
+  };
+
+  it('renders a form page of 8 fields with 8 choices each in at most 1.2 times the same text as paragraphs', { timeout: 120_000 }, async () => {
+    const fields = ['Grund der Meldung', 'Betroffener Bereich', 'Schlüssel', 'Haustier', 'Zustand', 'Zählerstand', 'Rauchmelder', 'Rückmeldung'];
+    const labels = ['Ja', 'Nein', 'Verloren', 'Gefunden', 'Keller', 'Dachboden', 'Briefkasten', 'Sonstiges'];
+    const page = (asChoices: boolean): DocumentNode =>
+      documentOf(
+        fields.flatMap((field, f): Block[] => [
+          paragraph([field], { weight: 700 }),
+          asChoices
+            ? choices({ items: labels.map((label, i) => ({ label: [`${label} ${f + 1}`], checked: i === f })) })
+            : paragraph([labels.map((label) => `${label} ${f + 1}`).join('   ')]),
+        ]),
+      );
+    const [withChoices, plain] = await best(page(true), page(false), 7);
+    console.log(`a form page: choices ${withChoices.toFixed(1)} ms, paragraphs ${plain.toFixed(1)} ms of processor time`);
+    expect(withChoices).toBeLessThanOrEqual(plain * 1.2);
+  });
+
+  it('renders 100 choices with labels of 200 characters in about the time of the same labels as paragraphs', { timeout: 120_000 }, async () => {
+    const next = random(156);
+    const words = (): string => {
+      let value = WORDS[Math.floor(next() * WORDS.length)]!;
+      while (value.length < 200) value += ` ${WORDS[Math.floor(next() * WORDS.length)]!}`;
+      return value.slice(0, 200).trim();
+    };
+    const labels = Array.from({ length: 100 }, words);
+    const block = choices({ items: labels.map((label) => ({ label: [label] })) });
+    // Each label wraps in the width right of its square, as the paragraphs do in the same width.
+    const room = A4.width - mm(40) - mm(4) - mm(2);
+    const paragraphs = labels.map((label) => paragraph([label], { spaceAfter: 0 }));
+    const [withChoices, plain] = await best(documentOf([block]), { ...documentOf(paragraphs), page: { ...documentOf([]).page, width: room + mm(40) } }, 3);
+    console.log(`100 choices of 200 characters: ${withChoices.toFixed(1)} ms, as paragraphs ${plain.toFixed(1)} ms of processor time`);
+    // Above the paragraphs, which are only laid out: each label here wraps, so it is measured whole once to
+    // find that it does not fit, then laid out in pieces.
+    expect(withChoices).toBeLessThanOrEqual(plain * 1.5);
   });
 });

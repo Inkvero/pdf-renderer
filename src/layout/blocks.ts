@@ -6,10 +6,10 @@ import type { FontBook } from '../fonts.ts';
 import { multiply } from '../path.ts';
 import { qrRects } from '../qr.ts';
 import { splitByFace } from '../text/faces.ts';
-import { breakLines } from '../text/lines.ts';
+import { breakLines, MAX_LINE } from '../text/lines.ts';
 import type { TextBound } from '../text/lines.ts';
 import type { Run } from '../text/lines.ts';
-import type { Block, DocumentNode } from '../tree.ts';
+import type { Block, DocumentNode, Inline } from '../tree.ts';
 import { mm } from '../units.ts';
 import { countItems, translate } from './items.ts';
 import type { Item, ResolvedAssets, Shape, TagNode, TagRef, TagType, TokenLine } from './items.ts';
@@ -223,6 +223,8 @@ export function layoutBlock(block: Block, width: number, ctx: LayoutContext): Fr
       return layoutLine(block, width, ctx);
     case 'checkbox':
       return layoutCheckbox(block, width, ctx);
+    case 'choices':
+      return layoutChoices(block, width, ctx);
     case 'image':
       return layoutImage(block, width, ctx);
     case 'qr':
@@ -243,8 +245,9 @@ const MAX_MEASURED_LINE = 20_000;
 /**
  * The width a block takes when nothing limits it, used for `auto` table and grid columns: the widest line
  * of a paragraph or heading between forced breaks, the widest block of a group or section, a grid's
- * columns at their natural widths. Block types without a natural width count as 0. With `forColumn`, a
- * paragraph line longer than `MAX_MEASURED_LINE` is `LAYOUT_IMPOSSIBLE` at `ctx.path`, before it is shaped.
+ * columns at their natural widths, the items of a `choices` block on one line. Block types without a
+ * natural width count as 0. With `forColumn`, a paragraph line longer than `MAX_MEASURED_LINE` is
+ * `LAYOUT_IMPOSSIBLE` at `ctx.path`, before it is shaped.
  */
 export function naturalWidth(block: Block, ctx: LayoutContext, forColumn = false): number {
   const children = (content: Block[]): number[] =>
@@ -278,7 +281,19 @@ export function naturalWidth(block: Block, ctx: LayoutContext, forColumn = false
     case 'checkbox': {
       const size = block.size ?? CHECKBOX_SIZE;
       const label = block.label ? naturalWidth({ type: 'paragraph', content: block.label }, ctx, forColumn) : 0;
-      return label > 0 ? size + size * CHECKBOX_GAP + label : size;
+      return label > 0 ? size + (block.gap ?? size * CHECKBOX_GAP) + label : size;
+    }
+    case 'choices': {
+      // All items on one line, in the order the layout adds them up.
+      const { size, gap, spacing } = choicesMetrics(block);
+      let total = 0;
+      block.items.forEach((choice, i) => {
+        ctx.checkpoint();
+        const label = naturalWidth({ type: 'paragraph', content: choice.label }, ctx, forColumn);
+        if (i > 0) total += spacing;
+        total += choiceWidth(size, gap, choice.label, label, ctx.book);
+      });
+      return total;
     }
     case 'image':
       return imageSize(block, assetOf(block, ctx), block.maxWidth).width;
@@ -532,18 +547,23 @@ function layoutLine(block: Extract<Block, { type: 'line' }>, width: number, ctx:
 }
 
 /**
- * A stroked square, with two diagonals when checked, and an optional label to its right. The first baseline
- * of the label sits on the bottom edge of the square: the square moves down when the label's first line
- * needs more room above its baseline than the square is tall, otherwise the label moves down.
+ * A stroked square `size` wide, with two diagonals when checked, and a label `gap` to its right, laid out in
+ * `room`. The first baseline of the label sits on the bottom edge of the square: the square moves down when
+ * the label's first line needs more room above its baseline than the square is tall, otherwise the label
+ * moves down. `baseline` is where that edge is, from the top; a label that draws nothing leaves the square
+ * alone, with its bottom edge as the baseline. `ctx` is the context of the unbreakable fragment it goes into.
  */
-function layoutCheckbox(block: Extract<Block, { type: 'checkbox' }>, width: number, ctx: LayoutContext): Fragment[] {
-  const size = block.size ?? CHECKBOX_SIZE;
-  const gap = size * CHECKBOX_GAP;
+function squareWithLabel(
+  size: number,
+  gap: number,
+  checked: boolean,
+  content: Inline[] | undefined,
+  room: number,
+  ctx: LayoutContext,
+): { items: Item[]; height: number; baseline: number } {
   let label: { items: Item[]; height: number } | undefined;
-  if (block.label) {
-    const room = width - size - gap;
-    if (room <= 0) throw new RenderError('LAYOUT_IMPOSSIBLE', 'a checkbox label has no room next to its square', { path: ctx.path });
-    const stacked = stack(layoutText({ type: 'paragraph', content: block.label }, room, onOnePage(ctx, ctx.path)));
+  if (content) {
+    const stacked = stack(layoutText({ type: 'paragraph', content }, room, ctx));
     if (stacked.items.length > 0) label = stacked;
   }
   const first = label?.items.find((item): item is Extract<Item, { kind: 'text' }> => item.kind === 'text');
@@ -552,16 +572,108 @@ function layoutCheckbox(block: Extract<Block, { type: 'checkbox' }>, width: numb
   const labelY = Math.max(0, size - baseline);
 
   const mark = { thickness: DRAWING.width, color: DRAWING.color, ...artifactOf(ctx) };
-  ctx.charge(block.checked ? 3 : 1);
+  ctx.charge(checked ? 3 : 1);
   const items: Item[] = [{ kind: 'rect', x: 0, y: squareY, width: size, height: size, stroke: DRAWING, ...artifactOf(ctx) }];
-  if (block.checked) {
+  if (checked) {
     const [near, far] = [squareY + 0.2 * size, squareY + 0.8 * size];
     items.push({ kind: 'line', x1: 0.2 * size, y1: near, x2: 0.8 * size, y2: far, ...mark });
     items.push({ kind: 'line', x1: 0.8 * size, y1: near, x2: 0.2 * size, y2: far, ...mark });
   }
   if (label) for (const item of label.items) items.push(translate(item, size + gap, labelY));
   const height = Math.max(squareY + size, label ? labelY + label.height : 0);
+  return { items, height, baseline: squareY + size };
+}
+
+/** A square with an optional label to its right, half the square's size away unless `gap` says otherwise. */
+function layoutCheckbox(block: Extract<Block, { type: 'checkbox' }>, width: number, ctx: LayoutContext): Fragment[] {
+  const size = block.size ?? CHECKBOX_SIZE;
+  const gap = block.gap ?? size * CHECKBOX_GAP;
+  const room = width - size - gap;
+  if (block.label && room <= 0) throw new RenderError('LAYOUT_IMPOSSIBLE', 'a checkbox label has no room next to its square', { path: ctx.path });
+  const { items, height } = squareWithLabel(size, gap, block.checked === true, block.label, room, onOnePage(ctx, ctx.path));
   return [{ height, items, breakBefore: 'allowed', spaceAfter: spaceAfterOf(ctx.style), path: ctx.path }];
+}
+
+type ChoicesBlock = Extract<Block, { type: 'choices' }>;
+
+/** The size, gap, spacing and gap between lines of a `choices` block, defaults filled in. */
+const choicesMetrics = (block: ChoicesBlock): { size: number; gap: number; spacing: number; rowGap: number } => {
+  const size = block.size ?? CHECKBOX_SIZE;
+  return { size, gap: block.gap ?? size * CHECKBOX_GAP, spacing: block.spacing ?? size, rowGap: block.rowGap ?? 0 };
+};
+
+/** The UTF-16 code units of a label as written, a page number or count as three digits, counted without shaping. */
+const labelLength = (label: Inline[]): number =>
+  label.reduce((sum, inline) => sum + (typeof inline === 'string' ? inline.length : 'text' in inline ? inline.text.length : 3), 0);
+
+/**
+ * Whether a label draws anything: a page number or count, or a character that is not a space or never
+ * drawn, as a paragraph decides. A mark without width of its own draws something.
+ */
+const drawsSomething = (label: Inline[], book: FontBook): boolean =>
+  label.some((inline) =>
+    typeof inline === 'object' && !('text' in inline)
+      ? true
+      : book.visibleText(book.cleanText(typeof inline === 'string' ? inline : inline.text)).trim() !== '',
+  );
+
+/** The width of an item whose label is `label` wide unbroken: the square alone when the label draws nothing. */
+const choiceWidth = (size: number, gap: number, label: Inline[], natural: number, book: FontBook): number =>
+  drawsSomething(label, book) ? size + gap + natural : size;
+
+/**
+ * One unbreakable fragment: squares with their labels, placed left to right like words. An item goes on the
+ * current line when it fits the rest of it, `spacing` after the item before; otherwise it starts a new line,
+ * `rowGap` below. An item wider than the whole width has a line of its own, and its label wraps in the width
+ * right of its square, as a checkbox label does. The first baselines of the items of a line are on one
+ * line, the lowest of them; a line is as tall as what it holds. Each label is measured once and laid out
+ * once; one of more than `MAX_LINE` code units is not measured and counts as wider than the line.
+ */
+function layoutChoices(block: ChoicesBlock, width: number, ctx: LayoutContext): Fragment[] {
+  const { size, gap, spacing, rowGap } = choicesMetrics(block);
+  const inner = onOnePage(ctx, ctx.path);
+  const items: Item[] = [];
+  /** The items of the line being filled, each with its left edge; `bottom` is where the lines above end. */
+  let line: { x: number; laid: ReturnType<typeof squareWithLabel> }[] = [];
+  let bottom = 0;
+  let x = 0;
+  const endLine = (): void => {
+    const top = items.length > 0 ? bottom + rowGap : 0;
+    const baseline = Math.max(...line.map(({ laid }) => laid.baseline));
+    let height = 0;
+    for (const { x: left, laid } of line) {
+      const down = baseline - laid.baseline;
+      for (const item of laid.items) items.push(translate(item, left, top + down));
+      height = Math.max(height, down + laid.height);
+    }
+    bottom = top + height;
+    line = [];
+    x = 0;
+  };
+  for (const choice of block.items) {
+    ctx.checkpoint();
+    // A label longer than a line can hold is not measured: it is wider than any line, so it stands alone
+    // and wraps, laid out once in a layout bounded by the page as a checkbox label is.
+    const natural = labelLength(choice.label) <= MAX_LINE ? naturalWidth({ type: 'paragraph', content: choice.label }, ctx) : Infinity;
+    const draws = drawsSomething(choice.label, ctx.book);
+    const itemWidth = draws ? size + gap + natural : size;
+    const fits = (from: number): boolean => from + itemWidth <= width + EPSILON;
+    if (line.length > 0 && !fits(x + spacing)) endLine();
+    const left = line.length > 0 ? x + spacing : 0;
+    let room = natural;
+    const wraps = !fits(left);
+    // A label that draws something needs room right of its square, as a checkbox label does.
+    if (wraps && draws) {
+      room = width - size - gap;
+      if (room <= 0) throw new RenderError('LAYOUT_IMPOSSIBLE', 'a choice label has no room next to its square', { path: ctx.path });
+    }
+    line.push({ x: left, laid: squareWithLabel(size, gap, choice.checked === true, choice.label, room, inner) });
+    x = left + itemWidth;
+    // An item wider than a line stands alone on its own.
+    if (wraps) endLine();
+  }
+  if (line.length > 0) endLine();
+  return [{ height: bottom, items, breakBefore: 'allowed', spaceAfter: spaceAfterOf(ctx.style), path: ctx.path }];
 }
 
 type ImageBlock = Extract<Block, { type: 'image' }>;

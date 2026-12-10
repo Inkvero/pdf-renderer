@@ -56,7 +56,7 @@ Any other key is refused, symbol and non-enumerable keys included, so a misspelt
 
 ## What it does
 
-- **Blocks:** headings (two levels), paragraphs, tables, grids, boxes, lines, checkboxes, PNG and SVG images, QR codes, placed blocks at a fixed position, groups, sections, page breaks and spacers.
+- **Blocks:** headings (two levels), paragraphs, tables, grids, boxes, lines, checkboxes, choices (check boxes with labels that flow in a line), PNG and SVG images, QR codes, placed blocks at a fixed position, groups, sections, page breaks and spacers.
 - **Text:** font, size, weight, italic, colour, line height, OpenType features (tabular figures, for example), language; left, right or centred lines; hyphenation for German, English, Turkish and Bosnian; page numbers and the page count anywhere in the text; fallback fonts for characters the font of the text lacks.
 - **Pages:** any page size and margins, headers and footers (a different one on the first page if you like), widow and orphan control, keeps, table header rows repeated on every page, the last rows of a table kept together, and table rows that continue on the next page.
 - **Accessibility:** a tag tree that follows the content, alt text for images and QR codes, the language of the document and of sections in other languages.
