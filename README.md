@@ -69,8 +69,8 @@ Every node of the document tree is described in [docs/document-tree.md](docs/doc
 - No markup or template file format: documents are built in code, as a plain tree.
 - No PDF/A-3 with embedded files, no PDF/UA claim, no watermarks, links or bookmarks.
 - It does not work on existing PDFs (merging, stamping) and does not turn pages into images.
-- Scripts: left-to-right scripts that need no reordering or complex shaping, such as Latin, Greek and Cyrillic. Right-to-left and bidirectional text, CJK line breaking and Indic scripts are not supported.
-- Fonts: static TrueType or OpenType files only. Variable fonts are refused. A weight or style with no registered face is an error; it is never synthesised. A character the font of its text lacks is an error too, unless a [fallback font](docs/render.md#fallback-fonts) has it and may supply it (symbols, punctuation, Latin, Greek and Cyrillic; no other scripts).
+- Scripts: left-to-right scripts that need no reordering or complex shaping, such as Latin, Greek and Cyrillic, and [Hebrew and Arabic inside left-to-right paragraphs](docs/document-tree.md#right-to-left-text) (names and remarks in German or English text, say). A right-to-left paragraph or document direction, the other right-to-left scripts, CJK line breaking and Indic scripts are not supported.
+- Fonts: static TrueType or OpenType files only. Variable fonts are refused. A weight or style with no registered face is an error; it is never synthesised. A character the font of its text lacks is an error too, unless a [fallback font](docs/render.md#fallback-fonts) has it and may supply it (symbols, punctuation, Latin, Greek and Cyrillic, and Hebrew and Arabic in a paragraph that holds them; no other scripts).
 - Hyphenation is off by default, and only for the four languages above.
 
 ## Known limits

@@ -48,6 +48,7 @@ These cannot be changed:
 | A PNG of at most 8 MB and at most 4,096 pixels on a side | `ASSET_INVALID` |
 | An SVG of at most 512 KB, 20,000 elements and 64 levels of nesting, 0.01 to 100,000 units wide and high | `ASSET_INVALID` |
 | Words of at most 100 characters are hyphenated; longer ones are cut at the line width | none |
+| A paragraph with right-to-left text has at most 65,536 UTF-16 code units, and isolates and embeddings in it are nested at most 16 deep (see [right-to-left text](document-tree.md#right-to-left-text)) | `DOCUMENT_INVALID`, with the path of the block |
 
 ## Time limit and abort
 

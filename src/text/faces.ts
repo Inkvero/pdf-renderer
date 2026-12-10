@@ -53,8 +53,10 @@ export const RIGHT_TO_LEFT: RegExp = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc\u
 const IGNORABLE = /\p{Default_Ignorable_Code_Point}/u;
 
 /**
- * Whether a fallback face may supply the character: only what is listed here, never "everything but". A
- * text is cut for fallback fonts only when all its characters are of these.
+ * Whether a fallback face may supply the character: only what is listed here, never "everything but". In a
+ * paragraph without right-to-left text, a text is cut for fallback fonts only when all its characters are of
+ * these; a paragraph with right-to-left text is cut by `bidiRuns` (`bidi-runs.ts`), where every piece is
+ * shaped with its own direction, and Hebrew and Arabic may come from a fallback face as well.
  */
 export const fallbackMaySupply = (ch: string): boolean => SUPPLIED_SCRIPT.test(ch) && !RIGHT_TO_LEFT.test(ch) && !IGNORABLE.test(ch);
 
