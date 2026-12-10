@@ -48,7 +48,8 @@ These cannot be changed:
 | A PNG of at most 8 MB and at most 4,096 pixels on a side | `ASSET_INVALID` |
 | An SVG of at most 512 KB, 20,000 elements and 64 levels of nesting, 0.01 to 100,000 units wide and high | `ASSET_INVALID` |
 | Words of at most 100 characters are hyphenated; longer ones are cut at the line width | none |
-| A paragraph with right-to-left text has at most 65,536 UTF-16 code units, and isolates and embeddings in it are nested at most 16 deep (see [right-to-left text](document-tree.md#right-to-left-text)) | `DOCUMENT_INVALID`, with the path of the block |
+| A paragraph with [right-to-left text](document-tree.md#right-to-left-text) has at most 65,536 UTF-16 code units | `LIMIT_EXCEEDED`, `{ limit: 'maxBidiParagraphLength', value: 65536 }` |
+| Isolates and embeddings in such a paragraph are nested at most 16 deep, together | `LIMIT_EXCEEDED`, `{ limit: 'maxBidiNesting', value: 16 }` |
 
 ## Time limit and abort
 
@@ -73,7 +74,7 @@ Long documents are slow (see the timings in the [README](../README.md#timings)).
 | `DOCUMENT_INVALID` | The document tree or the options are malformed or outside their bounds, or the options have an unknown key; a font cannot be read, is a variable font or a collection, or is registered twice; no face is registered for a family, weight and style that the text uses; a QR payload cannot be encoded, or its modules would be smaller than 0.1 point. | `path`: in the tree relative to the document (`meta.title`, `content[0].rows[1][0]`, `page.header.content[0]`), in the options starting with `options.` (`options.limits.maxPages`, `options.fonts[0].data`, `options.assets.logo.data`, `options.timeoutMs`, `options.signal`). `family` and `reason` for a font file; `family`, `weight` and `italic` for a missing face. |
 | `MISSING_GLYPH` | A character that is drawn is not in the font of its text, nor in any of the [fallback fonts](render.md#fallback-fonts); or it is refused by rule, whatever the fonts have (a private-use character, see [characters refused by rule](render.md#characters-refused-by-rule)). | `char` (for example `U+20AC`) and `font`, the face of the text (for example `Inter-400-normal`); for a character refused by rule also `reason` (type `CharacterRefusal`), for example `private use`. |
 | `ASSET_INVALID` | An asset is malformed, outside the accepted PNG or SVG subset, over `maxImagePixels`, or named by an image but not passed; or an SVG drawing is too large or too small for the image block that places it. | `asset` and `reason`; for an SVG refused where it is placed, also the `path` of the image block; for an SVG refused for a filter, live text or a blend mode, also `feature` (see [Refusals with a feature](#refusals-with-a-feature)). |
-| `LIMIT_EXCEEDED` | A limit or a fixed bound is passed. | `limit` (a field of `Limits`, or `maxFonts` or `maxAssets`) and `value`. |
+| `LIMIT_EXCEEDED` | A limit or a fixed bound is passed. | `limit` (a field of `Limits`, or the fixed bounds `maxFonts`, `maxAssets`, `maxBidiParagraphLength` or `maxBidiNesting`) and `value`. |
 | `TIMEOUT` | The render took longer than `timeoutMs`. | `timeoutMs`. |
 | `ABORTED` | The signal was aborted. | none. |
 | `LAYOUT_IMPOSSIBLE` | The content cannot be laid out: a piece taller than the page body, content kept together that does not fit on a page, content wider than its column, a band that reaches into the page body. | `path` of the block. |
