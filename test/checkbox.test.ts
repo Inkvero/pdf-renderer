@@ -3,7 +3,6 @@
 
 // The bytes of every checkbox shape, pinned, so that a change to how a checkbox is laid out shows.
 
-import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { FontBook } from '../src/fonts.ts';
 import { box, checkbox, grid, mm, paragraph, placed, render, table, text } from '../src/index.ts';
@@ -11,23 +10,11 @@ import { createLayoutContext } from '../src/layout/blocks.ts';
 import { paginate } from '../src/layout/paginate.ts';
 import type { DocumentNode } from '../src/tree.ts';
 import { validateDocument } from '../src/validate.ts';
-import { renderer } from '../src/version.ts';
 import { basicFixture } from './support/fixtures.ts';
+import { pinnedHash } from './support/pinned.ts';
 
 const { fonts } = basicFixture();
 const book = new FontBook(fonts);
-
-/**
- * The sha256 of a PDF without what names the version that wrote it (the producer and the file identifier).
- * The pinned bytes stay the same from one release to the next only while the version string keeps its
- * length: a longer one, such as 0.10.0, moves the offsets of the cross-reference table and the length of the
- * XMP metadata.
- */
-const unnamedHash = (pdf: Uint8Array): string => {
-  const bytes = Buffer.from(pdf).toString('latin1');
-  const unnamed = bytes.replaceAll(renderer, 'inkvero-pdf-renderer').replace(/\/ID \[<[0-9a-f]{32}> <[0-9a-f]{32}>\]/, '/ID []');
-  return createHash('sha256').update(unnamed, 'latin1').digest('hex');
-};
 
 const LONG = Array.from({ length: 14 }, (_, i) => `Wort${i + 1}`).join(' ');
 const SMALL = { width: 300, height: 260, margins: { top: 40, right: 20, bottom: 20, left: 20 } };
@@ -76,7 +63,7 @@ describe('the bytes of every checkbox shape', () => {
 
   it.each(shapes)('stay as they were: %s', { timeout: 30_000 }, async (name, content, page = {}) => {
     const { pdf } = await render(documentOf(content, page), { fonts });
-    expect(unnamedHash(pdf)).toBe(PINNED[name]);
+    expect(pinnedHash(pdf)).toBe(PINNED[name]);
   });
 
   it('pin auto columns whose labels are each on one line', () => {

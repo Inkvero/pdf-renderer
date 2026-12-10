@@ -18,6 +18,7 @@ import { breakLinesTraced } from '../src/text/lines.ts';
 import { fallbackMaySupply, splitByFace } from '../src/text/faces.ts';
 import { checkPdf } from './support/checks.ts';
 import { basicFixture, loadFont } from './support/fixtures.ts';
+import { pinnedHash } from './support/pinned.ts';
 import { structureText } from './support/struct.ts';
 
 const inter = basicFixture().fonts;
@@ -497,9 +498,10 @@ describe('a symbol followed by a variation selector', () => {
       paragraph(['\u2610 offen \u2611 erledigt \u26a0 Achtung \u2714 fertig']),
       paragraph(['Be\u00adtriebs\u200bkosten Zähler\u200dstand Wort\u2060bindung und \u200c ohne Bindung ', text('\u2714 fett', { weight: 700 })], { hyphenate: true }),
     ];
-    expect((await render(documentOf(content), { fonts, fallbackFonts: [MONO] })).sha256).toBe('66c3e4ee5fee63a6aa41b893ed3780007efa3293f6cef7b96a0bc6db21b71a81');
+    // The bytes 0.4.0 wrote, without the version that wrote them.
+    expect(pinnedHash((await render(documentOf(content), { fonts, fallbackFonts: [MONO] })).pdf)).toBe('1f0efb14c239444c45a854c26c09d3558e85e91a36b5160d4b566898f139ab5c');
     const plain = [paragraph(['Be\u00adtriebs\u200bkosten Zähler\u200dstand Wort\u2060bindung \u26a0 Achtung'])];
-    expect((await render(documentOf(plain), { fonts: inter })).sha256).toBe('ea89ab6a4b4512da67f62108568ef3f6f1c5f9cf3f8e2486341efbb04e3ecf09');
+    expect(pinnedHash((await render(documentOf(plain), { fonts: inter })).pdf)).toBe('415df68ce918b87cf91282d7ab7372d1f2515229e96d9b4df3875612c9139ba6');
   });
 
   it('writes the three symbols with their selectors as valid PDF/A', async () => {

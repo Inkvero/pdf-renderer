@@ -22,6 +22,7 @@ import { validateDocument } from '../src/validate.ts';
 import { PdfkitWriter } from '../src/writer-pdfkit.ts';
 import { checkPdf, need, rasterize } from './support/checks.ts';
 import { basicFixture } from './support/fixtures.ts';
+import { pinnedHash } from './support/pinned.ts';
 import { encodePng } from './support/png.ts';
 import type { PngSpec } from './support/png.ts';
 
@@ -461,8 +462,9 @@ describe('image block, vertical alignment', () => {
       fonts,
       assets: { ...assets, logo: { type: 'svg', data: svgAsset('logo.svg') } },
     });
-    // Rendered by 0.4.0, before images had valign, from the same document, fonts and images.
-    expect(result.sha256).toBe('d09a233f244e050608ddedeafe06db6e360f31b5df8cff8efc6065394c99adcb');
+    // Rendered by 0.4.0, before images had valign, from the same document, fonts and images; without the
+    // version that wrote it, which every release changes.
+    expect(pinnedHash(result.pdf)).toBe('5ea100d2f5ae53090d87b5c1453888300711ce12430bc8f042f8528c233b0c7d');
   });
 });
 

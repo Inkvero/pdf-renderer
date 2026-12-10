@@ -21,6 +21,7 @@ import type { Block, DocumentNode, PageSetup, TextStyle } from '../src/tree.ts';
 import { EPSILON } from '../src/units.ts';
 import { validateDocument } from '../src/validate.ts';
 import { basicFixture, loadFont } from './support/fixtures.ts';
+import { pinnedHash } from './support/pinned.ts';
 
 type TextItem = Extract<Item, { kind: 'text' }>;
 
@@ -386,19 +387,20 @@ const words = (length: number, seed = 7): string => {
 const A4: PageSetup = { width: 595.28, height: 841.89, margins: { top: 40, right: 40, bottom: 40, left: 40 } };
 const regular = [{ family: 'Inter', weight: 400 as const, style: 'normal' as const, data: loadFont('Inter-Regular.ttf') }];
 
-/** The SHA-256 of the PDF, or the code and details of the error it fails with. */
+/** The SHA-256 of the PDF without the version that wrote it, or the code and details of the error it fails with. */
 const outcome = async (content: Block[], page: PageSetup = A4, size = 10, maxShapedCharacters?: number, style: Partial<DocumentNode['style']> = {}): Promise<string> => {
   const doc: DocumentNode = { meta: { title: 'T', author: 'A', lang: 'de', creationDate: '2026-12-10' }, page, style: { font: 'Inter', size, ...style }, content };
   try {
     const out = await render(doc, { fonts: regular, limits: maxShapedCharacters ? { maxShapedCharacters } : {} });
-    return out.sha256;
+    return pinnedHash(out.pdf);
   } catch (error) {
     if (!(error instanceof RenderError)) throw error;
     return `${error.code} ${JSON.stringify(error.details)}`;
   }
 };
 
-// The pinned values are those of the release before lines were fitted with the slack.
+// The pinned values are those of the release before lines were fitted with the slack (0.4.0), without the
+// version that wrote them.
 describe('a long checkbox label', () => {
   it('stops at the height of a placed block before a shaped-character limit is reached', async () => {
     const content = [paragraph(['x']), placed({ x: 50, y: 50, width: 200, height: 40, content: [checkbox({ label: [words(4000)] })] })];
@@ -412,7 +414,7 @@ describe('a long checkbox label', () => {
   it('wraps within the shaped characters it needed before', { timeout: 30_000 }, async () => {
     const page = { width: 14_400, height: 14_400, margins: { top: 10, right: 10, bottom: 10, left: 10 } };
     const content = [checkbox({ label: [words(30_000)] })];
-    expect(await outcome(content, page, 3, 60_293)).toBe('27a75d0b44527707840b4ad990d4fdac515c36aeb1db6d164289614b228be374');
+    expect(await outcome(content, page, 3, 60_293)).toBe('b93b8ff124e31a13619d28a9e409c07d8359d71da500cb96c3e3d22b363924cf');
     expect(await outcome(content, page, 3, 60_292)).toBe('LIMIT_EXCEEDED {"limit":"maxShapedCharacters","value":60292}');
   });
 });
@@ -420,7 +422,7 @@ describe('a long checkbox label', () => {
 describe('a checkbox label that wraps', () => {
   it('has the same bytes as before outside an auto column', async () => {
     const content = [checkbox({ label: [words(300)] }), checkbox({ checked: true, size: 9, label: [words(300, 8)] })];
-    expect(await outcome(content)).toBe('b130880a09fb923bb9eb117d7c1530f4637944cb53d1b13ff9da12e2d3bcb82b');
+    expect(await outcome(content)).toBe('d024a12ec3f201cdeae699b1d33c966d16c4c45160c62be5d774f392f6835e84');
   });
 
   it('still wraps in auto columns shrunk to fit the page', () => {
@@ -452,17 +454,17 @@ describe('shaped characters', () => {
   // now. A document none of whose text broke for rounding is the same as before, in bytes too; one whose text
   // did shapes less now that the text is not broken.
   const pins: Record<string, { before: number; now: number; sha: string }> = {
-    'checkboxes in a grid': { before: 47, now: 40, sha: '278c0ab2fa103a11e40142f4e44e69b7d1af33cc2ea8252ec768244cc6b46bb4' },
-    'boxes in a table': { before: 71, now: 40, sha: '5a6bdd6968bf28099d5d2a06eae18f0791adb87e919fb0c039fabdd20f336f34' },
-    'a box in a group in a box in a grid': { before: 51, now: 25, sha: '9049c9b63c69d9cf0d85304a660cef1688533598df3c16d89bf69ec170c65054' },
-    'a grid in a placed block': { before: 48, now: 41, sha: '8affe8c8e5c3942cf11071afa67ad1a0a64cb3ad03c17a3c1d28c3bf8c7b2ee4' },
-    'a grid in a header': { before: 48, now: 41, sha: '8f47386e82906f106955e13f0d68559cca4f85a8b6845305bfaa2fb2b35dd366' },
-    'text that wraps outside a column': { before: 1729, now: 1729, sha: 'd39a13782e7d589fee7b12832afe1836d55be9be8c1f41d9be99b59a8c2a5fd7' },
-    'long labels shrunk to fit': { before: 3160, now: 3160, sha: 'e245c22015362a82c005cd444d7d26fdc751784c0c483c718a800c1088cbf894' },
-    'wrapping paragraphs': { before: 4647, now: 4647, sha: '90eb9c8b3b589bb5277e4c521361f6d6683a45442cf9cfb260761497586eb0be' },
-    'right-aligned text': { before: 2305, now: 2305, sha: 'fa79378ec763dfdb4a411e22b2bf6b764f3f1d962dfec5edf73b3fbeab986fac' },
-    'centred text': { before: 3031, now: 3031, sha: 'ec9a6ec0e707fff8e5877945e1503bdc0f072c025e775ce92b7a3cf9afdf4c43' },
-    'hyphenated text': { before: 4893, now: 4893, sha: 'ba072e416903d319eb312d5ad5330b023b7693c0d32ff01b0b8b8fac2c7e732f' },
+    'checkboxes in a grid': { before: 47, now: 40, sha: '769928a76d98d07c63e2d408d904ec6981c6afff939ae35280773322df7f5791' },
+    'boxes in a table': { before: 71, now: 40, sha: 'ecfb5da0fe3690b7187c8f703d1f4ddf3ae3090afa8e79bc993dceb3d4302083' },
+    'a box in a group in a box in a grid': { before: 51, now: 25, sha: '98292db17c73de52e58c5f4168ed9e307f0f08787972db9124d29b1bd59a15dd' },
+    'a grid in a placed block': { before: 48, now: 41, sha: '394752ebfc7f4356e826072fc573dc23be9b4567510f6bc75732acc85bece3f1' },
+    'a grid in a header': { before: 48, now: 41, sha: '4aae60540bcbb5e382af99986a317342150ad02f0aa703ee772e32528a157e9e' },
+    'text that wraps outside a column': { before: 1729, now: 1729, sha: 'f87fb21ec96e46914e227d2d8e92e1c43b8204b69426dc4c2830dcace56c5eed' },
+    'long labels shrunk to fit': { before: 3160, now: 3160, sha: '00deb8c2081c43bd06197f7eb11ba233a4bd1b96753338c0bec5214841af4d36' },
+    'wrapping paragraphs': { before: 4647, now: 4647, sha: 'fb56e586fdc48b7b211d1177639e9b9d8d1a07121ea106e4555163931a6a3964' },
+    'right-aligned text': { before: 2305, now: 2305, sha: '2dafe4e5062ed0555e675b69bef0942ccb658ec727ec173f75c8537cd39f29af' },
+    'centred text': { before: 3031, now: 3031, sha: '5a69948d0ae357251c77933dab9a3998bfecd50c0a42716f4ffd89eadb24b6a3' },
+    'hyphenated text': { before: 4893, now: 4893, sha: 'd531c6663f0f6da739dade766a70b3c01a8fcf97ec5f585e0619e36246388310' },
   };
 
   for (const [name, content, page, style] of documents) {
