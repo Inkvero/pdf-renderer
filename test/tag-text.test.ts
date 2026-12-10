@@ -78,6 +78,25 @@ describe('how a line ends, from the line breaker', () => {
     expect(ends(cut).every((end) => end === undefined)).toBe(true);
   });
 
+  it('breaks a line next to a variation selector as next to nothing, and draws no selector', () => {
+    // Inter has U+26A0. Before, after and around the space where the line breaks.
+    const cases: [string, string][] = [
+      ['Achtung\ufe0f \u26a0\ufe0e zwei', 'Achtung \u26a0 zwei'],
+      ['Achtung \ufe0f\u26a0\ufe0f zwei', 'Achtung \u26a0 zwei'],
+      ['Achtung\ufe0e\ufe0f \ufe0f\u26a0 zwei\ufe0f', 'Achtung \u26a0 zwei'],
+    ];
+    for (const [value, plain] of cases) {
+      for (const at of [width('Achtung') + 1, width('Achtung \u26a0') + 1]) {
+        const lines = lay([run(value)], at);
+        const want = lay([run(plain)], at);
+        expect(lines.map(textOf), JSON.stringify(value)).toEqual(want.map(textOf));
+        expect(ends(lines), JSON.stringify(value)).toEqual(ends(want));
+        expect(lines.map((line) => line.width)).toEqual(want.map((line) => line.width));
+        expect(lines.map(textOf).join('')).not.toMatch(/[\ufe0e\ufe0f]/);
+      }
+    }
+  });
+
   it('marks one space for several, and keeps every text and width as it was', () => {
     const lines = lay([run('eins   zwei')], width('zwei') + 1);
     expect(lines.map(textOf)).toEqual(['eins', 'zwei']);
@@ -110,6 +129,18 @@ describe('text read through the tag tree', () => {
     expect(result!.texts[1]).toBe('Echter Bindestrich: Hausverwaltungs-Software Hausverwaltungs-Software Hausverwaltungs-Software.');
     expect(result!.texts[2]!.replaceAll('­', '')).toBe('Weiche Trennung: Donaudampfschifffahrtsgesellschaft Donaudampfschifffahrtsgesellschaft.');
   });
+
+  it('reads lines broken next to a variation selector as the source text without the selectors', async ({ skip }) => {
+    const source = 'Achtung\ufe0f \u26a0\ufe0f Rauchmelder geprüft \u26a0\ufe0e\ufe0f Fenster \ufe0f\u26a0 offen\ufe0e Donau\u00addampf\ufe0f\u00adschiff';
+    const plain = source.replace(/[\ufe0e\ufe0f]/g, '');
+    for (const bodyWidth of [40, 55, 70, 90]) {
+      const result = await read(documentOf([paragraph([source], { hyphenate: true })], bodyWidth));
+      if (!result) skip('poppler is not installed');
+      const expected = await read(documentOf([paragraph([plain], { hyphenate: true })], bodyWidth));
+      expect(result!.texts, `width ${bodyWidth}`).toEqual(expected!.texts);
+      expect(result!.texts[0]!.replaceAll('\u00ad', '')).toBe(plain.replaceAll('\u00ad', ''));
+    }
+  }, 60_000);
 
   it('adds nothing at a hard line break', async ({ skip }) => {
     const result = await read(documentOf([paragraph(['Zeile eins\nZeile zwei'])]));

@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { RenderError } from '../src/index.ts';
-import { FontBook } from '../src/fonts.ts';
+import { FontBook, NEVER_DRAWN } from '../src/fonts.ts';
 import type { FontInput } from '../src/index.ts';
 
 const load = (name: string): Uint8Array =>
@@ -91,6 +91,18 @@ describe('FontBook', () => {
     expect(book.visibleText('')).toBe('');
     const text = 'Be­triebs​kosten';
     expect(book.measure(regular, text, 10)).toBe(book.measure(regular, book.visibleText(text), 10));
+  });
+
+  it('removes the variation selectors U+FE0E and U+FE0F when it cleans text, and no other character', () => {
+    expect(book.cleanText('\u2611\ufe0f erledigt \u26a0\ufe0e\ufe0f')).toBe('\u2611 erledigt \u26a0');
+    expect(book.cleanText('\ufe0f\ufe0e')).toBe('');
+    expect(book.cleanText('a\ufe0f\tb\r\u00ad\ufe0e\u200d')).toBe('a b\u00ad\u200d');
+    // Other variation selectors, a Mongolian one and the ignorable characters stay, as before.
+    for (const ch of ['\ufe00', '\ufe0d', '\u{e0100}', '\u{e01ef}', '\u180b', '\u200e', '\ufeff', '\u034f']) {
+      expect(book.cleanText(`a${ch}b`)).toBe(`a${ch}b`);
+    }
+    // The characters that are never drawn are the five they were.
+    expect([...NEVER_DRAWN].sort((a, b) => a - b)).toEqual([0x00ad, 0x200b, 0x200c, 0x200d, 0x2060]);
   });
 
   it('cleans text', () => {
