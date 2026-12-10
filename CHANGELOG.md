@@ -1,5 +1,17 @@
 # @inkvero/pdf-renderer
 
+## 0.5.0
+
+### Minor Changes
+
+- 2edcf84: A `choices` block: 1 to 100 check boxes with labels, placed left to right and wrapped onto new lines like words, with `size`, `gap`, `spacing` and `rowGap`. A checkbox takes a `gap` between its square and its label; without it nothing changes.
+- 9a04c7f: New image option `valign`: `top`, `middle` or `bottom`. With it the image block is `maxHeight` high and the image sits at the top, middle or bottom of that box, for PNG and SVG; `align` places it across as before. An image that already fills `maxHeight` is placed as without the option. Without `valign` nothing changes: the block is as high as the image and the bytes are the same as before. The width an `auto` column gives the image is the same with and without it. Any other value is `DOCUMENT_INVALID` with the path of the option. See `docs/document-tree.md`.
+
+### Patch Changes
+
+- 08719e2: Text is no longer broken by rounding where it fits its width exactly: a checkbox label or a boxed text in an `auto` column of a grid or table, a text beside a checkbox in a nested grid, or a block given exactly the width of its text. A line now fits when it is no wider than the room plus a millionth of a point, the slack the layout already used elsewhere.
+- 1c0c7a2: The variation selectors U+FE0E and U+FE0F (text and emoji presentation, often found after a symbol in pasted text, as in `☑️` or `⚠️`) are no longer refused with `MISSING_GLYPH`: they are removed from a text before it is laid out, so a text with them is laid out, drawn and read back exactly as the same text without them, and a symbol followed by one is drawn from a fallback font where the font of the text lacks it. Only these two: other variation selectors are characters like any other, and a symbol that only a colour emoji font has still fails with `MISSING_GLYPH`. The title, the author and alt texts keep them as before. A document without them has the same bytes as before. See `docs/document-tree.md`.
+
 ## 0.4.0
 
 ### Minor Changes
