@@ -280,13 +280,15 @@ const consent = checkbox({ label: ['I agree to be contacted by email.'] });
 
 ### image
 
-`image({ asset, maxWidth, maxHeight, align?, alt?, decorative? })`. Draws a PNG or SVG asset passed in `options.assets` under the name `asset`. The image is scaled, keeping its aspect ratio, to the largest size that fits `maxWidth` by `maxHeight` and the width available; a small image is enlarged. `align` (default `left`) places it in the width available. `maxWidth` and `maxHeight` are 0 to 14,400 points. An image is tagged `Figure` with `alt` as its alternative text; `alt` is required and may not be empty unless `decorative` is `true`, which marks the image as decoration without a tag, and is at most 32,767 bytes as written. An image never splits across pages.
+`image({ asset, maxWidth, maxHeight, align?, valign?, alt?, decorative? })`. Draws a PNG or SVG asset passed in `options.assets` under the name `asset`. The image is scaled, keeping its aspect ratio, to the largest size that fits `maxWidth` by `maxHeight` and the width available; a small image is enlarged. `align` (default `left`) places it in the width available. Without `valign` the block is as high as the image; with `valign` (`top`, `middle` or `bottom`) the block is `maxHeight` high and the image sits at its top, middle or bottom, so that images of different shapes line up on one edge and the blocks after them start at the same place. The width an `auto` column gives the image does not change with `valign`. `maxWidth` and `maxHeight` are 0 to 14,400 points. An image is tagged `Figure` with `alt` as its alternative text; `alt` is required and may not be empty unless `decorative` is `true`, which marks the image as decoration without a tag, and is at most 32,767 bytes as written. An image never splits across pages.
 
 Which PNG and SVG files are accepted is listed in [limits.md](limits.md#png).
 
 ```ts
 const stamp = image({ asset: 'stamp', maxWidth: mm(30), maxHeight: mm(30), align: 'right', alt: 'Stamp of the office' });
 const logo = image({ asset: 'logo', maxWidth: mm(14), maxHeight: mm(14), decorative: true });
+// A logo of any shape whose bottom edge is 8 mm below the top of its box.
+const letterhead = image({ asset: 'logo', maxWidth: mm(40), maxHeight: mm(8), valign: 'bottom', alt: 'Logo of the office' });
 ```
 
 ### qr

@@ -10,6 +10,7 @@ const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const TEXT_KEYS = ['font', 'size', 'weight', 'italic', 'color', 'features', 'lang'];
 const PARAGRAPH_KEYS = [...TEXT_KEYS, 'lineHeight', 'align', 'spaceAfter', 'hyphenate'];
 const ALIGNS = ['left', 'right', 'center'];
+const VALIGNS = ['top', 'middle', 'bottom'];
 /** Levels of blocks inside each other: a block in a group in a box is three levels deep. */
 const MAX_NESTING = 64;
 /** The largest length, in points: the largest page side PDF/A allows (200 inches). */
@@ -394,11 +395,12 @@ function blockFields(value: Obj, path: string, enclosing: Enclosing, inCell: boo
       return;
     }
     case 'image': {
-      const o = object(value, path, ['type', 'asset', 'maxWidth', 'maxHeight', 'align', 'alt', 'decorative']);
+      const o = object(value, path, ['type', 'asset', 'maxWidth', 'maxHeight', 'align', 'valign', 'alt', 'decorative']);
       str(required(o, 'asset', path), join(path, 'asset'), true);
       length(required(o, 'maxWidth', path), join(path, 'maxWidth'));
       length(required(o, 'maxHeight', path), join(path, 'maxHeight'));
       optional(o, 'align', path, (v, p) => oneOf(v, p, ALIGNS));
+      optional(o, 'valign', path, (v, p) => oneOf(v, p, VALIGNS));
       optional(o, 'alt', path, (v, p) => pdfString(v, p));
       optional(o, 'decorative', path, bool);
       if (o.decorative !== true && (!has(o, 'alt') || o.alt === '')) {

@@ -139,6 +139,23 @@ describe('placing an SVG whose composed numbers leave the range PDF/A allows', (
     expect(error.details).toEqual({ asset: 'logo', reason: REASON, path: 'content[0]' });
   });
 
+  it('checks the placement with the vertical offset of valign composed in', async () => {
+    // A view box 1 by 0.5 placed in 100 by 100: scale 100, 50 pt high, 50 pt of room below it. The translation
+    // of 10,000,000 becomes exactly the bound at the top, and passes it once the image is moved down.
+    const svg = `<svg ${NS} viewBox="0 0 1 0.5"><rect width="1" height="0.5" fill="#123456"/><g transform="translate(0 10000000)"><rect width="0.5" height="0.5"/></g></svg>`;
+    const box = (valign?: 'top' | 'middle' | 'bottom'): Block =>
+      image({ asset: 'logo', maxWidth: 100, maxHeight: 100, alt: 'Logo', ...(valign ? { valign } : {}) });
+    for (const valign of [undefined, 'top'] as const) {
+      const result = await render(documentOf([box(valign)], 200), { fonts, assets: svgAsset(svg) });
+      expect(largest((await writtenNumbers(result.pdf)).content)).toBe(BOUND);
+    }
+    for (const valign of ['middle', 'bottom'] as const) {
+      const error = await errorOf(() => render(documentOf([box(valign)], 200), { fonts, assets: svgAsset(svg) }));
+      expect(error.code).toBe('ASSET_INVALID');
+      expect(error.details).toEqual({ asset: 'logo', reason: REASON, path: 'content[0]' });
+    }
+  });
+
   it('renders ordinary logos with large but sane transforms', async () => {
     const svg = `<svg ${NS} viewBox="0 0 200 100">
       <defs><linearGradient id="g" gradientTransform="scale(100)"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient></defs>

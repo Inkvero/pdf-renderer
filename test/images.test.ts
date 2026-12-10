@@ -297,6 +297,171 @@ describe('bands with images', () => {
   });
 });
 
+describe('image block, vertical alignment', () => {
+  const W = mm(40);
+  const H = mm(8);
+  const NS = 'xmlns="http://www.w3.org/2000/svg"';
+  /** 40 by 4: wider than the box, so it is drawn W wide and W / 10 high. */
+  const widePng = encodePng({ width: 40, height: 4, colorType: 2, pixel: (x, y) => [x * 6, y * 60, 120] });
+  /** 2 by 10: narrower than the box, so it is drawn exactly H high; the reference for the top of the box. */
+  const tallPng = encodePng({ width: 2, height: 10, colorType: 2, pixel: (x, y) => [x * 100, y * 25, 60] });
+  const assets: Assets = {
+    wide: pngAsset(widePng),
+    drawing: svgText(`<svg ${NS} viewBox="0 0 100 10"><rect width="100" height="10" fill="#204080"/></svg>`),
+    tall: pngAsset(tallPng),
+    bild: pngAsset(rgbPng),
+  };
+  const logo = (asset: string, extra: object = {}): Block => image({ asset, maxWidth: W, maxHeight: H, alt: 'Logo', ...extra });
+  const VALIGNS = ['top', 'middle', 'bottom'] as const;
+  type Edges = { top: number; bottom: number; left: number; right: number };
+  /** The edges of the first image drawn on the page: a PNG item, or the bounds of the paths of a drawing. */
+  const edgesOf = (page: Page): Edges => {
+    const png = pngsOf(page)[0];
+    if (png) return { top: png.y, bottom: png.y + png.height, left: png.x, right: png.x + png.width };
+    const bounds = pathsOf(page).map((item) => pathBounds(item.d, item.transform)!);
+    expect(bounds.length).toBeGreaterThan(0);
+    return {
+      top: Math.min(...bounds.map((b) => b.minY)),
+      bottom: Math.max(...bounds.map((b) => b.maxY)),
+      left: Math.min(...bounds.map((b) => b.minX)),
+      right: Math.max(...bounds.map((b) => b.maxX)),
+    };
+  };
+  const baselineOf = (page: Page, text: string): number => {
+    const item = page.items.find((i) => i.kind === 'text' && i.text === text);
+    expect(item, text).toBeDefined();
+    return item!.kind === 'text' ? item!.baseline : NaN;
+  };
+  const expectPlaced = (edges: Edges, valign: (typeof VALIGNS)[number], top: number, height: number): void => {
+    expect(edges.bottom - edges.top).toBeCloseTo(height, 6);
+    const expected = valign === 'top' ? top : valign === 'middle' ? top + (H - height) / 2 : top + H - height;
+    expect(edges.top, valign).toBeCloseTo(expected, 6);
+  };
+  const SPACED = { ...STYLE, spaceAfter: 6 };
+
+  for (const asset of ['wide', 'drawing']) {
+    for (const [where, wrap, height] of [
+      ['the full width', (b: Block): Block => b, W / 10],
+      ['a column 60 pt wide', (b: Block): Block => grid({ columns: [{ width: 60 }], cells: [[b]] }), 6],
+    ] as const) {
+      it(`places a 10:1 ${asset === 'wide' ? 'PNG' : 'SVG'} at the top, middle or bottom of a box H high in ${where}, the next block H below`, async () => {
+        const reference = (await lay([p('Davor'), wrap(logo('tall')), p('Danach')], assets, {}, SPACED)).pages[0]!;
+        const top = edgesOf(reference).top;
+        for (const valign of VALIGNS) {
+          const page = (await lay([p('Davor'), wrap(logo(asset, { valign })), p('Danach')], assets, {}, SPACED)).pages[0]!;
+          expectPlaced(edgesOf(page), valign, top, height);
+          expect(baselineOf(page, 'Danach')).toBeCloseTo(baselineOf(reference, 'Danach'), 9);
+        }
+      });
+    }
+  }
+
+  it('keeps align in the width available', async () => {
+    for (const asset of ['wide', 'drawing']) {
+      const page = (await lay([grid({ columns: [{ width: 60 }], cells: [[logo(asset, { valign: 'bottom', align: 'right' })]] })], assets)).pages[0]!;
+      const edges = edgesOf(page);
+      expect(edges.left).toBeCloseTo(20, 6);
+      expect(edges.right).toBeCloseTo(80, 6);
+      const right = (await lay([logo(asset, { valign: 'middle', align: 'right' })], assets)).pages[0]!;
+      expect(edgesOf(right).right).toBeCloseTo(280, 6);
+    }
+  });
+
+  it('changes nothing for an image that already fills the box', async () => {
+    const plain = (await lay([logo('bild'), p('Danach')], assets)).pages[0]!;
+    expect(pngsOf(plain)[0]!.height).toBeCloseTo(H, 9);
+    for (const valign of VALIGNS) {
+      expect((await lay([logo('bild', { valign }), p('Danach')], assets)).pages[0]!.items).toEqual(plain.items);
+    }
+  });
+
+  it('gives an auto column the width the image is drawn at, as without valign', async () => {
+    for (const valign of [undefined, ...VALIGNS]) {
+      const laidOut = await lay([table({ columns: [{ auto: true }, { fr: 1 }], inset: 0, rows: [[logo('wide', { valign }), p('Rest')]] })], assets);
+      expect(baselineOf(laidOut.pages[0]!, 'Rest')).toBeDefined();
+      const rest = laidOut.pages[0]!.items.find((i) => i.kind === 'text')!;
+      expect(rest.kind === 'text' && rest.x).toBeCloseTo(20 + W, 9);
+    }
+  });
+
+  describe('in a table cell, a box, a header and a placed block', () => {
+    const containers: [string, (content: Block[]) => { content: Block[]; page?: Partial<PageSetup> }][] = [
+      ['a table cell', (content) => ({ content: [table({ columns: [{ width: 150 }], inset: 3, rows: [[group(content)]] }), p('Danach')] })],
+      ['a box', (content) => ({ content: [box(content, { inset: 4 }), p('Danach')] })],
+      [
+        'a header',
+        (content) => ({ content: [p('Text')], page: { header: { offset: 10, content }, margins: { top: 80, right: 20, bottom: 20, left: 20 } } }),
+      ],
+      ['a placed block', (content) => ({ content: [placed({ x: 40, y: 30, width: 150, height: 60, content })] })],
+    ];
+    for (const [where, make] of containers) {
+      it(`places the image in the box of fixed height in ${where}`, async () => {
+        const layOut = async (block: Block): Promise<Page> => {
+          const { content, page } = make([block, p('Nach')]);
+          return (await lay(content, assets, page)).pages[0]!;
+        };
+        const reference = await layOut(logo('tall'));
+        const top = edgesOf(reference).top;
+        for (const asset of ['wide', 'drawing']) {
+          for (const valign of VALIGNS) {
+            const page = await layOut(logo(asset, { valign }));
+            expectPlaced(edgesOf(page), valign, top, W / 10);
+            expect(baselineOf(page, 'Nach')).toBeCloseTo(baselineOf(reference, 'Nach'), 9);
+            if (where !== 'a header' && where !== 'a placed block') {
+              expect(baselineOf(page, 'Danach')).toBeCloseTo(baselineOf(reference, 'Danach'), 9);
+            }
+          }
+        }
+      });
+    }
+  });
+
+  it('is tagged Figure with its alt text, or a layout artifact when decorative', async () => {
+    for (const asset of ['wide', 'drawing']) {
+      const laidOut = await lay([logo(asset, { valign: 'bottom' }), logo(asset, { valign: 'bottom', decorative: true, alt: undefined })], assets);
+      expect(laidOut.tags.map((t) => [t.type, t.parent, t.alt])).toEqual([['Document', null, undefined], ['Figure', 0, 'Logo']]);
+      const items = laidOut.pages[0]!.items;
+      const tagged = items.filter((i) => 'tag' in i && i.tag === 1);
+      const decoration = items.filter((i) => 'artifact' in i && i.artifact === 'layout');
+      expect(tagged).toHaveLength(1);
+      expect(decoration).toHaveLength(1);
+      const [figure] = tagged;
+      const [art] = decoration;
+      const bottom = (item: Item): number =>
+        item.kind === 'png' ? item.y + item.height : item.kind === 'path' ? pathBounds(item.d, item.transform)!.maxY : NaN;
+      expect(bottom(figure!)).toBeCloseTo(20 + H, 6);
+      expect(bottom(art!)).toBeCloseTo(20 + 2 * H, 6);
+    }
+  });
+
+  it('refuses any other valign, naming its path', async () => {
+    for (const valign of ['up', 1, null, 'Top', '']) {
+      const error = await errorOf(() => validateDocument(documentOf([p('Text'), logo('wide', { valign })])));
+      expect(error.code).toBe('DOCUMENT_INVALID');
+      expect(error.details).toEqual({ path: 'content[1].valign' });
+    }
+  });
+
+  it('without valign, writes the same bytes as before the option existed', async () => {
+    const footer = { offset: 10, content: [grid({ columns: [{ width: 60 }, { fr: 1 }], cells: [[logo('wide', { decorative: true, alt: undefined }), p('Fuß')]] })] };
+    const header = { offset: 10, content: [image({ asset: 'logo', maxWidth: 80, maxHeight: 20, alt: 'Kopf', align: 'right' })] };
+    const content: Block[] = [
+      logo('wide'),
+      logo('drawing', { align: 'center' }),
+      image({ asset: 'logo', maxWidth: 100, maxHeight: 60, alt: 'Logo', align: 'right' }),
+      table({ columns: [{ width: 50 }, { auto: true }, { fr: 1 }], rows: [[logo('wide'), logo('bild'), p('Rechts')]] }),
+      box([logo('drawing'), p('Im Kasten')], { inset: 4, stroke: { width: 0.5, color: '#000000' } }),
+      placed({ x: 150, y: 120, width: 100, height: 40, content: [logo('tall', { align: 'right' })] }),
+    ];
+    const result = await render(documentOf(content, { header, footer, height: 400, margins: { top: 50, right: 20, bottom: 50, left: 20 } }), {
+      fonts,
+      assets: { ...assets, logo: { type: 'svg', data: svgAsset('logo.svg') } },
+    });
+    // Rendered by 0.4.0, before images had valign, from the same document, fonts and images.
+    expect(result.sha256).toBe('d09a233f244e050608ddedeafe06db6e360f31b5df8cff8efc6065394c99adcb');
+  });
+});
+
 /** The text of every deflated stream of a PDF. */
 const streamsOf = (pdf: Uint8Array): string => {
   const text = Buffer.from(pdf).toString('latin1');
@@ -532,6 +697,22 @@ describe('render, images', () => {
         table({ columns: [{ width: 60 }, { fr: 1 }], rows: [[image({ asset: 'logo', maxWidth: 60, maxHeight: 30, alt: 'Logo klein' }), p('Beispiel Werkstatt')]] }),
       ]),
       { fonts, assets: { logo: { type: 'svg', data: svgAsset('logo.svg') } } },
+    );
+    await checkPdf(result.pdf);
+  });
+
+  it('writes a PNG and an SVG at the bottom and in the middle of a box of fixed height as valid PDF/A', { timeout: 90_000 }, async () => {
+    const result = await render(
+      documentOf([
+        box([image({ asset: 'foto', maxWidth: mm(40), maxHeight: mm(20), alt: 'Ein Farbverlauf', valign: 'bottom', align: 'right' })], {
+          stroke: { width: 0.5, color: '#000000' },
+        }),
+        grid({
+          columns: [{ width: 60 }, { fr: 1 }],
+          cells: [[image({ asset: 'logo', maxWidth: 60, maxHeight: 40, alt: 'Logo', valign: 'middle' }), p('Beispiel Werkstatt')]],
+        }),
+      ]),
+      { fonts, assets: { foto: pngAsset(rgbPng), logo: { type: 'svg', data: svgAsset('logo.svg') } } },
     );
     await checkPdf(result.pdf);
   });

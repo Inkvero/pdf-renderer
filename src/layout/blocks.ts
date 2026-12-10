@@ -616,8 +616,10 @@ const PLACEMENT_REASON = 'the drawing is too large or too small for the place it
 
 /**
  * One unbreakable fragment: the image scaled to fit its box and the available width, keeping its aspect
- * ratio (a small image is enlarged), aligned in the available width. A PNG is one item; an SVG drawing
- * gives its paths with the placement composed into their transforms. A drawing whose composed numbers pass
+ * ratio (a small image is enlarged), aligned in the available width. With `valign` the fragment is
+ * `maxHeight` high and the image sits at its top, middle or bottom; an image that fills the height (within
+ * rounding) is placed as without it, so that rounding moves nothing. A PNG is one item; an SVG drawing gives
+ * its paths with the placement composed into their transforms. A drawing whose composed numbers pass
  * `MAX_PLACED_NUMBER` is `ASSET_INVALID`, naming the asset and the block: the cause is in the file, whose
  * transforms reach millions of times its own size, and a caller that leaves out a refused asset can do so
  * here too.
@@ -627,13 +629,16 @@ function layoutImage(block: ImageBlock, width: number, ctx: LayoutContext): Frag
   const size = imageSize(block, asset, width);
   const align = block.align ?? 'left';
   const x = align === 'right' ? width - size.width : align === 'center' ? (width - size.width) / 2 : 0;
+  const room = block.valign === undefined || block.maxHeight - size.height <= EPSILON ? 0 : block.maxHeight - size.height;
+  const height = room > 0 ? block.maxHeight : size.height;
+  const y = block.valign === 'bottom' ? room : block.valign === 'middle' ? room / 2 : 0;
   const ref = figureRef(ctx, block.alt, block.decorative === true);
   let items: Item[];
   if (asset.type === 'png') {
     ctx.charge(1);
-    items = [{ kind: 'png', x, y: 0, width: size.width, height: size.height, data: asset.data, asset: block.asset, ...ref }];
+    items = [{ kind: 'png', x, y, width: size.width, height: size.height, data: asset.data, asset: block.asset, ...ref }];
   } else {
-    const placement = [size.scale, 0, 0, size.scale, x, 0];
+    const placement = [size.scale, 0, 0, size.scale, x, y];
     // Every placement copies the drawing's shapes, those inside groups too: charged before they are copied.
     ctx.charge(countItems(asset.drawing.items), asset.drawing.segments);
     const refuse = (): RenderError =>
@@ -663,7 +668,7 @@ function layoutImage(block: ImageBlock, width: number, ctx: LayoutContext): Frag
       return { ...placed, ...ref } as Item;
     });
   }
-  return [{ height: size.height, items, breakBefore: 'allowed', spaceAfter: spaceAfterOf(ctx.style), path: ctx.path }];
+  return [{ height, items, breakBefore: 'allowed', spaceAfter: spaceAfterOf(ctx.style), path: ctx.path }];
 }
 
 /**
