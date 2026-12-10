@@ -28,6 +28,8 @@ const MAX_EM = 100;
 const MAX_FR = 1_000;
 const MAX_KEEP_LAST_ROWS = 1_000;
 const MAX_QUIET_ZONE = 100;
+/** The most items a `choices` block may have. */
+const MAX_CHOICES = 100;
 /** The longest string PDF/A allows, in bytes as the PDF holds it. */
 const MAX_STRING_BYTES = 32_767;
 /** The longest language tag, in characters. */
@@ -388,10 +390,25 @@ function blockFields(value: Obj, path: string, enclosing: Enclosing, inCell: boo
       return;
     }
     case 'checkbox': {
-      const o = object(value, path, ['type', 'size', 'checked', 'label']);
+      const o = object(value, path, ['type', 'size', 'checked', 'label', 'gap']);
       optional(o, 'size', path, length);
       optional(o, 'checked', path, bool);
       optional(o, 'label', path, inlines);
+      optional(o, 'gap', path, length);
+      return;
+    }
+    case 'choices': {
+      const o = object(value, path, ['type', 'items', 'size', 'gap', 'spacing', 'rowGap']);
+      const itemsPath = join(path, 'items');
+      const list = array(required(o, 'items', path), itemsPath);
+      if (list.length < 1 || list.length > MAX_CHOICES) fail(itemsPath, `must have 1 to ${MAX_CHOICES} items`);
+      list.forEach((item, i) => {
+        const p = `${itemsPath}[${i}]`;
+        const choice = object(item, p, ['label', 'checked']);
+        inlines(required(choice, 'label', p), join(p, 'label'));
+        optional(choice, 'checked', p, bool);
+      });
+      for (const key of ['size', 'gap', 'spacing', 'rowGap']) optional(o, key, path, length);
       return;
     }
     case 'image': {

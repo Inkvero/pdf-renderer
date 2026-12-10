@@ -35,6 +35,11 @@ export function checkbox(opts: Opts<'checkbox'> = {}): Of<'checkbox'> {
   return { type: 'checkbox', ...opts };
 }
 
+/** Squares with labels, placed left to right and wrapped onto new lines like words. */
+export function choices(opts: Opts<'choices'>): Of<'choices'> {
+  return { type: 'choices', ...opts };
+}
+
 export function image(opts: Opts<'image'>): Of<'image'> {
   return { type: 'image', ...opts };
 }

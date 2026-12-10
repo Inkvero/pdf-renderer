@@ -15,7 +15,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 /** Every name the public entry exports, values and types, as the published declaration file has it. */
 const PUBLIC = [
   'A4', 'Band', 'Block', 'Column', 'DocumentNode', 'FontInput', 'Inline', 'Limits', 'PageSetup', 'ParagraphStyle', 'RefusedFeature', 'RenderError',
-  'RenderErrorCode', 'RenderOptions', 'RenderResult', 'Size', 'TableRules', 'TextStyle', 'box', 'checkAsset', 'checkbox', 'grid', 'group', 'heading', 'image',
+  'RenderErrorCode', 'RenderOptions', 'RenderResult', 'Size', 'TableRules', 'TextStyle', 'box', 'checkAsset', 'checkbox', 'choices', 'grid', 'group', 'heading', 'image',
   'line', 'mm', 'pageBreak', 'pageCount', 'pageNumber', 'paragraph', 'placed', 'qr', 'render', 'section', 'spacer', 'table', 'text',
   'validateDocument', 'version',
 ];
@@ -59,7 +59,7 @@ describe('the public entry', () => {
 
   it('exports exactly these values at run time', () => {
     expect(Object.keys(entry).sort()).toEqual(PUBLIC.filter((name) => name in entry).sort());
-    expect(Object.keys(entry)).toHaveLength(24);
+    expect(Object.keys(entry)).toHaveLength(25);
   });
 
   it('declares exactly these names, values and types, in the published declarations', () => {
