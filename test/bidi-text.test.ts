@@ -16,12 +16,14 @@ import type { Item, LaidOut } from '../src/layout/items.ts';
 import { paginate } from '../src/layout/paginate.ts';
 import { lineLevels, paragraphLevels, useParagraphLevels, visualOrder } from '../src/text/bidi.ts';
 import { checkRightToLeft } from '../src/text/faces.ts';
+import type { CharacterRefusal } from '../src/text/faces.ts';
 import { LayoutMemory, PdfkitWriter } from '../src/writer-pdfkit.ts';
 import { SAMPLE_LINES, textOf } from './support/bidi-lines.ts';
 import type { SampleLine } from './support/bidi-lines.ts';
 import { sampleLevels, withLevels } from './support/bidi-double.ts';
 import { checkPdf } from './support/checks.ts';
 import { basicFixture, loadFont } from './support/fixtures.ts';
+import { expectRefusedCharacter } from './support/refusals.ts';
 import { structureText } from './support/struct.ts';
 
 let restore = (): void => {};
@@ -268,35 +270,32 @@ const errorOf = async (content: Block[]): Promise<RenderError> => {
 };
 
 describe('what a paragraph with right-to-left text may hold', () => {
-  const refused: [string, number][] = [
-    ['left-to-right override', 0x202d],
-    ['right-to-left override', 0x202e],
-    ['Hebrew presentation form', 0xfb2a],
-    ['Arabic presentation form', 0xfb56],
-    ['Arabic ligature', 0xfdf2],
-    ['Arabic presentation form B', 0xfe8d],
-    ['Arabic ligature lam-alef', 0xfefb],
-    ['Syriac', 0x0710],
-    ['Thaana', 0x0780],
-    ["N'Ko", 0x07ca],
-    ['Samaritan', 0x0800],
-    ['Arabic Extended-B (Unicode 14)', 0x0870],
-    ['Arabic Extended-A, added in Unicode 14', 0x08b5],
-    ['Arabic, added in Unicode 14', 0x061d],
-    ['Phoenician', 0x10900],
-    ['Arabic mathematical letters', 0x1ee00],
+  const refused: [string, number, CharacterRefusal][] = [
+    ['left-to-right override', 0x202d, 'direction override'],
+    ['right-to-left override', 0x202e, 'direction override'],
+    ['Hebrew presentation form', 0xfb2a, 'presentation form'],
+    ['Arabic presentation form', 0xfb56, 'presentation form'],
+    ['Arabic ligature', 0xfdf2, 'presentation form'],
+    ['Arabic presentation form B', 0xfe8d, 'presentation form'],
+    ['Arabic ligature lam-alef', 0xfefb, 'presentation form'],
+    ['Syriac', 0x0710, 'script not accepted'],
+    ['Thaana', 0x0780, 'script not accepted'],
+    ["N'Ko", 0x07ca, 'script not accepted'],
+    ['Samaritan', 0x0800, 'script not accepted'],
+    ['Phoenician', 0x10900, 'script not accepted'],
+    ['Arabic mathematical letters', 0x1ee00, 'script not accepted'],
+    ['Arabic Extended-B (Unicode 14)', 0x0870, 'not in Unicode 13'],
+    ['Arabic Extended-A, added in Unicode 14', 0x08b5, 'not in Unicode 13'],
+    ['Arabic, added in Unicode 14', 0x061d, 'not in Unicode 13'],
   ];
-  it.each(refused)('refuses %s, naming the character', async (_, codePoint) => {
-    const hex = `U+${codePoint.toString(16).toUpperCase().padStart(4, '0')}`;
+  it.each(refused)('refuses %s, naming the character', async (_, codePoint, reason) => {
     const error = await errorOf([paragraph(['Kunde \u05d3\u05d5\u05d3 ', `x${String.fromCodePoint(codePoint)}y`])]);
-    expect(error.code).toBe('DOCUMENT_INVALID');
-    expect(error.details).toMatchObject({ path: 'content[0]', char: hex });
-    expect(error.message).toContain(hex);
+    expectRefusedCharacter(error, 'content[0]', `U+${codePoint.toString(16).toUpperCase().padStart(4, '0')}`, reason);
   });
 
   it('names the cell a refused character is in', async () => {
     const error = await errorOf([table({ columns: [{ width: 200 }], rows: [[paragraph(['\u05d3\u05d5\u05d3 \u202e'])]] })]);
-    expect(error.details).toMatchObject({ path: 'content[0].rows[0][0]', char: 'U+202E' });
+    expectRefusedCharacter(error, 'content[0].rows[0][0]', 'U+202E', 'direction override');
   });
 
   it('accepts the marks, isolates and embeddings, and ignores an unmatched closing character', () => {
@@ -312,7 +311,7 @@ describe('what a paragraph with right-to-left text may hold', () => {
     expect(() => checkRightToLeft(nest(16, '\u202b', '\u202c'), 'content[0]')).not.toThrow();
     expect(() => checkRightToLeft(`${'\u202b'.repeat(8)}${nest(8, '\u2066', '\u2069')}${'\u202c'.repeat(8)}`, 'content[0]')).not.toThrow();
     for (const text17 of [nest(17, '\u2067', '\u2069'), nest(17, '\u202a', '\u202c'), `${'\u202b'.repeat(9)}${nest(8, '\u2066', '\u2069')}`]) {
-      expect(() => checkRightToLeft(text17, 'content[0]')).toThrow(expect.objectContaining({ code: 'DOCUMENT_INVALID', details: expect.objectContaining({ path: 'content[0]' }) }));
+      expect(() => checkRightToLeft(text17, 'content[0]')).toThrow(expect.objectContaining({ code: 'LIMIT_EXCEEDED', details: { limit: 'maxBidiNesting', value: 16 } }));
     }
     // A closing character pops what it closes: sixteen after sixteen are never more than sixteen deep.
     expect(() => checkRightToLeft(`${nest(16, '\u2067', '\u2069')}${nest(16, '\u202b', '\u202c')}`, 'content[0]')).not.toThrow();
@@ -331,8 +330,8 @@ describe('what a paragraph with right-to-left text may hold', () => {
       expect(fine.pageCount).toBeGreaterThan(1);
       calls = 0;
       const error = await errorOf([paragraph([`${atBound}\u05d0`])]);
-      expect(error.code).toBe('DOCUMENT_INVALID');
-      expect(error.details).toMatchObject({ path: 'content[0]' });
+      expect(error.code).toBe('LIMIT_EXCEEDED');
+      expect(error.details).toEqual({ limit: 'maxBidiParagraphLength', value: 65_536 });
       expect(calls).toBe(0);
     } finally {
       useParagraphLevels(before);
@@ -340,10 +339,27 @@ describe('what a paragraph with right-to-left text may hold', () => {
   }, 60_000);
 
   it('leaves a paragraph without right-to-left letters as it was, overrides included', async () => {
-    // No Hebrew or Arabic and no accepted direction character: today's path, so the font of the text decides.
-    const error = await errorOf([paragraph(['abc \u202e def'])]);
-    expect(error.code).toBe('MISSING_GLYPH');
-    expect(error.details).toMatchObject({ char: 'U+202E' });
+    // No Hebrew or Arabic and no accepted direction character: nothing is reordered, so an override is not
+    // refused there; the font of the text decides, as in 0.5.0, whose errors for these paragraphs these are.
+    const before = useParagraphLevels(undefined);
+    try {
+      for (const [value, fallbackFonts] of [['abc \u202e def', []], ['abc \u202e def', [MONO]], ['\u202dKonto 1234', []]] as const) {
+        const error = await (async () => {
+          try {
+            await render(documentOf([paragraph([value])]), { fonts: FONTS, fallbackFonts: [...fallbackFonts] });
+          } catch (thrown) {
+            return thrown as RenderError;
+          }
+          throw new Error('rendered');
+        })();
+        expect(error.code).toBe('MISSING_GLYPH');
+        expect(error.details).toEqual({ char: value.includes('\u202e') ? 'U+202E' : 'U+202D', font: 'Inter-400-normal' });
+      }
+      // With a direction character it does take the path where text is reordered, and the override is refused.
+      expectRefusedCharacter(await errorOf([paragraph(['\u202dKonto 1234\u202c'])]), 'content[0]', 'U+202D', 'direction override');
+    } finally {
+      useParagraphLevels(before);
+    }
   });
 
   it('adds no hyphen inside a Hebrew or Arabic word', () => {
