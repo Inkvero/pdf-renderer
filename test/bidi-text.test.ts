@@ -1,0 +1,359 @@
+// Copyright 2026 The Inkvero Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// Hebrew and Arabic inside left-to-right paragraphs, headings and table cells: the order each line is shown
+// in, Arabic joining, mirrored brackets, the text read back through the structure tree, the characters that
+// are refused and the bounds of the work. The sample lines and their expected order are in
+// `support/bidi-lines.ts`.
+
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { heading, mm, paragraph, render, table, text, validateDocument } from '../src/index.ts';
+import type { Block, DocumentNode, FontInput, RenderError } from '../src/index.ts';
+import { FontBook } from '../src/fonts.ts';
+import type { Shaping } from '../src/fonts.ts';
+import { createLayoutContext } from '../src/layout/blocks.ts';
+import type { Item, LaidOut } from '../src/layout/items.ts';
+import { paginate } from '../src/layout/paginate.ts';
+import { lineLevels, paragraphLevels, useParagraphLevels, visualOrder } from '../src/text/bidi.ts';
+import { checkRightToLeft } from '../src/text/faces.ts';
+import { LayoutMemory, PdfkitWriter } from '../src/writer-pdfkit.ts';
+import { SAMPLE_LINES, textOf } from './support/bidi-lines.ts';
+import type { SampleLine } from './support/bidi-lines.ts';
+import { sampleLevels, withLevels } from './support/bidi-double.ts';
+import { checkPdf } from './support/checks.ts';
+import { basicFixture, loadFont } from './support/fixtures.ts';
+import { structureText } from './support/struct.ts';
+
+let restore = (): void => {};
+beforeAll(() => {
+  restore = withLevels();
+});
+afterAll(() => restore());
+
+const noto = (family: string, weight: 400 | 700, file: string): FontInput => ({ family, weight, style: 'normal', data: loadFont(file) });
+const HEBREW = 'Noto Sans Hebrew';
+const ARABIC = 'Noto Sans Arabic';
+const MONO = 'DejaVu Sans Mono';
+const FONTS: FontInput[] = [
+  ...basicFixture().fonts,
+  noto(HEBREW, 400, 'NotoSansHebrew-Regular.ttf'),
+  noto(HEBREW, 700, 'NotoSansHebrew-Bold.ttf'),
+  noto(ARABIC, 400, 'NotoSansArabic-Regular.ttf'),
+  noto(ARABIC, 700, 'NotoSansArabic-Bold.ttf'),
+  noto(MONO, 400, 'DejaVuSansMono.ttf'),
+];
+/** The document font has no Hebrew or Arabic: they come from the fallback fonts. */
+const FALLBACK = [HEBREW, ARABIC, MONO];
+
+const META = { title: 'Zeilen', author: 'Muster GmbH', lang: 'de', creationDate: '2026-12-01' };
+const documentOf = (content: Block[]): DocumentNode => ({
+  meta: META,
+  page: { width: 595, height: 842, margins: { top: 50, right: 50, bottom: 50, left: 50 } },
+  style: { font: 'Inter', size: 10 },
+  content,
+});
+const inlines = (line: SampleLine) => line.parts.map((part) => (typeof part === 'string' ? part : text(part.bold, { weight: 700 })));
+
+type Context = 'paragraph' | 'heading' | 'cell' | 'right' | 'center';
+const blockOf = (line: SampleLine, context: Context): Block => {
+  if (context === 'heading') return heading(2, inlines(line));
+  if (context === 'cell') return table({ columns: [{ width: mm(60) }], rows: [[paragraph(inlines(line))]] });
+  return paragraph(inlines(line), context === 'right' || context === 'center' ? { align: context } : {});
+};
+
+const bookOf = (fallbackFonts = FALLBACK): FontBook => new FontBook(FONTS, { fallbackFonts });
+const layOut = (content: Block[], book = bookOf()): LaidOut => {
+  const doc = validateDocument(documentOf(content));
+  return paginate(doc, createLayoutContext(doc, book));
+};
+type TextItem = Extract<Item, { kind: 'text' }>;
+const textItems = (laidOut: LaidOut): TextItem[] => laidOut.pages.flatMap((page) => page.items.filter((item): item is TextItem => item.kind === 'text'));
+
+/** The text items of each drawn line, top to bottom, each line left to right. */
+const drawnLines = (items: TextItem[]): TextItem[][] => {
+  const lines = new Map<number, TextItem[]>();
+  for (const item of items) lines.set(item.baseline, [...(lines.get(item.baseline) ?? []), item]);
+  return [...lines.entries()].sort(([a], [b]) => a - b).map(([, line]) => line.sort((a, b) => a.x - b.x));
+};
+
+/** A drawn line as it is shown: the characters of its runs left to right (a right-to-left run reversed). */
+const shown = (line: TextItem[]): string =>
+  line.map((item) => (item.shaping?.direction === 'rtl' ? [...item.text].reverse().join('') : item.text)).join('').trimEnd();
+
+const CONTROLS = /[\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069]/;
+
+/**
+ * What each drawn line should show, from the levels of the whole paragraph: the line's typed text (its
+ * `/ActualText`) located in the paragraph, rules L1 and L2 for that stretch, mirrored where a character is at an
+ * odd level, without the explicit direction characters and trailing spaces.
+ */
+const expectedLines = (sample: SampleLine, lines: TextItem[][]): string[] => {
+  const all = textOf(sample);
+  const levels = paragraphLevels().levels(all, () => {});
+  let from = 0;
+  return lines.map((line) => {
+    const typed = line[0]!.logical!.text.trimEnd();
+    const start = all.indexOf(typed, from);
+    expect(start, `the typed text of a line is a part of the paragraph: ${JSON.stringify(typed)}`).toBeGreaterThanOrEqual(0);
+    from = start + typed.length;
+    const levelsOfLine = lineLevels(all, levels, start, start + typed.length);
+    return visualOrder(levelsOfLine)
+      .map((i) => {
+        const ch = all[start + i]!;
+        const mirrored = levelsOfLine[i]! % 2 === 1 ? paragraphLevels().mirror(ch.codePointAt(0)!) : undefined;
+        return mirrored === undefined ? ch : String.fromCodePoint(mirrored);
+      })
+      .filter((ch) => !CONTROLS.test(ch))
+      .join('')
+      .trimEnd();
+  });
+};
+
+const ALIGNED = new Set(['L01', 'L05', 'L06', 'L13', 'L15', 'L29']);
+const cases: [string, Context][] = SAMPLE_LINES.flatMap((line) => [
+  ...(['paragraph', 'heading', 'cell'] as const).map((context): [string, Context] => [line.name, context]),
+  ...(ALIGNED.has(line.name) ? (['right', 'center'] as const).map((context): [string, Context] => [line.name, context]) : []),
+]);
+const byName = (name: string): SampleLine => SAMPLE_LINES.find((line) => line.name === name)!;
+
+describe('the order of a line with right-to-left text', () => {
+  it.each(cases)('%s as %s: every drawn line in the order of the algorithm', (name, context) => {
+    const sample = byName(name);
+    const lines = drawnLines(textItems(layOut([blockOf(sample, context)])));
+    expect(lines.map(shown)).toEqual(expectedLines(sample, lines));
+    if (lines.length === 1) expect(shown(lines[0]!)).toBe(sample.visual);
+  });
+
+  it('keeps a paragraph without right-to-left characters off the new path: no levels are asked for', async () => {
+    let calls = 0;
+    const counting = { levels: (t: string, c: () => void) => ((calls += 1), sampleLevels.levels(t, c)), mirror: sampleLevels.mirror };
+    const before = useParagraphLevels(counting);
+    try {
+      const { document, fonts } = basicFixture();
+      await render(document, { fonts });
+      await render(documentOf([paragraph(['Gr\u00f6\u00dfe 12 m\u00b2 (gepr\u00fcft) \u2192 fertig, 01.11.2026, 1.234,56 \u20ac'])]), { fonts: FONTS, fallbackFonts: FALLBACK });
+      expect(calls).toBe(0);
+      await render(documentOf([paragraph(['Kunde: \u05d3\u05d5\u05d3'])]), { fonts: FONTS, fallbackFonts: FALLBACK });
+      expect(calls).toBe(1);
+    } finally {
+      useParagraphLevels(before);
+    }
+  });
+
+  it('draws a Hebrew or Arabic stretch in one font family, also across a change of weight', () => {
+    for (const sample of SAMPLE_LINES) {
+      for (const line of drawnLines(textItems(layOut([blockOf(sample, 'paragraph')])))) {
+        const family = (item: TextItem): string => item.face.key.replace(/-\d+-(normal|italic)$/, '');
+        for (let i = 1; i < line.length; i += 1) {
+          const [a, b] = [line[i - 1]!, line[i]!];
+          if (a.shaping?.script && a.shaping.script === b.shaping?.script && a.shaping.level === b.shaping.level) {
+            expect(family(b), `${sample.name}`).toBe(family(a));
+          }
+        }
+      }
+    }
+  });
+});
+
+describe('Arabic joining', () => {
+  const book = bookOf();
+  /** The glyph names of each right-to-left Arabic run of a drawn line, runs in the order they are shown. */
+  const runsOf = (line: TextItem[]): string[] => {
+    const runs: string[][] = [];
+    let previous: TextItem | undefined;
+    for (const item of line) {
+      const arabic = item.shaping?.script === 'arab' && item.shaping.direction === 'rtl';
+      if (!arabic) {
+        previous = undefined;
+        continue;
+      }
+      const names = book.shape(item.face, item.text, item.features, item.shaping!).glyphs.map((glyph) => glyph.name);
+      if (previous && previous.shaping!.level === item.shaping!.level) runs[runs.length - 1]!.unshift(...names);
+      else runs.push(names);
+      previous = item;
+    }
+    return runs.map((names) => names.join('|'));
+  };
+
+  it.each(SAMPLE_LINES.filter((line) => line.joined).map((line) => line.name))('%s: joined as HarfBuzz joins it', (name) => {
+    const sample = byName(name);
+    const got = drawnLines(textItems(layOut([blockOf(sample, 'paragraph')]))).flatMap(runsOf);
+    expect([...got].sort()).toEqual([...sample.joined!].sort());
+  });
+
+  it('keeps a zero-width non-joiner typed in an Arabic word, and draws nothing for it', () => {
+    const face = book.face(ARABIC, 400, false);
+    const rtl: Shaping = { script: 'arab', direction: 'rtl', level: 1 };
+    const names = (value: string): string => book.shape(face, value, [], rtl).glyphs.map((glyph) => glyph.name).join('|');
+    expect(names('\u0645\u064a\u200c\u062e\u0648\u0627\u0647\u0645')).toBe(
+      'uni0645.fina|uni0647.init|uni0627|uni0648.fina|dotabovear|uni062D.init|twodotshorizontalbelowar|uni0649.fina|uni0645.init',
+    );
+    expect(names('\u0645\u064a\u062e\u0648\u0627\u0647\u0645')).toBe(
+      'uni0645.fina|uni0647.init|uni0627|uni0648.fina|dotabovear|uni062D.medi|twodotshorizontalbelowar|uni066E.medi.wide|uni0645.init',
+    );
+  });
+
+  it('joins across a change of style inside a word, cut where it was typed', () => {
+    const items = textItems(layOut([paragraph(['Kundin: ', text('\u0641\u0627\u0637', { weight: 700 }), '\u0645\u0629'])]));
+    const arabic = items.filter((item) => item.shaping?.script === 'arab');
+    expect(arabic.map((item) => [item.face.key, item.text])).toEqual([
+      [`${ARABIC}-700-normal`, '\u0641\u0627\u0637'],
+      [`${ARABIC}-400-normal`, '\u0645\u0629'],
+    ]);
+    expect(arabic[0]!.shaping).toMatchObject({ joinAfter: true });
+    expect(arabic[1]!.shaping).toMatchObject({ joinBefore: true });
+  });
+
+  it('draws bold Arabic from the regular face when the fallback family has no bold face', () => {
+    const regularOnly = new FontBook(FONTS.filter((font) => !(font.family === ARABIC && font.weight === 700)), { fallbackFonts: FALLBACK });
+    const items = textItems(layOut([paragraph([text('Fett \u0645\u0631\u062d\u0628\u0627', { weight: 700 })])], regularOnly));
+    expect(items.filter((item) => item.shaping?.script === 'arab').map((item) => item.face.key)).toEqual([`${ARABIC}-400-normal`]);
+  });
+});
+
+describe('measuring and drawing', () => {
+  it('draws every run of a right-to-left paragraph with the glyphs and the width it was measured with', async () => {
+    const book = bookOf();
+    const laidOut = layOut(SAMPLE_LINES.map((line) => blockOf(line, 'paragraph')), book);
+    const drawn: { text: string; glyphs: number[]; width: number }[] = [];
+    const writer = new PdfkitWriter({ observe: (value, glyphs, width) => drawn.push({ text: value, glyphs, width }) });
+    await writer.write(laidOut, { ...META, producer: 'test' });
+    const expected = textItems(laidOut)
+      .filter((item) => item.shaping)
+      .map((item) => ({
+        text: item.text,
+        glyphs: book.shape(item.face, item.text, item.features, item.shaping!).glyphs.map((glyph) => glyph.id),
+        width: book.measure(item.face, item.text, item.size, item.features, item.shaping),
+      }));
+    const got = drawn.filter((run) => run.text !== ' ');
+    expect(got.map(({ text: t, glyphs }) => ({ text: t, glyphs }))).toEqual(expected.map(({ text: t, glyphs }) => ({ text: t, glyphs })));
+    got.forEach((run, i) => expect(Math.abs(run.width - expected[i]!.width)).toBeLessThanOrEqual(1e-6));
+  });
+
+  it('refuses to draw a right-to-left run when the shaping cannot be handed to the writer', () => {
+    const rtl: Shaping = { script: 'hebr', direction: 'rtl', level: 1 };
+    expect(() => new LayoutMemory().install({ _font: {} } as never, rtl)).toThrow(/internal error/);
+    const own = { _font: { layoutRun: () => ({ glyphs: [], positions: [] }) } };
+    Object.defineProperty(own._font, 'layoutRun', { value: own._font.layoutRun, enumerable: true });
+    expect(() => new LayoutMemory().install(own as never, rtl)).toThrow(/internal error/);
+  });
+});
+
+describe('the text read back through the structure tree', () => {
+  for (const context of ['paragraph', 'heading', 'cell'] as const) {
+    it(`reads every sample line as typed, as ${context}`, async ({ skip }) => {
+      const { pdf } = await render(documentOf(SAMPLE_LINES.map((line) => blockOf(line, context))), { fonts: FONTS, fallbackFonts: FALLBACK });
+      const structure = await structureText(pdf);
+      if (!structure) skip('poppler is not installed');
+      const texts = structure!.blocks.filter((block) => block.type !== 'TD' && block.type !== 'TR' && block.type !== 'Table').map((block) => block.text);
+      expect(texts).toEqual(SAMPLE_LINES.map(textOf));
+      await checkPdf(pdf);
+    }, 120_000);
+  }
+});
+
+const errorOf = async (content: Block[]): Promise<RenderError> => {
+  try {
+    await render(documentOf(content), { fonts: FONTS, fallbackFonts: FALLBACK });
+  } catch (error) {
+    return error as RenderError;
+  }
+  throw new Error('rendered');
+};
+
+describe('what a paragraph with right-to-left text may hold', () => {
+  const refused: [string, number][] = [
+    ['left-to-right override', 0x202d],
+    ['right-to-left override', 0x202e],
+    ['Hebrew presentation form', 0xfb2a],
+    ['Arabic presentation form', 0xfb56],
+    ['Arabic ligature', 0xfdf2],
+    ['Arabic presentation form B', 0xfe8d],
+    ['Arabic ligature lam-alef', 0xfefb],
+    ['Syriac', 0x0710],
+    ['Thaana', 0x0780],
+    ["N'Ko", 0x07ca],
+    ['Samaritan', 0x0800],
+    ['Arabic Extended-B (Unicode 14)', 0x0870],
+    ['Arabic Extended-A, added in Unicode 14', 0x08b5],
+    ['Arabic, added in Unicode 14', 0x061d],
+    ['Phoenician', 0x10900],
+    ['Arabic mathematical letters', 0x1ee00],
+  ];
+  it.each(refused)('refuses %s, naming the character', async (_, codePoint) => {
+    const hex = `U+${codePoint.toString(16).toUpperCase().padStart(4, '0')}`;
+    const error = await errorOf([paragraph(['Kunde \u05d3\u05d5\u05d3 ', `x${String.fromCodePoint(codePoint)}y`])]);
+    expect(error.code).toBe('DOCUMENT_INVALID');
+    expect(error.details).toMatchObject({ path: 'content[0]', char: hex });
+    expect(error.message).toContain(hex);
+  });
+
+  it('names the cell a refused character is in', async () => {
+    const error = await errorOf([table({ columns: [{ width: 200 }], rows: [[paragraph(['\u05d3\u05d5\u05d3 \u202e'])]] })]);
+    expect(error.details).toMatchObject({ path: 'content[0].rows[0][0]', char: 'U+202E' });
+  });
+
+  it('accepts the marks, isolates and embeddings, and ignores an unmatched closing character', () => {
+    for (const ch of ['\u200e', '\u200f', '\u061c', '\u2066', '\u2067', '\u2068', '\u2069', '\u202a', '\u202b', '\u202c']) {
+      expect(() => checkRightToLeft(`\u05d3 ${ch} x`, 'content[0]')).not.toThrow();
+    }
+    expect(() => checkRightToLeft('\u202c\u2069\u202c \u05d3', 'content[0]')).not.toThrow();
+  });
+
+  it('nests isolates and embeddings at most 16 deep together, and refuses one more', () => {
+    const nest = (n: number, open: string, close: string): string => `${open.repeat(n)}\u05d3${close.repeat(n)}`;
+    expect(() => checkRightToLeft(nest(16, '\u2067', '\u2069'), 'content[0]')).not.toThrow();
+    expect(() => checkRightToLeft(nest(16, '\u202b', '\u202c'), 'content[0]')).not.toThrow();
+    expect(() => checkRightToLeft(`${'\u202b'.repeat(8)}${nest(8, '\u2066', '\u2069')}${'\u202c'.repeat(8)}`, 'content[0]')).not.toThrow();
+    for (const text17 of [nest(17, '\u2067', '\u2069'), nest(17, '\u202a', '\u202c'), `${'\u202b'.repeat(9)}${nest(8, '\u2066', '\u2069')}`]) {
+      expect(() => checkRightToLeft(text17, 'content[0]')).toThrow(expect.objectContaining({ code: 'DOCUMENT_INVALID', details: expect.objectContaining({ path: 'content[0]' }) }));
+    }
+    // A closing character pops what it closes: sixteen after sixteen are never more than sixteen deep.
+    expect(() => checkRightToLeft(`${nest(16, '\u2067', '\u2069')}${nest(16, '\u202b', '\u202c')}`, 'content[0]')).not.toThrow();
+    // A line break starts a new paragraph: nothing stays open across it.
+    expect(() => checkRightToLeft(`${'\u2067'.repeat(16)}\n${'\u2067'.repeat(16)}\u05d3`, 'content[0]')).not.toThrow();
+  });
+
+  it('refuses a paragraph with right-to-left text of more than 65,536 code units before any work on it', async () => {
+    let calls = 0;
+    const counting = { levels: (t: string, c: () => void) => ((calls += 1), sampleLevels.levels(t, c)), mirror: sampleLevels.mirror };
+    const before = useParagraphLevels(counting);
+    try {
+      const atBound = '\u05d0\u05d1\u05d2 '.repeat(16_384);
+      expect(atBound.length).toBe(65_536);
+      const fine = await render(documentOf([paragraph([atBound])]), { fonts: FONTS, fallbackFonts: FALLBACK, limits: { maxPages: 200 } });
+      expect(fine.pageCount).toBeGreaterThan(1);
+      calls = 0;
+      const error = await errorOf([paragraph([`${atBound}\u05d0`])]);
+      expect(error.code).toBe('DOCUMENT_INVALID');
+      expect(error.details).toMatchObject({ path: 'content[0]' });
+      expect(calls).toBe(0);
+    } finally {
+      useParagraphLevels(before);
+    }
+  }, 60_000);
+
+  it('leaves a paragraph without right-to-left letters as it was, overrides included', async () => {
+    // No Hebrew or Arabic and no accepted direction character: today's path, so the font of the text decides.
+    const error = await errorOf([paragraph(['abc \u202e def'])]);
+    expect(error.code).toBe('MISSING_GLYPH');
+    expect(error.details).toMatchObject({ char: 'U+202E' });
+  });
+
+  it('adds no hyphen inside a Hebrew or Arabic word', () => {
+    const word = '\u05d1\u05d9\u05ea\u05d4\u05e1\u05e4\u05e8\u05d4\u05d2\u05d3\u05d5\u05dc';
+    const items = textItems(layOut([paragraph([`Ein Wort ${word} ${word} ${word} ${word}`], { hyphenate: true, size: 14 } as never)]));
+    for (const item of items) if (item.shaping?.direction === 'rtl') expect(item.text).not.toContain('-');
+  });
+
+  it('calls the checkpoint for every character on the new path', () => {
+    const sample = byName('L29');
+    let calls = 0;
+    const doc = validateDocument(documentOf([blockOf(sample, 'paragraph')]));
+    paginate(doc, createLayoutContext(doc, bookOf(), { checkpoint: () => (calls += 1) }));
+    let plain = 0;
+    const latin = validateDocument(documentOf([paragraph(['x'.repeat(textOf(sample).length)])]));
+    paginate(latin, createLayoutContext(latin, bookOf(), { checkpoint: () => (plain += 1) }));
+    expect(calls - plain).toBeGreaterThanOrEqual(textOf(sample).length);
+  });
+});
