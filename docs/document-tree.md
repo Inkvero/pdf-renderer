@@ -25,7 +25,7 @@ Every number and every string that reaches the PDF has bounds, so that a tree th
 | --- | --- |
 | Page `width` and `height` | 3 to 14,400 points (the smallest and largest page side PDF/A allows) |
 | Page margins | 0 to 14,400 points each, leaving a page body wider and higher than 0 (otherwise the path is `page.margins`) |
-| Every other length: band `offset`; `inset`, `gutter`, column `width`; box `stroke.width` and `radius`; line `width` and `thickness`; checkbox `size` and `gap`; choices `size`, `gap`, `spacing` and `rowGap`; image `maxWidth` and `maxHeight`; QR `size`; placed `width` and `height`; spacer `height`; `lineHeight` and `spaceAfter` in points | 0 to 14,400 points (`lineHeight` at least 0.1) |
+| Every other length: band `offset`; `inset`, `gutter`, column `width` and `maxWidth`; box `stroke.width` and `radius`; line `width` and `thickness`; checkbox `size` and `gap`; choices `size`, `gap`, `spacing` and `rowGap`; image `maxWidth` and `maxHeight`; QR `size`; placed `width` and `height`; spacer `height`; `lineHeight` and `spaceAfter` in points | 0 to 14,400 points (`lineHeight` at least 0.1) |
 | Placed `x` and `y` | -14,400 to 14,400 points |
 | Font `size` | 0.1 to 2,000 points |
 | `lineHeight` as `{ em }` | 0.1 to 100 |
@@ -215,7 +215,11 @@ const note = paragraph(['Payment is due within 14 days.'], { size: 9, align: 'ri
 | `keepLastRows` | whole number, 0 to 1,000 | `0` | The last *n* rows go on one page together. |
 | `splitRows` | boolean | `false` | A row that does not fit the space left on a page continues on the next one, see below. |
 
-A column is one of `{ width: points }` (fixed, 0 to 14,400), `{ auto: true }` (as wide as its widest content) or `{ fr: n }` (a share of the width that is left, `n` greater than 0 and at most 1,000), with an optional `align` (`left`, `right`, `center`) that becomes the default alignment of the text in its cells.
+A column is one of `{ width: points }` (fixed, 0 to 14,400), `{ auto: true }` (as wide as its widest content), `{ auto: true, maxWidth: points }` (as wide as its widest content, but at most `maxWidth`, 0 to 14,400) or `{ fr: n }` (a share of the width that is left, `n` greater than 0 and at most 1,000), with an optional `align` (`left`, `right`, `center`) that becomes the default alignment of the text in its cells. `maxWidth` on a `width` or `fr` column is `DOCUMENT_INVALID` at `columns[i].maxWidth`; `{ maxWidth }` alone is refused at `columns[i]` (it needs exactly one of `width`, `fr` or `auto`), and `{ auto: false, maxWidth }` at `columns[i].auto`.
+
+Like `width`, `maxWidth` is the whole width of the column, the inset on both sides included. A column with `maxWidth` wants the natural width of its widest cell plus the inset on both sides, or `maxWidth` when that is less (compared exactly), and is otherwise an `auto` column like any other (see the steps below). So a maximum at or above the natural width of the column changes nothing: the document has the same bytes as without it. A maximum below it makes the column that wide where the auto columns fit beside the others; there the column is laid out exactly as the fixed column `{ width: maxWidth }` (its text wraps inside it, a word wider than a line is cut), with the same bytes. Where they do not fit, it shrinks with the other auto columns. A column with `maxWidth` is never wider than `maxWidth`.
+
+Where the space available to a table or grid does not depend on its content, three more statements hold: for a table or grid in the page body, and for a grid in a cell of a fixed or `fr` column of such a table or grid. There, to within a millionth of a point, a column with `maxWidth` is never wider than it is without its maximum; no other column of its table or grid is narrower for that maximum (where several columns have one, each leaves more room to the others); and the maximum does not make the fixed columns and gutters of its table or grid too wide. A maximum changes the widths of the columns of its table or grid, the bounded column narrower and others possibly wider, so their content is laid out anew, as with any change of column widths: text wraps onto more or fewer lines, an image in a column that became wider is drawn larger, and the document may need more room than before. The cells are measured as for any `auto` column, so a line of more than 20,000 UTF-16 code units is refused there too.
 
 Each cell holds exactly one block; put several blocks into a `group`. A cell may not hold a table, a section, a page break or a placed block. A table may not appear inside a header or footer.
 
@@ -253,10 +257,12 @@ const rooms = table({
 Column widths are worked out in this order:
 
 1. Fixed columns take their width. If they and the gutters are wider than the space available, the table is `LAYOUT_IMPOSSIBLE`.
-2. `auto` columns take the natural width of their widest cell (the longest line of its text, unbroken) plus the inset on both sides. If the fixed and auto columns together need more than the space available, all auto columns shrink by the same factor.
+2. `auto` columns take the natural width of their widest cell (the longest line of its text, unbroken) plus the inset on both sides, or their `maxWidth` when that is less. If the fixed and auto columns together need more than the space available, all auto columns shrink by the same factor, those with `maxWidth` included: each gets the width above times the space left by the fixed columns and gutters, divided by the sum of these widths.
 3. `fr` columns share what is left in proportion to their `fr`. Without an `fr` column the table is only as wide as its columns.
 
-The trap: an `auto` column that holds a long paragraph wants the whole paragraph on one line, so it takes all the space there is and an `fr` column beside it is left with nothing; the table then fails with "column *n* has no room for its content". Give a column that holds running text a fixed or `fr` width, and keep `auto` for short values such as dates and amounts. A line of a cell in an auto column with more than 20,000 UTF-16 code units is refused before it is measured.
+The natural width of a grid (in a cell of an `auto` column) counts a column with `maxWidth` at the smaller of its widest cell and `maxWidth`.
+
+The trap: an `auto` column that holds a long paragraph wants the whole paragraph on one line, so it takes all the space there is and an `fr` column beside it is left with nothing; the table then fails with "column *n* has no room for its content". Give a column that holds running text a fixed or `fr` width, or an `auto` column with `maxWidth`, and keep plain `auto` for short values such as dates and amounts. The same trap holds for a grid in a cell of an `auto` column: it takes its width from its content, so shorter content, or a column with `maxWidth` in it, makes the outer column give it less room when the outer auto columns shrink; it can then have narrower columns, or fail when its own fixed columns no longer fit. Give the outer column a fixed or `fr` width there. A line of a cell in an auto column with more than 20,000 UTF-16 code units is refused before it is measured.
 
 Content wider than its column (a long word in a narrow column, for example) is `LAYOUT_IMPOSSIBLE` with the path of the cell.
 
@@ -282,6 +288,19 @@ const signatures = grid({
   columns: [{ fr: 1 }, { fr: 1 }],
   gutter: mm(15),
   cells: [[group([spacer(mm(12)), line(), paragraph(['Place, date'], { size: 8 })]), group([spacer(mm(12)), line(), paragraph(['Signature'], { size: 8 })])]],
+});
+```
+
+A title beside an address block: the block is as wide as its longest line and stands at the right margin, and a long name wraps inside 70 mm instead of pushing the title into a narrow column. A short address gives the same bytes as `{ auto: true, align: 'right' }`, a long one those of `{ width: mm(70), align: 'right' }`.
+
+```ts
+const head = grid({
+  columns: [{ fr: 1 }, { auto: true, maxWidth: mm(70), align: 'right' }],
+  gutter: mm(5),
+  cells: [[
+    heading(1, ['Reader card renewal']),
+    group([paragraph(['City Library'], { weight: 600 }), paragraph(['Main Street 12']), paragraph(['Westbridge'])]),
+  ]],
 });
 ```
 
