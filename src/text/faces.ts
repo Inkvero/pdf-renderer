@@ -1,8 +1,10 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { NEVER_DRAWN } from '../fonts.ts';
+import { refuseCharacter, RenderError } from '../errors.ts';
+import { DIRECTION_CHARACTER, NEVER_DRAWN } from '../fonts.ts';
 import type { Face, FontBook } from '../fonts.ts';
+import { JOINING_NOT_SUPPORTED } from './joining.ts';
 
 /** A piece of a text, drawn in one face. */
 export interface FacePiece {
@@ -43,7 +45,7 @@ const SUPPLIED_SCRIPT = /[\p{Script=Common}\p{Script=Inherited}\p{Script=Latin}\
  * bidirectional classes R and AL). Some of their characters belong to no script (the Arabic comma, the
  * ornate parentheses); they are used with those scripts only, and stay out with them.
  */
-const RIGHT_TO_LEFT = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u;
+export const RIGHT_TO_LEFT: RegExp = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u;
 /**
  * A character that is ignored when it cannot be shown: a direction mark or embedding, a byte order mark, a
  * variation selector, a filler. A font that has a glyph for one draws an empty glyph that reads back as a
@@ -52,8 +54,10 @@ const RIGHT_TO_LEFT = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc\u{10800}-\u{10ff
 const IGNORABLE = /\p{Default_Ignorable_Code_Point}/u;
 
 /**
- * Whether a fallback face may supply the character: only what is listed here, never "everything but". A
- * text is cut for fallback fonts only when all its characters are of these.
+ * Whether a fallback face may supply the character: only what is listed here, never "everything but". In a
+ * paragraph without right-to-left text, a text is cut for fallback fonts only when all its characters are of
+ * these; a paragraph with right-to-left text is cut by `bidiRuns` (`bidi-runs.ts`), where every piece is
+ * shaped with its own direction, and Hebrew and Arabic may come from a fallback face as well.
  */
 export const fallbackMaySupply = (ch: string): boolean => SUPPLIED_SCRIPT.test(ch) && !RIGHT_TO_LEFT.test(ch) && !IGNORABLE.test(ch);
 
@@ -130,4 +134,97 @@ export function splitByFace(book: FontBook, face: Face, text: string, checkpoint
   }
   close(at);
   return pieces;
+}
+
+/**
+ * The right-to-left letters, marks, digits and punctuation this library lays out: Hebrew and Arabic, as far as
+ * assigned in Unicode 13 (the Hebrew block, the Arabic block, Arabic Supplement and Arabic Extended-A). Every
+ * other character of the right-to-left blocks is refused where it occurs in a paragraph that holds one of
+ * these: other scripts, the presentation forms (letters already shaped, which would be shaped again) and
+ * characters added later. Of these, the letters the shaper does not join as Unicode 13 says (`JOINING_NOT_SUPPORTED`)
+ * are refused as well.
+ */
+// oxlint-disable-next-line no-misleading-character-class -- ranges of code points, marks among them
+const ACCEPTED_RIGHT_TO_LEFT = /[\u0591-\u05c7\u05d0-\u05ea\u05ef-\u05f4\u0600-\u061c\u061e-\u06ff\u0750-\u077f\u08a0-\u08b4\u08b6-\u08c7\u08d3-\u08ff]/u;
+/** The presentation forms of Hebrew and Arabic. */
+const PRESENTATION_FORM = /[\ufb1d-\ufdff\ufe70-\ufefc]/u;
+/** The overrides LRO and RLO, which make text show other than it is written: refused. */
+const OVERRIDE = /[\u202d\u202e]/u;
+/** Opening an isolate or an embedding: LRE, RLE, LRI, RLI, FSI. */
+const OPENS = /[\u202a\u202b\u2066-\u2068]/u;
+
+/**
+ * Whether a paragraph takes the path for right-to-left text: it holds a character of a right-to-left block
+ * (every character of Bidi_Class R, AL or AN is in one) or an accepted direction character. Text without
+ * one is laid out exactly as before.
+ */
+export const needsBidi = (text: string): boolean => RIGHT_TO_LEFT.test(text) || DIRECTION_CHARACTER.test(text);
+
+/** Hebrew or Arabic: a right-to-left character that a fallback face may supply in such a paragraph. */
+export const acceptedRightToLeft = (ch: string): boolean => ACCEPTED_RIGHT_TO_LEFT.test(ch);
+
+/** The most UTF-16 code units of a paragraph that holds right-to-left text: `details.limit` `maxBidiParagraphLength`. */
+export const MAX_BIDI_PARAGRAPH = 65_536;
+/** The most isolates and embeddings open at once, together: `details.limit` `maxBidiNesting`. */
+export const MAX_BIDI_NESTING = 16;
+/**
+ * The most isolates and embeddings one such text may open, together (LRE, RLE, LRI, RLI and FSI; a closing PDF or
+ * PDI opens nothing): `details.limit` `maxBidiInitiators`. The time the embedding levels take grows with the number
+ * of isolates; at this bound and `MAX_BIDI_PARAGRAPH` code units one computation stays as short as for text
+ * without them, and real text needs a few dozen at most.
+ */
+export const MAX_BIDI_INITIATORS = 1_024;
+
+/** A paragraph separator (Bidi_Class B): nothing stays open across it. */
+// oxlint-disable-next-line no-control-regex -- the paragraph separators are control characters
+const PARAGRAPH_SEPARATOR = /[\n\r\u001c-\u001e\u0085\u2029]/u;
+
+/** The Hebrew and Arabic blocks: a character there that is not accepted was added after Unicode 13. */
+const HEBREW_AND_ARABIC_BLOCKS = /[\u0590-\u06ff\u0750-\u077f\u0870-\u08ff]/u;
+
+/**
+ * Checks the text of a paragraph that takes the path for right-to-left text, before any other work on it: at
+ * most `MAX_BIDI_PARAGRAPH` code units, isolates and embeddings nested at most `MAX_BIDI_NESTING` deep and at
+ * most `MAX_BIDI_INITIATORS` of them opened (`LIMIT_EXCEEDED`, a fixed bound in `details.limit`); no override, presentation form or right-to-left
+ * character outside the accepted Hebrew and Arabic of Unicode 13, and no letter the shaper does not join as Unicode 13
+ * says (`JOINING_NOT_SUPPORTED`; `refuseCharacter` of `errors.ts`). A closing PDF or PDI with nothing to
+ * close is ignored, as the algorithm ignores it. `checkpoint` is called for every character.
+ */
+export function checkRightToLeft(text: string, path: string, checkpoint: () => void = () => {}): void {
+  const limit = (name: 'maxBidiParagraphLength' | 'maxBidiNesting' | 'maxBidiInitiators', value: number, message: string): RenderError =>
+    new RenderError('LIMIT_EXCEEDED', `${path}: ${message}`, { limit: name, value });
+  if (text.length > MAX_BIDI_PARAGRAPH) {
+    throw limit('maxBidiParagraphLength', MAX_BIDI_PARAGRAPH, `a paragraph with right-to-left text has more than ${MAX_BIDI_PARAGRAPH} UTF-16 code units`);
+  }
+  // What is open, innermost last: an isolate (true) or an embedding (false), as rules X1 to X8 keep it.
+  const open: boolean[] = [];
+  let opened = 0;
+  for (const ch of text) {
+    checkpoint();
+    const codePoint = ch.codePointAt(0) as number;
+    if (OVERRIDE.test(ch)) throw refuseCharacter({ path }, codePoint, 'direction override');
+    if (PRESENTATION_FORM.test(ch)) throw refuseCharacter({ path }, codePoint, 'presentation form');
+    if (RIGHT_TO_LEFT.test(ch) && !ACCEPTED_RIGHT_TO_LEFT.test(ch)) {
+      throw refuseCharacter({ path }, codePoint, HEBREW_AND_ARABIC_BLOCKS.test(ch) ? 'not in Unicode 13' : 'script not accepted');
+    }
+    if (JOINING_NOT_SUPPORTED.test(ch)) throw refuseCharacter({ path }, codePoint, 'joining not supported');
+    if (PARAGRAPH_SEPARATOR.test(ch)) open.length = 0;
+    else if (OPENS.test(ch)) {
+      opened += 1;
+      if (opened > MAX_BIDI_INITIATORS) {
+        throw limit('maxBidiInitiators', MAX_BIDI_INITIATORS, `more than ${MAX_BIDI_INITIATORS} isolates and embeddings are opened`);
+      }
+      open.push(codePoint >= 0x2066);
+      if (open.length > MAX_BIDI_NESTING) {
+        throw limit('maxBidiNesting', MAX_BIDI_NESTING, `isolates and embeddings are nested more than ${MAX_BIDI_NESTING} deep`);
+      }
+    } else if (codePoint === 0x202c) {
+      // PDF closes the innermost embedding, unless an isolate is open inside it.
+      if (open.length > 0 && !open[open.length - 1]) open.pop();
+    } else if (codePoint === 0x2069) {
+      // PDI closes the innermost isolate and every embedding opened inside it; with no isolate open, nothing.
+      const at = open.lastIndexOf(true);
+      if (at !== -1) open.length = at;
+    }
+  }
 }

@@ -20,6 +20,7 @@ import { checkPdf } from './support/checks.ts';
 import { basicFixture, loadFont } from './support/fixtures.ts';
 import { pinnedHash } from './support/pinned.ts';
 import { structureText } from './support/struct.ts';
+import { withLevels } from './support/bidi-double.ts';
 
 const inter = basicFixture().fonts;
 const MONO = 'DejaVu Sans Mono';
@@ -356,23 +357,48 @@ describe('layout with fallback fonts', () => {
     expect(error.details).toEqual({ char: 'U+4E2D', font: 'Inter-400-normal' });
   });
 
-  it('refuses a right-to-left character the font of the text lacks, though a fallback font has it', async () => {
-    const error = await errorOf(() => render(documentOf([paragraph([`${BOX} \u0627`])]), { fonts, fallbackFonts: [MONO] }));
-    expect(error.code).toBe('MISSING_GLYPH');
-    expect(error.details).toEqual({ char: 'U+0627', font: 'Inter-400-normal' });
+  it('draws a right-to-left character the font of the text lacks from a fallback font, shaped right to left', async () => {
+    const restore = withLevels();
+    try {
+      const content = [paragraph([`${BOX} \u0627`])];
+      await render(documentOf(content), { fonts, fallbackFonts: [MONO] });
+      const doc = validateDocument(documentOf(content));
+      const items = paginate(doc, createLayoutContext(doc, new FontBook(fonts, { fallbackFonts: [MONO] }))).pages[0]!.items;
+      const alef = items.find((item) => item.kind === 'text' && item.text === '\u0627');
+      expect(alef).toMatchObject({ face: { key: `${MONO}-400-normal` }, shaping: { script: 'arab', direction: 'rtl', level: 1 } });
+      // Without the option the first character the font of the text lacks is named, as before (0.5.0 names U+2610).
+      const error = await errorOf(() => render(documentOf(content), { fonts }));
+      expect(error.details).toEqual({ char: 'U+2610', font: 'Inter-400-normal' });
+    } finally {
+      restore();
+    }
   });
 
-  it('fails as without the option when a text that needs a fallback holds a script of its own in the text font', async () => {
-    // In 0.3.0 this document fails for U+01C6. Cut for the fallback font, its English would be drawn reversed.
-    const content = [paragraph(['Done \u01c6 \u0628\u0627\u0628 is the Arabic word for door.'], { font: MONO })];
-    const without = await errorOf(() => render(documentOf(content), { fonts }));
-    const withOption = await errorOf(() => render(documentOf(content), { fonts, fallbackFonts: ['Inter'] }));
-    expect(without.code).toBe('MISSING_GLYPH');
-    expect(without.details).toEqual({ char: 'U+01C6', font: `${MONO}-400-normal` });
-    expect(withOption.details).toEqual(without.details);
-    // Without the character that needs the fallback, both render the same bytes.
-    const plain = [paragraph(['Done \u0628\u0627\u0628 is the Arabic word for door.'], { font: MONO })];
-    expect((await render(documentOf(plain), { fonts, fallbackFonts: ['Inter'] })).sha256).toBe((await render(documentOf(plain), { fonts })).sha256);
+  it('cuts a text with a script of its own for a fallback character, each piece shaped in its own direction', async () => {
+    const restore = withLevels();
+    try {
+      // In 0.5.0 this document failed for U+01C6 with the option too: cut for the fallback font, its English
+      // would have been laid out right to left. Every piece now has its direction, so it is cut.
+      const content = [paragraph(['Done \u01c6 \u0628\u0627\u0628 is the Arabic word for door.'], { font: MONO })];
+      const without = await errorOf(() => render(documentOf(content), { fonts }));
+      expect(without.code).toBe('MISSING_GLYPH');
+      expect(without.details).toEqual({ char: 'U+01C6', font: `${MONO}-400-normal` });
+      const doc = validateDocument(documentOf(content));
+      const items = paginate(doc, createLayoutContext(doc, new FontBook(fonts, { fallbackFonts: ['Inter'] }))).pages[0]!.items;
+      const runs = items.flatMap((item) => (item.kind === 'text' ? [[item.face.key, item.text, item.shaping?.direction]] : []));
+      expect(runs).toEqual([
+        [`${MONO}-400-normal`, 'Done ', 'ltr'],
+        ['Inter-400-normal', '\u01c6 ', 'ltr'],
+        [`${MONO}-400-normal`, '\u0628\u0627\u0628', 'rtl'],
+        [`${MONO}-400-normal`, ' is the Arabic word for door.', 'ltr'],
+      ]);
+      await render(documentOf(content), { fonts, fallbackFonts: ['Inter'] });
+      // Without the character that needs the fallback, both render the same bytes.
+      const plain = [paragraph(['Done \u0628\u0627\u0628 is the Arabic word for door.'], { font: MONO })];
+      expect((await render(documentOf(plain), { fonts, fallbackFonts: ['Inter'] })).sha256).toBe((await render(documentOf(plain), { fonts })).sha256);
+    } finally {
+      restore();
+    }
   });
 
   it('counts no cut where nothing falls back: the same bytes at any number of texts', async () => {

@@ -6,6 +6,8 @@ declare module 'fontkit' {
   export interface Glyph {
     id: number;
     advanceWidth: number;
+    /** The glyph's name from the font, for tests. */
+    name: string;
   }
 
   export interface GlyphRun {
@@ -20,6 +22,8 @@ declare module 'fontkit' {
     directory: { tables: Record<string, unknown> };
     glyphForCodePoint(codePoint: number): Glyph;
     layout(text: string, features?: string[] | Record<string, boolean>): GlyphRun;
+    /** With an explicit OpenType script tag (or `undefined`: from the text) and direction. */
+    layout(text: string, features: string[], script: string | undefined, language: undefined, direction: 'ltr' | 'rtl'): GlyphRun;
   }
 
   export interface FontCollection {

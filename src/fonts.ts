@@ -5,6 +5,26 @@ import * as fontkit from 'fontkit';
 import type { Font } from 'fontkit';
 import { refuseCharacter, RenderError } from './errors.ts';
 import { fontKey } from './font-key.ts';
+import { shapeRun } from './text/shape.ts';
+
+/**
+ * How a piece of a paragraph with right-to-left text is shaped: always with an explicit direction, and with an
+ * explicit script for Hebrew and Arabic. Text without right-to-left characters has none and is shaped as it
+ * always was.
+ */
+export interface Shaping {
+  /** `hebr` or `arab`; absent, the script the shaper takes from the text itself. */
+  script?: 'hebr' | 'arab';
+  direction: 'ltr' | 'rtl';
+  /** The embedding level of the piece (UAX #9): even left to right, odd right to left. */
+  level: number;
+}
+
+/** A shaped piece: its glyphs and their positions, in font units, in the order they are drawn. */
+export interface ShapedRun {
+  glyphs: readonly { id: number; name: string; advanceWidth: number }[];
+  positions: readonly { xAdvance: number; yAdvance: number; xOffset: number; yOffset: number }[];
+}
 
 export interface FontInput {
   family: string;
@@ -37,6 +57,13 @@ export interface Face {
  * one list of them: the font book and the cut for fallback fonts (`src/text/faces.ts`) both read it.
  */
 export const NEVER_DRAWN: ReadonlySet<number> = new Set([0x00ad, 0x200b, 0x200c, 0x200d, 0x2060]);
+/**
+ * The direction characters a paragraph with right-to-left text may hold: the marks LRM, RLM and ALM, the
+ * embeddings LRE and RLE with PDF, and the isolates LRI, RLI, FSI and PDI. They only change the order of
+ * the text (UAX #9) and are not drawn. The one list of them: the font book and the character rules
+ * (`src/text/faces.ts`) both read it.
+ */
+export const DIRECTION_CHARACTER: RegExp = /[\u200e\u200f\u061c\u202a-\u202c\u2066-\u2069]/u;
 /** Any of `NEVER_DRAWN`: text without one is visible as it stands. */
 const NEVER_DRAWN_CHAR = new RegExp(`[${[...NEVER_DRAWN].map((codePoint) => `\\u{${codePoint.toString(16)}}`).join('')}]`, 'u');
 /**
@@ -394,9 +421,20 @@ export class FontBook {
     return found;
   }
 
-  /** Advance width in points, with kerning and standard ligatures; `features` are extra OpenType tags. */
-  measure(face: Face, text: string, size: number, features: string[] = []): number {
-    const visible = this.visibleText(text);
+  /**
+   * The glyphs of a piece of a paragraph with right-to-left text, shaped with its explicit script and
+   * direction, in the order they are drawn.
+   */
+  shape(face: Face, text: string, features: string[], shaping: Shaping): ShapedRun {
+    return shapeRun(face._font as Font, this.drawnText(text, shaping), features, shaping);
+  }
+
+  /**
+   * Advance width in points, with kerning and standard ligatures; `features` are extra OpenType tags. With
+   * `shaping`, the piece is shaped with that script and direction (see `shape`).
+   */
+  measure(face: Face, text: string, size: number, features: string[] = [], shaping?: Shaping): number {
+    const visible = shaping ? this.drawnText(text, shaping) : this.visibleText(text);
     if (visible === '') return 0;
     if (visible.length > MAX_SHAPED) {
       throw new Error(`internal error: ${visible.length} characters handed to the shaper at once, more than ${MAX_SHAPED}`);
@@ -407,7 +445,9 @@ export class FontBook {
       this.#faceIds.set(face, faceId);
     }
     // No part before the text holds a NUL (JSON escapes it), so the key names one measurement.
-    const key = `${faceId}\0${Object.is(size, -0) ? '-0' : size}\0${JSON.stringify(features)}\0${visible}`;
+    // A shaped piece has its shaping in the key; other text keeps the key it always had.
+    const shaped = shaping ? `\0${shaping.script ?? ''}\0${shaping.direction}` : '';
+    const key = `${faceId}\0${Object.is(size, -0) ? '-0' : size}\0${JSON.stringify(features)}${shaped}\0${visible}`;
     const recent = this.#recent.get(key);
     if (recent !== undefined) return recent;
     const older = this.#older.get(key);
@@ -423,7 +463,7 @@ export class FontBook {
       });
     }
     const font = face._font as Font;
-    const run = font.layout(visible, features.length > 0 ? features : undefined);
+    const run = shaping ? shapeRun(font, visible, features, shaping) : font.layout(visible, features.length > 0 ? features : undefined);
     let units = 0;
     for (const position of run.positions) units += position.xAdvance;
     const width = (units / font.unitsPerEm) * size;
@@ -462,6 +502,40 @@ export class FontBook {
     }
     return out;
   }
+
+  /**
+   * The text of a piece of a paragraph with right-to-left text as it is handed to `shapeRun`. A Hebrew or Arabic
+   * piece keeps every character as typed (but the embedding characters), and `shapeRun` puts what the shaper sees
+   * for those that are not drawn. Any other piece is
+   * without the direction characters (`DIRECTION_CHARACTER`) and the characters that are never drawn.
+   */
+  drawnText(text: string, shaping: Shaping): string {
+    if (shaping.script !== 'arab' && shaping.script !== 'hebr') return this.checkedText(text, shaping);
+    let out = '';
+    for (const ch of text) {
+      const codePoint = ch.codePointAt(0) as number;
+      if (codePoint >= 0x202a && codePoint <= 0x202c) continue;
+      out += ch;
+    }
+    return out;
+  }
+
+  /**
+   * The characters of a piece of a paragraph with right-to-left text whose glyphs are looked for: without the
+   * direction characters and the characters that are never drawn, except that an Arabic piece keeps the
+   * zero-width joiner and non-joiner.
+   */
+  checkedText(text: string, shaping: Shaping): string {
+    let out = '';
+    for (const ch of text) {
+      const codePoint = ch.codePointAt(0) as number;
+      if (DIRECTION_CHARACTER.test(ch)) continue;
+      if (NEVER_DRAWN.has(codePoint) && !(shaping.script === 'arab' && (codePoint === 0x200c || codePoint === 0x200d))) continue;
+      out += ch;
+    }
+    return out;
+  }
+
 
   /**
    * Tab becomes a space, carriage returns and other control characters are removed, newlines stay; the

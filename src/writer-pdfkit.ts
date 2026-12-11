@@ -4,7 +4,8 @@
 import type PDFDocument from 'pdfkit';
 import type { DocumentOptions, PDFGradient, PDFImage, PDFStructureElement } from 'pdfkit';
 import { RenderError } from './errors.ts';
-import type { Face } from './fonts.ts';
+import type { Face, Shaping } from './fonts.ts';
+import type { Font } from 'fontkit';
 import type { Guard } from './guard.ts';
 import { sha256 } from './hash.ts';
 import { sameClip } from './layout/items.ts';
@@ -12,6 +13,7 @@ import type { GroupShape, Item, LaidOut, Paint, PathShape, Shape, TagRef } from 
 import { parsePath } from './path.ts';
 import type { PathCommand } from './path.ts';
 import { DeflatingDocument } from './pdfkit-document.ts';
+import { shapeRun } from './text/shape.ts';
 import { Transparency } from './transparency.ts';
 import type { Writer, WriterMeta } from './writer.ts';
 
@@ -26,20 +28,30 @@ const midnightUtc = (date: string): Date => {
 const sameRef = (a: TagRef, b: TagRef): boolean =>
   'tag' in a ? 'tag' in b && a.tag === b.tag : 'artifact' in b && a.artifact === b.artifact;
 
-/** Splits a page's items into runs of consecutive items with the same tag or artifact kind. */
+/**
+ * Splits a page's items into runs of consecutive items with the same tag or artifact kind. The runs of one line
+ * of a paragraph with right-to-left text are a group of their own (they share `logical`).
+ */
 const groupByRef = (items: Item[]): Item[][] => {
   const groups: Item[][] = [];
   for (const item of items) {
     const last = groups[groups.length - 1];
-    if (last && !readsOtherwise(item) && !readsOtherwise(last[0]!) && sameRef(last[0]!, item)) last.push(item);
+    if (last && !readsOtherwise(item) && !readsOtherwise(last[0]!) && sameRef(last[0]!, item) && logicalOf(last[0]!) === logicalOf(item)) last.push(item);
     else groups.push([item]);
   }
   return groups;
 };
 
+/** The typed text a line of a paragraph with right-to-left text shares among its runs, or undefined. */
+const logicalOf = (item: Item): { text: string } | undefined => (item.kind === 'text' ? item.logical : undefined);
+
 /** A tagged run that ends with a hyphen added at a line break: it is a group of its own, read without it. */
 const readsOtherwise = (item: Item): item is Extract<Item, { kind: 'text' }> & { tag: number } =>
-  item.kind === 'text' && item.end === 'hyphen' && 'tag' in item;
+  item.kind === 'text' && item.end === 'hyphen' && 'tag' in item && item.logical === undefined;
+
+/** A tagged line of a paragraph with right-to-left text: read as its typed text. */
+const readsTyped = (item: Item): item is Extract<Item, { kind: 'text' }> & { tag: number; logical: { text: string } } =>
+  item.kind === 'text' && item.logical !== undefined && 'tag' in item;
 
 /** A soft hyphen: what a hyphen added at a line break is read as, so that the word is read whole. */
 const SOFT_HYPHEN = '\u00AD';
@@ -221,6 +233,9 @@ const drawClipRun = (doc: PDFDocument, shared: Shared, items: PathItem[]): void 
 /** The part of pdfkit's embedded font that lays out text: fontkit's run, scaled to the font's units. */
 interface LayoutFont {
   layoutRun(text: string, features?: string[]): unknown;
+  /** The fontkit font, and the factor from its units to pdfkit's (thousandths of the font size). */
+  font: Font;
+  scale: number;
 }
 
 /**
@@ -231,24 +246,82 @@ interface LayoutFont {
  * A single space is the exception: it is laid out each time and leaves the memory as it is.
  * The memory relies on pdfkit's private `_font` and `layoutRun`: where they are missing or behave
  * otherwise, nothing is installed and text is drawn as without it, only slower. Exported for tests.
+ *
+ * It is also the one way a run of a paragraph with right-to-left text reaches fontkit when it is drawn:
+ * `install(doc, shaping)` makes the next text drawn in that font be shaped by `shapeRun` with that shaping,
+ * as it was measured. Where that cannot be arranged, `install` throws an internal error, so such a run is
+ * never drawn with the shaping pdfkit would choose by itself. `remember: false` switches the memory off for
+ * other text (for tests); shaped runs go through it either way.
  * @internal
  */
 export class LayoutMemory {
   /** The fonts given a memory, with what puts each back as it was. */
   private readonly installed = new Map<object, () => void>();
+  /** The fonts whose layouts go through this memory, and so can be shaped with a given shaping. */
+  private readonly wrapped = new Set<object>();
+  private readonly remember: boolean;
+  /** How the next text drawn is shaped, set by `install`; absent, as pdfkit lays it out. */
+  private next: Shaping | undefined;
+  /** The glyph ids and the advance (in thousandths of the font size) of the last run shaped with a shaping. */
+  last: { glyphs: number[]; advance: number } | undefined;
 
-  /** Gives the current font of `doc` its memory, once per font. */
-  install(doc: PDFDocument): void {
+  constructor(options: { remember?: boolean } = {}) {
+    this.remember = options.remember ?? true;
+  }
+
+  /**
+   * Gives the current font of `doc` its memory, once per font. With `shaping`, the next text drawn is shaped
+   * with that script and direction; when that cannot be arranged, an internal error: such text is never drawn
+   * with the shaping pdfkit would choose.
+   */
+  install(doc: PDFDocument, shaping?: Shaping): void {
     const font = (doc as unknown as { _font?: unknown })._font as Partial<LayoutFont> | null | undefined;
-    if (typeof font !== 'object' || font === null || this.installed.has(font)) return;
+    if (typeof font === 'object' && font !== null && !this.installed.has(font)) this.wrap(font);
+    if (shaping && (typeof font !== 'object' || font === null || !this.wrapped.has(font))) {
+      throw new Error('internal error: a run with right-to-left text cannot be shaped as it was measured');
+    }
+    this.next = shaping;
+  }
+
+  /** Lays out what is drawn next as pdfkit would. */
+  plain(): void {
+    this.next = undefined;
+  }
+
+  private wrap(font: Partial<LayoutFont>): void {
     const original = font.layoutRun;
     if (typeof original !== 'function' || Object.hasOwn(font, 'layoutRun')) {
       this.installed.set(font, () => {});
       return;
     }
+    const shapes = typeof font.font === 'object' && font.font !== null && typeof font.font.layout === 'function' && typeof font.scale === 'number';
     let last: { text: string; features: string | undefined; run: unknown } | undefined;
+    let lastShaped: { key: string; run: unknown; glyphs: number[]; advance: number } | undefined;
     let working = true;
     font.layoutRun = (text: string, features?: string[]): unknown => {
+      const shaping = this.next;
+      if (shaping) {
+        // The run shaped as it was measured, scaled as pdfkit scales its own layouts.
+        const key = JSON.stringify([text, features ?? [], shaping]);
+        if (lastShaped?.key === key) {
+          this.last = { glyphs: lastShaped.glyphs, advance: lastShaped.advance };
+          return lastShaped.run;
+        }
+        const run = shapeRun(font.font!, text, features ?? [], shaping);
+        const scale = font.scale!;
+        const positions = run.positions as unknown as Record<string, number>[];
+        let advance = 0;
+        positions.forEach((position, i) => {
+          for (const k of Object.keys(position)) position[k] = position[k]! * scale;
+          position.advanceWidth = run.glyphs[i]!.advanceWidth * scale;
+          advance += position.xAdvance!;
+        });
+        const glyphs = run.glyphs.map((glyph) => glyph.id);
+        lastShaped = { key, run, glyphs, advance };
+        this.last = { glyphs, advance };
+        return run;
+      }
+      if (!this.remember) return original.call(font, text, features);
       // The space drawn at the end of a line broken at a space is laid out and not remembered: the layout
       // of the line before it stays, for a next line with the same text.
       if (text === ' ') return original.call(font, text, features);
@@ -261,9 +334,11 @@ export class LayoutMemory {
       last = working ? { text, features: key, run } : undefined;
       return run;
     };
+    if (shapes) this.wrapped.add(font);
     this.installed.set(font, () => {
       delete (font as { layoutRun?: unknown }).layoutRun;
       last = undefined;
+      lastShaped = undefined;
     });
   }
 
@@ -271,6 +346,8 @@ export class LayoutMemory {
   clear(): void {
     for (const restore of this.installed.values()) restore();
     this.installed.clear();
+    this.wrapped.clear();
+    this.next = undefined;
   }
 }
 
@@ -299,8 +376,12 @@ interface Shared {
   budget: DrawingBudget;
   /** Called for every item drawn; throws to stop on a time limit or an abort. */
   checkpoint: () => void;
-  /** Reuses pdfkit's layout of a drawn text (see `LayoutMemory`); absent when switched off. */
-  layouts: LayoutMemory | undefined;
+  /** Reuses pdfkit's layout of a drawn text and shapes runs of right-to-left paragraphs (see `LayoutMemory`). */
+  layouts: LayoutMemory;
+  /** Whether the memory is in use for text without a shaping. */
+  remember: boolean;
+  /** See `PdfkitWriter`'s `observe`. */
+  observe: ((text: string, glyphs: number[], width: number) => void) | undefined;
   /** The transparency groups of the document. */
   transparency: Transparency;
 }
@@ -329,15 +410,29 @@ const draw = (doc: PDFDocument, shared: Shared, item: Item | Shape): void => {
       if (item.text === '') return;
       // With the alphabetic baseline pdfkit puts the baseline exactly at y; no ascent conversion needed.
       doc.font(item.face.key).fontSize(item.size).fillColor(item.color);
-      shared.layouts?.install(doc);
+      if (item.shaping) {
+        shared.layouts.install(doc, item.shaping);
+        shared.layouts.last = undefined;
+      } else if (shared.remember) shared.layouts.install(doc);
       doc.text(item.text, item.x, item.baseline, { lineBreak: false, features: item.features, baseline: 'alphabetic' });
+      // The shaped run must have come through the wrapper: pdfkit laying the text out by another way would draw
+      // other glyphs than were measured.
+      if (item.shaping && shared.layouts.last === undefined) {
+        throw new Error('internal error: a run with right-to-left text was not shaped as it was measured');
+      }
+      if (item.shaping && shared.observe) {
+        const { glyphs, advance } = shared.layouts.last!;
+        shared.observe(item.text, glyphs, (advance * item.size) / 1000);
+      }
       // A line broken at a space ends with that space, so that the text read through the tag tree has it
       // between the lines. It is drawn by itself, to the right of the run: as a part of the run's text it
       // would be shaped with it, and in a right-to-left run be put first and move the line.
       if (item.end === 'space') {
         const width = doc.widthOfString(item.text, { features: item.features });
+        shared.layouts.plain();
         doc.text(' ', item.x + width, item.baseline, { lineBreak: false, features: item.features, baseline: 'alphabetic' });
       }
+      shared.layouts.plain();
       return;
     case 'rect': {
       if (!item.fill && !item.stroke) return;
@@ -415,6 +510,7 @@ export class PdfkitWriter implements Writer {
   private readonly maxPathSegments: number;
   private readonly guard: Guard | undefined;
   private readonly reuseLayouts: boolean;
+  private readonly observe: ((text: string, glyphs: number[], width: number) => void) | undefined;
 
   /**
    * `maxGradientStops`, `maxGradients` and `maxPathSegments`: the gradient stops, the gradients and the
@@ -423,13 +519,22 @@ export class PdfkitWriter implements Writer {
    * after every page. `reuseLayouts: false` switches the layout memory off (see `LayoutMemory`), for tests.
    */
   constructor(
-    options: { maxGradientStops?: number; maxGradients?: number; maxPathSegments?: number; guard?: Guard; reuseLayouts?: boolean } = {},
+    options: {
+      maxGradientStops?: number;
+      maxGradients?: number;
+      maxPathSegments?: number;
+      guard?: Guard;
+      reuseLayouts?: boolean;
+      /** Called with the text, the glyph ids and the width in points of every run drawn with a shaping, for tests. */
+      observe?: (text: string, glyphs: number[], width: number) => void;
+    } = {},
   ) {
     this.maxGradientStops = options.maxGradientStops ?? Infinity;
     this.maxGradients = options.maxGradients ?? Infinity;
     this.maxPathSegments = options.maxPathSegments ?? Infinity;
     this.guard = options.guard;
     this.reuseLayouts = options.reuseLayouts ?? true;
+    this.observe = options.observe;
   }
 
   async write(laidOut: LaidOut, meta: WriterMeta): Promise<Uint8Array> {
@@ -515,7 +620,7 @@ export class PdfkitWriter implements Writer {
     }
 
     const images = new Images(doc);
-    const layouts = this.reuseLayouts ? new LayoutMemory() : undefined;
+    const layouts = new LayoutMemory({ remember: this.reuseLayouts });
     const transparency = new Transparency(doc);
     const budget: DrawingBudget = {
       gradients: 0,
@@ -528,10 +633,21 @@ export class PdfkitWriter implements Writer {
     try {
       for (const page of laidOut.pages) {
         doc.addPage({ size: [page.width, page.height], margin: 0 });
-        const shared: Shared = { images, gradients: new Map(), budget, checkpoint, layouts, transparency };
+        const shared: Shared = { images, gradients: new Map(), budget, checkpoint, layouts, remember: this.reuseLayouts, observe: this.observe, transparency };
         for (const group of groupByRef(page.items)) {
           const ref = group[0]!;
-          if (readsOtherwise(ref)) {
+          if (readsTyped(ref)) {
+            // A line of a paragraph with right-to-left text: its runs are drawn in the order they are shown, and
+            // a Span of its own under the paragraph gives the text as it was typed.
+            checkpoint();
+            const span = doc.struct('Span', { actual: ref.logical.text });
+            elements.get(ref.tag)!.element.add(span);
+            const content = doc.markStructureContent('Span');
+            drawAll(doc, shared, group);
+            doc.endMarkedContent();
+            span.add(content);
+            span.end();
+          } else if (readsOtherwise(ref)) {
             // The text as it is read, without the hyphen of the line break, on a Span of its own under the
             // paragraph. The text is final here: a page number in it has its digits.
             checkpoint();
@@ -559,7 +675,7 @@ export class PdfkitWriter implements Writer {
       }
     } finally {
       // Every font as pdfkit made it, and no layout kept, whether the drawing ended or stopped.
-      layouts?.clear();
+      layouts.clear();
     }
 
     for (const tag of laidOut.tags) if (tag.parent === null) elements.get(tag.id)!.element.end();

@@ -28,10 +28,17 @@ export type RefusedFeature = 'filter' | 'text' | 'blend-mode';
  * the fonts have: a fixed list.
  * - `private use`: a private-use character (U+E000 to U+F8FF, U+F0000 to U+FFFFD, U+100000 to U+10FFFD),
  *   which has no meaning but what a font gives it and which a PDF/A file may not draw without a replacement text.
+ * - `direction override`: the overrides LRO and RLO, in a paragraph with right-to-left text, which make a line show
+ *   other text than it holds.
+ * - `presentation form`: a Hebrew or Arabic presentation form in such a paragraph, a letter already shaped.
+ * - `script not accepted`: a right-to-left script other than Hebrew and Arabic in such a paragraph.
+ * - `not in Unicode 13`: a Hebrew or Arabic character assigned after Unicode 13, the version of the algorithm's data.
+ * - `joining not supported`: a Hebrew or Arabic letter of Unicode 13 that the shaper does not join as Unicode 13
+ *   says it joins (U+08BE to U+08C7, which its data predates), in such a paragraph.
  *
  * A `MISSING_GLYPH` without `reason` is a character that no font used for it has.
  */
-export type CharacterRefusal = 'private use';
+export type CharacterRefusal = 'private use' | 'direction override' | 'presentation form' | 'script not accepted' | 'not in Unicode 13' | 'joining not supported';
 
 /** The error thrown for every problem the renderer reports. */
 export class RenderError extends Error {
@@ -39,7 +46,7 @@ export class RenderError extends Error {
   /**
    * Extra context, for example `{ path: 'content[3].rows[0]' }` or `{ asset: 'logo', reason: '...' }`. An SVG
    * refused for a filter, live text or a blend mode also has `feature` (see `RefusedFeature`); a character
-   * refused by rule has `char`, `font` and `reason` (see `CharacterRefusal`).
+   * refused by rule has `char`, `reason` and its place, `font` or `path` (see `CharacterRefusal`).
    */
   readonly details: Record<string, unknown> & { feature?: RefusedFeature };
 

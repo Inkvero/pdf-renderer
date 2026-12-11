@@ -104,7 +104,7 @@ function columnGeometry(
     if ('width' in col) w = col.width;
     else if ('fr' in col) w = (rest * col.fr) / frTotal;
     else w = (natural[c]! + 2 * inset) * shrink;
-    if (w <= 2 * inset + EPSILON && rows.some((row) => row[c] && naturalWidth(row[c], ctx) > 0)) {
+    if (w <= 2 * inset + EPSILON && rows.some((row, r) => row[c] && naturalWidth(row[c], { ...ctx, path: `${rowPaths[r]}[${c}]` }) > 0)) {
       throw impossible(`column ${c + 1} has no room for its content`);
     }
     x.push(left);
@@ -120,7 +120,7 @@ function columnGeometry(
 function rightEdge(item: Item | Shape, book: FontBook): number {
   switch (item.kind) {
     case 'text':
-      return item.x + book.measure(item.face, item.text, item.size, item.features);
+      return item.x + book.measure(item.face, item.text, item.size, item.features, item.shaping);
     case 'rect':
     case 'png':
       return item.x + item.width;

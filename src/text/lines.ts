@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { LineBreaker } from 'linebreak';
-import type { Face, FontBook } from '../fonts.ts';
+import type { Face, FontBook, Shaping } from '../fonts.ts';
 import { hyphenationPoints } from '../hyphenate.ts';
 import type { Size } from '../tree.ts';
 import { EPSILON } from '../units.ts';
+import { visualOrder } from './bidi.ts';
+import { RIGHT_TO_LEFT } from './faces.ts';
 
 /** A piece of text in one style. */
 export interface Run {
@@ -19,6 +21,12 @@ export interface Run {
   token?: 'pageNumber' | 'pageCount';
   /** Set on a run in a fallback face without a hyphen: no hyphen is added at a line break after it. */
   noHyphen?: true;
+  /**
+   * Set on every run of a paragraph with right-to-left text: how it is shaped (see `Shaping`). Its `text` then
+   * has its mirrored characters replaced (rule L4); `source` is the text as typed.
+   */
+  shaping?: Shaping;
+  source?: string;
 }
 
 /** One laid-out line. `text` of each run is drawn verbatim and is exactly `width` wide. */
@@ -38,6 +46,12 @@ export interface Line {
    * width and at the end of the text.
    */
   end?: LineEnd;
+  /**
+   * Set on a line of a paragraph with right-to-left text: its text as typed, with a space where it was broken
+   * at a space and a soft hyphen where a hyphen was added, for the reader of the tag tree. Its runs are in
+   * the order they are shown (rule L2).
+   */
+  logical?: string;
 }
 
 /** See `Line.end`. */
@@ -76,7 +90,12 @@ export interface TextBound {
 
 /** What a token run is measured and drawn as until the real number is known. */
 const TOKEN_TEXT = '000';
-const SOFT_HYPHEN = '­';
+/**
+ * A page token in the typed text of a line (`Line.logical`): as long as `TOKEN_TEXT`, made of a control character
+ * that cleaned text never holds, so that pagination can put in the digits.
+ */
+export const TYPED_TOKEN = { pageNumber: '\u0001\u0001\u0001', pageCount: '\u0002\u0002\u0002' } as const;
+const SOFT_HYPHEN = '\u00ad';
 /**
  * A first segment of a line longer than this many code units is first measured only a little past where
  * its code points' own widths pass the line: when that much does not fit, neither does the whole, and a very
@@ -111,6 +130,8 @@ interface Piece {
   run: Run;
   text: string;
   width: number;
+  /** The shaping of this part of the run's text, when the run has one. */
+  shaping?: Shaping;
 }
 
 /**
@@ -153,6 +174,11 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
     spans.push({ run, start: all.length, end: all.length + text.length });
     all += text;
   }
+  // A paragraph with right-to-left text: its text as typed (mirroring keeps every offset), for each line's
+  // text in the tag tree.
+  // A page token stands as three control characters there (never in typed text, which is cleaned of them),
+  // replaced by its digits once they are known (`TYPED_TOKEN`).
+  const typed = runs.some((run) => run.shaping) ? runs.map((run) => (run.token ? TYPED_TOKEN[run.token] : book.cleanText(run.source ?? run.text))).join('') : undefined;
 
   /** Index of the first span that ends after `pos`: spans are in order and do not overlap. */
   const spanAfter = (pos: number): number => {
@@ -177,6 +203,9 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
     while (stop > start) {
       const ch = all[stop - 1]!;
       if (ch !== ' ' && ch !== '\n' && book.visibleText(ch) !== '') break;
+      // In a paragraph with right-to-left text a joiner or non-joiner at a line's end stays with its word: it gives
+      // the letter before it its form.
+      if (typed !== undefined && (ch === '\u200d' || ch === '\u200c')) break;
       stop -= 1;
     }
     return stop;
@@ -205,32 +234,57 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
   }
   const noHyphenAt = (pos: number): boolean => noHyphen !== undefined && noHyphen[pos] === 1;
 
+  // In a paragraph with right-to-left text a soft hyphen inside a word with Hebrew or Arabic letters is no place
+  // to break: the positions after such soft hyphens, found once for the whole text (words end at white space).
+  let keptWhole: Set<number> | undefined;
+  if (typed !== undefined && all.includes(SOFT_HYPHEN)) {
+    keptWhole = new Set();
+    let wordStart = 0;
+    for (let i = 0; i <= all.length; i += 1) {
+      checkpoint();
+      if (i < all.length && !/\s/u.test(all[i]!)) continue;
+      const word = all.slice(wordStart, i);
+      if (word.includes(SOFT_HYPHEN) && RIGHT_TO_LEFT.test(word)) {
+        for (let k = wordStart; k < i; k += 1) if (all[k] === SOFT_HYPHEN) keptWhole.add(k + 1);
+      }
+      wordStart = i + 1;
+    }
+  }
   const breaks: { position: number; required: boolean }[] = [];
   const breaker = new LineBreaker(all);
   for (let b = breaker.nextBreak(); b; b = breaker.nextBreak()) {
     checkpoint();
-    if (!insideToken(b.position)) breaks.push({ position: b.position, required: b.required });
+    if (insideToken(b.position)) continue;
+    // The break at the end of the text is always kept.
+    if (keptWhole?.has(b.position) && !b.required && b.position < all.length) continue;
+    breaks.push({ position: b.position, required: b.required });
   }
 
   /** The runs of a line covering [start, end), with a hyphen appended when `hyphen` is set. */
   const place = (start: number, end: number, hyphen: boolean): { pieces: Piece[]; width: number } => {
     const stop = contentEnd(start, end);
-    const texts: { run: Run; text: string }[] = [];
+    const texts: { run: Run; text: string; shaping?: Shaping }[] = [];
     for (let i = spanAfter(start); i < spans.length && spans[i]!.start < stop; i += 1) {
       const span = spans[i]!;
       const from = Math.max(start, span.start);
       const to = Math.min(stop, span.end);
       if (from >= to) continue;
-      const text = book.visibleText(all.slice(from, to));
-      if (text !== '') texts.push({ run: span.run, text });
+      const { shaping } = span.run;
+      if (shaping) {
+        const text = book.drawnText(all.slice(from, to), shaping);
+        if (text !== '') texts.push({ run: span.run, text, shaping });
+      } else {
+        const text = book.visibleText(all.slice(from, to));
+        if (text !== '') texts.push({ run: span.run, text });
+      }
     }
     const last = texts[texts.length - 1];
     if (hyphen && last) last.text += '-';
     let width = 0;
-    const pieces = texts.map(({ run, text }) => {
-      const w = book.measure(run.face, text, run.size, run.features);
+    const pieces = texts.map(({ run, text, shaping }): Piece => {
+      const w = book.measure(run.face, text, run.size, run.features, shaping);
       width += w;
-      return { run, text, width: w };
+      return shaping ? { run, text, width: w, shaping } : { run, text, width: w };
     });
     return { pieces, width };
   };
@@ -279,6 +333,8 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
   const hyphenateWord = (start: number, segStart: number, segEnd: number): number => {
     let wordEnd = contentEnd(segStart, segEnd);
     if (wordEnd - segStart > MAX_HYPHENATED) return -1;
+    // A word with right-to-left letters is never hyphenated.
+    if (typed !== undefined && RIGHT_TO_LEFT.test(all.slice(segStart, wordEnd))) return -1;
     // A segment that runs over a soft-hyphen break (one that failed only for its hyphen) is hyphenated up to
     // it: the soft hyphen is a break of its own, and the patterns would read it as a letter.
     for (let i = segStart; i < wordEnd; i += 1) {
@@ -324,7 +380,7 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
       while (spans[span]!.end <= p) span += 1;
       const { run } = spans[span]!;
       const n = charLength(p);
-      width += book.measure(run.face, all.slice(p, p + n), run.size, run.features);
+      width += book.measure(run.face, all.slice(p, p + n), run.size, run.features, run.shaping);
       if (width > maxWidth) break;
       p += n;
     }
@@ -396,7 +452,7 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
     for (let i = spanAfter(from); i < spans.length && spans[i]!.start < to; i += 1) {
       const span = spans[i]!;
       const text = all.slice(Math.max(from, span.start), Math.min(to, span.end));
-      width += book.measure(span.run.face, text, span.run.size, span.run.features);
+      width += book.measure(span.run.face, text, span.run.size, span.run.features, span.run.shaping);
     }
     return width;
   };
@@ -552,6 +608,9 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
       const left = all.slice(stop, end);
       if (hyphen) line.end = 'hyphen';
       else if (end < all.length && left.includes(' ') && !left.includes('\n')) line.end = 'space';
+      if (typed !== undefined) {
+        line.logical = typed.slice(pos, stop) + (line.end === 'hyphen' ? SOFT_HYPHEN : line.end === 'space' ? ' ' : '');
+      }
     }
     lines.push(line);
     ends.push({ start: pos, end, hyphen });
@@ -582,8 +641,11 @@ const makeLine = (
   const height = typeof opts.lineHeight === 'number' ? opts.lineHeight : opts.lineHeight.em * size;
   let x =
     opts.align === 'right' ? maxWidth - width : opts.align === 'center' ? (maxWidth - width) / 2 : 0;
-  const placed = pieces.map(({ run, text, width: w }) => {
-    const out = { ...run, text, x, width: w };
+  // A line of a paragraph with right-to-left text: its pieces in the order they are shown (rule L2 on their
+  // levels; the trailing white space of rule L1 is not drawn).
+  const shown = pieces.some((piece) => piece.shaping) ? visualOrder(pieces.map((piece) => piece.shaping?.level ?? 0), opts.checkpoint).map((i) => pieces[i]!) : pieces;
+  const placed = shown.map(({ run, text, width: w, shaping }) => {
+    const out = shaping ? { ...run, text, x, width: w, shaping } : { ...run, text, x, width: w };
     x += w;
     return out;
   });
