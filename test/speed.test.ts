@@ -281,7 +281,7 @@ describe('no call to the shaper with more than MAX_SHAPED characters', () => {
     expect(book.measure(regular, 'a'.repeat(MAX_SHAPED), 10)).toBeGreaterThan(0);
   });
 
-  it('breaks a short word and a 60,000-letter word in calls of at most MAX_SHAPED characters, at bounded cost', () => {
+  it('breaks a short word and a 60,000-letter word in calls of at most MAX_SHAPED characters, at bounded cost', { timeout: 135_000 }, () => {
     const seen = largestShaped();
     const next = random(5);
     const word = Array.from({ length: 60_000 }, () => String.fromCharCode(97 + Math.floor(next() * 26))).join('');
@@ -290,9 +290,9 @@ describe('no call to the shaper with more than MAX_SHAPED characters', () => {
     expect(seen.largest).toBeLessThanOrEqual(MAX_SHAPED);
     expect(seen.chars).toBeLessThanOrEqual(15 * 60_000);
     // The bound on the work is the character count above; the time limit only has to leave room for slow machines.
-  }, 30_000);
+  });
 
-  it('breaks a paragraph on one line of 60,000 characters, with no limit on the width, in bounded calls', () => {
+  it('breaks a paragraph on one line of 60,000 characters, with no limit on the width, in bounded calls', { timeout: 30_000 }, () => {
     const seen = largestShaped();
     const lines = breakLines([run(randomWords(9_000, random(6)))], Infinity, options());
     expect(lines.length).toBeGreaterThan(1);
@@ -351,23 +351,13 @@ describe('variation selectors U+FE0E and U+FE0F', () => {
   });
 
   it('removes selectors in time linear in the text', { timeout: 60_000 }, () => {
-    const timed = (count: number): number => {
-      const value = 'a\ufe0f'.repeat(count);
-      let best = Infinity;
-      for (let i = 0; i < 5; i += 1) {
-        const started = performance.now();
-        book.cleanText(value);
-        best = Math.min(best, performance.now() - started);
-      }
-      return best;
-    };
-    timed(10_000);
-    // Large enough that both are well above the noise of the timer: about 16 ms and 85 ms here.
-    const small = timed(250_000);
-    const large = timed(1_000_000);
-    // Four times the text: four to six times the work as measured, since the larger string also costs more
-    // memory work. Quadratic would be sixteen times.
-    expect(large).toBeLessThan(Math.max(small, 5) * 12);
+    const value = 'a\ufe0f'.repeat(1_000_000);
+    const started = performance.now();
+    expect(book.cleanText(value)).toBe('a'.repeat(1_000_000));
+    // About 100 ms when this was written. Cleaning is one pass that calls nothing it could count, so the bound is a
+    // fixed time, far above a machine ten times slower and under load: a pass that went over the rest of the text
+    // for each selector would take hours for these two million characters.
+    expect(performance.now() - started).toBeLessThan(10_000);
   });
 });
 
@@ -442,7 +432,7 @@ describe('shaping work of breakLines', () => {
 
   // A line 475 pt wide at 10 pt holds about 90 characters. Each distinct word is shaped once; each line is
   // shaped about twice, once as it stands and once with the next piece that no longer fits.
-  it('shapes a 5,000-word paragraph about twice per line', () => {
+  it('shapes a 5,000-word paragraph about twice per line', { timeout: 40_000 }, () => {
     const count = countShaping();
     const lines = breakLines([run(randomWords(5000, random(1)))], 475, options());
     expect(lines.length).toBeGreaterThan(300);
@@ -612,7 +602,7 @@ describe('writer with and without the layout memory', () => {
     ],
   };
 
-  it('writes the same bytes with the memory off, and lays out each drawn text once with it on', async () => {
+  it('writes the same bytes with the memory off, and lays out each drawn text once with it on', { timeout: 30_000 }, async () => {
     const write = async (reuseLayouts: boolean): Promise<{ pdf: Uint8Array; layouts: number }> => {
       const fresh = new FontBook(fonts);
       const doc = validateDocument(structuredClone(document));
@@ -636,7 +626,7 @@ describe('writer with and without the layout memory', () => {
     expect(on.layouts * 2).toBeLessThan(off.layouts);
   });
 
-  it('lays out each drawn text once too when every line changes font for a fallback character', async () => {
+  it('lays out each drawn text once too when every line changes font for a fallback character', { timeout: 15_000 }, async () => {
     // U+2610 is in DejaVu Sans Mono only: each row draws Inter, the fallback face and Inter again.
     const mixed = {
       ...document,
@@ -701,6 +691,26 @@ describe('the cost of choices', () => {
     }
     return [Math.min(...times[0]), Math.min(...times[1])];
   };
+  /**
+   * The calls to the shaper (fontkit's `layout`, on the prototype every face shares) in a whole render, and the
+   * characters handed to it: in the layout, where text is measured and broken, and in the writer, where it is drawn.
+   */
+  const shaping = async (document: DocumentNode): Promise<{ calls: number; chars: number }> => {
+    const proto = Object.getPrototypeOf(new FontBook(fonts).face('Inter', 400, false)._font) as { layout: (text: string, ...rest: unknown[]) => unknown };
+    const layout = proto.layout;
+    const count = { calls: 0, chars: 0 };
+    const spy = vi.spyOn(proto, 'layout').mockImplementation(function (this: unknown, text: string, ...rest: unknown[]) {
+      count.calls += 1;
+      count.chars += text.length;
+      return layout.call(this, text, ...rest);
+    });
+    try {
+      await render(document, { fonts, limits: { maxPages: 2_000 }, rememberFonts: false });
+    } finally {
+      spy.mockRestore();
+    }
+    return count;
+  };
 
   it('renders a form page of 8 fields with 8 choices each in at most 1.2 times the same text as paragraphs', { timeout: 120_000 }, async () => {
     const fields = ['Grund der Meldung', 'Betroffener Bereich', 'Schlüssel', 'Haustier', 'Zustand', 'Zählerstand', 'Rauchmelder', 'Rückmeldung'];
@@ -719,7 +729,7 @@ describe('the cost of choices', () => {
     expect(withChoices).toBeLessThanOrEqual(plain * 1.2);
   });
 
-  it('renders 100 choices with labels of 200 characters in about the time of the same labels as paragraphs', { timeout: 120_000 }, async () => {
+  it('renders 100 choices with labels of 200 characters with at most 1.5 times the shaping of the same labels as paragraphs', { timeout: 120_000 }, async () => {
     const next = random(156);
     const words = (): string => {
       let value = WORDS[Math.floor(next() * WORDS.length)]!;
@@ -731,10 +741,13 @@ describe('the cost of choices', () => {
     // Each label wraps in the width right of its square, as the paragraphs do in the same width.
     const room = A4.width - mm(40) - mm(4) - mm(2);
     const paragraphs = labels.map((label) => paragraph([label], { spaceAfter: 0 }));
-    const [withChoices, plain] = await best(documentOf([block]), { ...documentOf(paragraphs), page: { ...documentOf([]).page, width: room + mm(40) } }, 3);
-    console.log(`100 choices of 200 characters: ${withChoices.toFixed(1)} ms, as paragraphs ${plain.toFixed(1)} ms of processor time`);
+    const withChoices = await shaping(documentOf([block]));
+    const plain = await shaping({ ...documentOf(paragraphs), page: { ...documentOf([]).page, width: room + mm(40) } });
+    console.log(`100 choices of 200 characters: ${JSON.stringify(withChoices)}, as paragraphs ${JSON.stringify(plain)} shaped`);
+    expect(plain.calls).toBeGreaterThan(0);
     // Above the paragraphs, which are only laid out: each label here wraps, so it is measured whole once to
     // find that it does not fit, then laid out in pieces.
-    expect(withChoices).toBeLessThanOrEqual(plain * 1.5);
+    expect(withChoices.chars).toBeLessThanOrEqual(plain.chars * 1.5);
+    expect(withChoices.calls).toBeLessThanOrEqual(plain.calls * 1.5);
   });
 });

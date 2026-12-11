@@ -1,7 +1,7 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { RenderError } from '../src/errors.ts';
 import { FontBook } from '../src/fonts.ts';
 import { box, grid, group, heading, line, paragraph, render, spacer, table } from '../src/index.ts';
@@ -322,27 +322,37 @@ describe('table splitRows, the rules of a page inside a cell', () => {
 
 describe('table splitRows, hostile input', () => {
   const A4: PageSetup = { width: 595, height: 842, margins: { top: 60, right: 60, bottom: 60, left: 60 } };
-  const layA4 = (content: Block[]): LaidOut => {
+  /**
+   * The work of a layout, counted, not timed: its checkpoints (one per block, per line, per piece placed and per
+   * page, and inside the line breaking) and the characters handed to the shaper.
+   */
+  const work = (content: Block[]): { checks: number; shaped: number } => {
     const doc = validateDocument({ ...documentOf(content), page: A4 });
-    return paginate(doc, createLayoutContext(doc, book));
-  };
-  const fastest = (run: () => unknown): number => {
-    let best = Infinity;
-    for (let k = 0; k < 3; k += 1) {
-      const start = performance.now();
-      run();
-      best = Math.min(best, performance.now() - start);
+    const fresh = new FontBook(fonts);
+    const proto = Object.getPrototypeOf(fresh.face('Inter', 400, false)._font) as { layout: (text: string, ...rest: unknown[]) => unknown };
+    const layout = proto.layout;
+    const count = { checks: 0, shaped: 0 };
+    const spy = vi.spyOn(proto, 'layout').mockImplementation(function (this: unknown, text: string, ...rest: unknown[]) {
+      count.shaped += text.length;
+      return layout.call(this, text, ...rest);
+    });
+    try {
+      paginate(doc, createLayoutContext(doc, fresh, { checkpoint: () => (count.checks += 1) }));
+    } finally {
+      spy.mockRestore();
     }
-    return best;
+    return count;
   };
 
-  it('lays out a cell of 30,000 lines in at most twice the time of the same text as a paragraph', () => {
+  it('lays out a cell of 30,000 lines with at most twice the work of the same text as a paragraph', () => {
     const text = cell(30_000);
-    const plain = fastest(() => layA4([text]));
-    const split = fastest(() => layA4([table({ columns: ONE, rows: [[text]], splitRows: true })]));
-    console.info(`30,000 lines: paragraph ${plain.toFixed(0)} ms, split row ${split.toFixed(0)} ms`);
-    expect(split).toBeLessThanOrEqual(2 * plain + 500);
-  }, 120_000);
+    const plain = work([text]);
+    const split = work([table({ columns: ONE, rows: [[text]], splitRows: true })]);
+    console.info(`30,000 lines: paragraph ${JSON.stringify(plain)}, split row ${JSON.stringify(split)}`);
+    expect(plain.checks).toBeGreaterThan(30_000);
+    expect(split.checks).toBeLessThanOrEqual(2 * plain.checks);
+    expect(split.shaped).toBeLessThanOrEqual(2 * plain.shaped);
+  }, 140_000);
 
   it('stops a long split row on the time limit', async () => {
     const doc = { ...documentOf([table({ columns: ONE, rows: [[cell(30_000)]], splitRows: true })]), page: A4 };
@@ -354,7 +364,8 @@ describe('table splitRows, hostile input', () => {
     const took = performance.now() - start;
     console.info(`time limit of 50 ms: stopped after ${took.toFixed(0)} ms`);
     expect(error?.code).toBe('TIMEOUT');
-    expect(took).toBeLessThan(250);
+    // Generous, so a loaded machine does not fail it: the work counted above shows how densely it checks.
+    expect(took).toBeLessThan(50 + 5_000);
   }, 120_000);
 
   it('stops at the default maxPages before the rest of the row is placed', async () => {

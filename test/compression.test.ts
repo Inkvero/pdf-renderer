@@ -233,25 +233,24 @@ describe('the rewrite of a large PNG', () => {
     return Uint8Array.from({ length: 16 << 20 }, () => rnd());
   };
 
-  it('is checked after every slice and stopped within one by the time limit', { timeout: 120_000 }, async () => {
+  it('is checked after every slice and stopped at the check that throws', { timeout: 120_000 }, async () => {
     const rows = twoValuedRows(7);
     let checks = 0;
-    let started = performance.now();
     await compress(rows, 4097, () => (checks += 1));
-    const whole = performance.now() - started;
     // Slices of 63 rows (258,111 bytes, the whole rows that fit in 256 KB): 66 of them, the last a short one.
     expect(checks).toBe(66);
-    // A time limit at a fifth of the whole rewrite stops it soon after, not at its end.
-    started = performance.now();
-    const deadline = started + whole / 5;
+    // A time limit that runs out a fifth of the way through stops the rewrite at that check, not at its end: counted
+    // in checks, so that how fast the machine is plays no part.
+    checks = 0;
     const error = await compress(rows, 4097, () => {
-      if (performance.now() > deadline) throw new RenderError('TIMEOUT', 'too slow');
+      checks += 1;
+      if (checks === 13) throw new RenderError('TIMEOUT', 'too slow');
     }).catch((e: unknown) => e);
     expect((error as RenderError).code).toBe('TIMEOUT');
-    expect(performance.now() - started).toBeLessThan(whole * 0.6);
+    expect(checks).toBe(13);
   });
 
-  it('takes a few times what zlib took for the slowest case', { timeout: 120_000 }, async () => {
+  it('rewrites the slowest case in a bounded time', { timeout: 120_000 }, async () => {
     const rows = twoValuedRows(11);
     let checks = 0;
     let start = performance.now();
@@ -264,9 +263,10 @@ describe('the rewrite of a large PNG', () => {
       zlib.deflateRawSync(rows.subarray(at, at + step), { level: 4, finishFlush: zlib.constants.Z_SYNC_FLUSH });
     }
     const native = performance.now() - start;
-    // Measured: 440 ms against 146 ms.
-    expect(own).toBeLessThan(Math.max(8 * native, 1_000));
-    expect(own).toBeLessThan(30_000);
+    console.info(`the slowest case: ${own.toFixed(0)} ms, zlib ${native.toFixed(0)} ms`);
+    // Measured: 440 ms against 146 ms of zlib. A fixed bound, not a ratio of two times, which the load on the
+    // machine moves apart: far above a machine ten times slower and under load.
+    expect(own).toBeLessThan(10_000);
   });
 });
 
@@ -277,35 +277,57 @@ describe('a large image the writer embeds as it is', () => {
     indexed: '8b71f8c65cd138c5829131d5697b96036dbcd9d80768b29c2f3023f19cfadbd1',
   };
 
-  /** A signal, shaped like an `AbortSignal`, that reads as aborted from `at` (a `performance.now()` time) on. */
-  const abortedFrom = (at: number): AbortSignal =>
-    ({
+  /** A signal, shaped like an `AbortSignal`, that counts how often it is read and reads as aborted from read `from` on. */
+  const countingSignal = (from: number): { signal: AbortSignal; reads: () => number } => {
+    let reads = 0;
+    const signal = {
       addEventListener: () => {},
       removeEventListener: () => {},
       get aborted() {
-        return performance.now() > at;
+        reads += 1;
+        return reads >= from;
       },
-    }) as unknown as AbortSignal;
+    } as unknown as AbortSignal;
+    return { signal, reads: () => reads };
+  };
+
+  /**
+   * A clock for the time limit that moves one millisecond each time it is read, so that a limit is a number of
+   * checks: how fast the machine is plays no part. Read once when the render starts, and once at every checkpoint.
+   */
+  const countingClock = (): { reads: () => number; restore: () => void } => {
+    let now = 0;
+    const spy = vi.spyOn(performance, 'now').mockImplementation(() => (now += 1));
+    return { reads: () => now, restore: () => spy.mockRestore() };
+  };
 
   for (const kind of ['rgba', 'indexed'] as const) {
-    it(`keeps its bytes and stops within a piece past the time limit or after an abort (${kind})`, { timeout: 300_000 }, async () => {
+    it(`keeps its bytes and stops at the first check past the time limit or after an abort (${kind})`, { timeout: 300_000 }, async () => {
       const sample = largeImage(kind);
-      let started = performance.now();
-      const pdf = await renderSample(sample);
-      const whole = performance.now() - started;
-      expect(pinnedHash(pdf)).toBe(PINNED[kind]);
+      // Counted, not timed: every checkpoint reads the signal once, and the clock once.
+      const whole = countingSignal(Infinity);
+      expect(pinnedHash(await render(sample.document, { ...sample.options, signal: whole.signal }).then((r) => r.pdf))).toBe(PINNED[kind]);
+      const checks = whole.reads();
+      // The pixels are deflated in pieces of 64 KB, a check after each: 16 MB of them for 2,048 by 2,048 RGBA, 4 MB
+      // of indices.
+      expect(checks).toBeGreaterThan(kind === 'rgba' ? 256 : 64);
 
-      // Most of the time goes into compressing the pixels; a limit at a third of it lands there.
-      started = performance.now();
-      const late = await render(sample.document, { ...sample.options, timeoutMs: Math.ceil(whole / 3) }).catch((e: unknown) => e);
+      // A limit a third of the way through the checks.
+      const clock = countingClock();
+      let late: unknown;
+      try {
+        late = await render(sample.document, { ...sample.options, timeoutMs: Math.ceil(checks / 3) }).catch((e: unknown) => e);
+      } finally {
+        clock.restore();
+      }
       expect((late as RenderError).code).toBe('TIMEOUT');
-      expect(performance.now() - started).toBeLessThan(whole * 0.7);
+      // One read at the start, one at each check: the check that finds the limit passed is the last.
+      expect(clock.reads()).toBe(Math.ceil(checks / 3) + 2);
 
-      started = performance.now();
-      const signal = abortedFrom(started + whole / 3);
-      const aborted = await render(sample.document, { ...sample.options, signal }).catch((e: unknown) => e);
+      const abort = countingSignal(Math.ceil(checks / 3));
+      const aborted = await render(sample.document, { ...sample.options, signal: abort.signal }).catch((e: unknown) => e);
       expect((aborted as RenderError).code).toBe('ABORTED');
-      expect(performance.now() - started).toBeLessThan(whole * 0.7);
+      expect(abort.reads()).toBe(Math.ceil(checks / 3));
     });
   }
 });

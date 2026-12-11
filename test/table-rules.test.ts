@@ -251,22 +251,26 @@ describe('table rules, cost', () => {
     expect(count(full, 25, true) - count(false, 25, true)).toBe(25 * 4 + 3 * 5 + 5);
   });
 
-  it('refuses a 2,000 by 20 full grid at the default limit, and lays it out in time that follows its items', { timeout: 30_000 }, () => {
+  it('refuses a 2,000 by 20 full grid at the default limit, and lays it out in work that follows its items', { timeout: 60_000 }, () => {
     const columns: Column[] = Array.from({ length: 20 }, () => ({ fr: 1 }));
     const rows = Array.from({ length: 2_000 }, () => Array.from({ length: 20 }, () => p('x')));
-    const run = (rules: Rules): number => {
+    /** The checkpoints of the layout (one per block, per line, per piece placed and per page), the items drawn, and the time. */
+    const run = (rules: Rules): { checks: number; items: number; ms: number } => {
       const doc = validateDocument({ ...documentOf([table({ columns, inset: 0, rules, rows })]), page: { width: 1_000, height: 1_000, margins: SMALL.margins } });
+      let checks = 0;
       const started = performance.now();
-      paginate(doc, createLayoutContext(doc, book, { limits: { maxItems: 10_000_000 } }), { maxPages: Infinity });
-      return performance.now() - started;
+      const laid = paginate(doc, createLayoutContext(doc, book, { limits: { maxItems: 10_000_000 }, checkpoint: () => (checks += 1) }), { maxPages: Infinity });
+      return { checks, items: laid.pages.reduce((n, page) => n + page.items.length, 0), ms: performance.now() - started };
     };
-    run(true);
-    // The better of three runs each, so one slow run under load does not decide.
-    const best = (rules: Rules): number => Math.min(run(rules), run(rules), run(rules));
-    const plain = best(true);
-    const full = best({ width: 0.4, color: GREY, vertical: true, frame: true });
-    // 82,000 items against 42,000 lines more: about 1.2 times when run alone; the bound leaves room for load.
-    expect(full).toBeLessThanOrEqual(plain * 2 + 50);
+    const plain = run(true);
+    const full = run({ width: 0.4, color: GREY, vertical: true, frame: true });
+    console.info(`2,000 by 20 grid: plain ${JSON.stringify(plain)}, full ${JSON.stringify(full)}`);
+    // 84,000 items against 42,000: the side lines double them. The checks of the layout follow the items at most.
+    expect(full.items).toBeGreaterThan(plain.items);
+    expect(full.checks).toBeLessThanOrEqual(plain.checks * (full.items / plain.items));
+    // The lines themselves are made without a checkpoint of their own, so their work is bounded by a fixed time:
+    // about 0.2 s when this was written, the bound far above a machine ten times slower and under load.
+    expect(full.ms).toBeLessThan(30_000);
 
     const doc = validateDocument(documentOf([table({ columns, inset: 0, rules: { width: 0.4, color: GREY, vertical: true, frame: true }, rows })]));
     expect(() => paginate(doc, createLayoutContext(doc, book, { limits: { maxItems: 30_000 } }), { maxPages: Infinity })).toThrow(

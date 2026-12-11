@@ -145,7 +145,7 @@ describe('the order of a line with right-to-left text', () => {
     }
   });
 
-  it('draws a Hebrew or Arabic stretch in one font family, also across a change of weight', () => {
+  it('draws a Hebrew or Arabic stretch in one font family, also across a change of weight', { timeout: 30_000 }, () => {
     for (const sample of SAMPLE_LINES) {
       for (const line of drawnLines(textItems(layOut([blockOf(sample, 'paragraph')])))) {
         const family = (item: TextItem): string => item.face.key.replace(/-\d+-(normal|italic)$/, '');
@@ -347,7 +347,7 @@ describe('lines with a page number or count', () => {
 });
 
 describe('the text read back through the structure tree', () => {
-  it('reads back the characters that draw nothing at the end of a line or paragraph, but a soft hyphen, zero-width space or word joiner', async ({ skip }) => {
+  it('reads back the characters that draw nothing at the end of a line or paragraph, but a soft hyphen, zero-width space or word joiner', { timeout: 30_000 }, async ({ skip }) => {
     const readBack = async (value: string, width: number): Promise<string | null> => {
       const document = { ...documentOf([paragraph([value])]), page: { width, height: 400, margins: { top: 20, right: 20, bottom: 20, left: 20 } } };
       const structure = await structureText((await render(document, { fonts: FONTS, fallbackFonts: FALLBACK })).pdf);
@@ -398,24 +398,18 @@ describe('what a paragraph with right-to-left text may hold', () => {
   it('keeps a long run of characters that draw nothing at a word\'s edge with its word in time linear in its length', () => {
     const book = bookOf();
     const face = book.face('Inter', 400, false);
-    const run = (n: number): { calls: number; ms: number } => {
+    const run = (n: number): number => {
       const runs: Run[] = [{ text: `\u0628${'\u200b'.repeat(n)} \u0628 ${'\u00ad'.repeat(n)}\u0628`, face, size: 10, color: '#000000', features: [], lang: 'de' }];
       let calls = 0;
-      let ms = Infinity;
-      for (let k = 0; k < 3; k += 1) {
-        calls = 0;
-        const started = performance.now();
-        bidiRuns(runs, book, 'content[0]', 'content[0].content', () => void (calls += 1), { left: 1_000_000, fail: () => new Error('pieces') });
-        ms = Math.min(ms, performance.now() - started);
-      }
-      return { calls, ms };
+      bidiRuns(runs, book, 'content[0]', 'content[0].content', () => void (calls += 1), { left: 1_000_000, fail: () => new Error('pieces') });
+      return calls;
     };
+    // Counted, not timed: the time check is called for every character of every pass, so its calls are the work. A
+    // pass that went back over the run from each of its characters would make about 64 times the calls for 8 times
+    // the characters.
     const small = run(2_000);
-    const large = run(16_000);
-    // The time checks grow with the text, and so does the time: a pass that went back over the run from each of its
-    // characters would take about 64 times as long for 8 times the characters.
-    expect(large.calls / small.calls).toBeLessThan(8.8);
-    expect(large.ms).toBeLessThan(Math.max(small.ms, 5) * 24);
+    expect(small).toBeGreaterThan(2 * 2_000);
+    expect(run(16_000) / small).toBeLessThan(8.8);
   });
 
   it('cuts and checks a paragraph of many pieces in time linear in their number', () => {

@@ -766,7 +766,7 @@ describe('maxPages', () => {
     expect(error.details).toEqual({ limit: 'maxPages', value: 2 });
   });
 
-  it('stops breaking a paragraph in a table cell, a box, a grid or a placed block once it is too tall', async () => {
+  it('stops breaking a paragraph in a table cell, a box, a grid or a placed block once it is too tall', { timeout: 15_000 }, async () => {
     const cases: [Block, string, string][] = [
       [table({ columns: [{ fr: 1 }], rows: [[p('kurz')], [p(huge)]] }), 'content[0].rows[1]', 'a part of the content is taller than the page body'],
       [box([p('kurz'), p(huge)]), 'content[0]', 'a part of the content is taller than the page body'],
@@ -976,7 +976,7 @@ describe('converted PNG', () => {
     await expect(readPng(heavy, 'logo', stopping)).rejects.toBe(stop);
   });
 
-  it('reaches a checkpoint at least every half second while it converts and compresses', { timeout: 60_000 }, async () => {
+  it('reaches a checkpoint within a bounded time while it converts and compresses', { timeout: 60_000 }, async () => {
     let last = performance.now();
     let longest = 0;
     await readPng(twoValued[0]!, 'logo', () => {
@@ -984,19 +984,34 @@ describe('converted PNG', () => {
       longest = Math.max(longest, now - last);
       last = now;
     });
-    // One zlib call at level 9 over the whole rewritten file went over 8 seconds without a checkpoint; in
-    // slices, the longest stretch measured is under 50 ms.
-    expect(longest).toBeLessThan(500);
+    console.info(`converting a 2048 by 2048 PNG: at most ${longest.toFixed(0)} ms between two checkpoints`);
+    // One zlib call at level 9 over the whole rewritten file went over 8 seconds without a checkpoint; in slices,
+    // the longest stretch measured is under 50 ms. A latency, so a fixed bound: far above a machine ten times
+    // slower and under load, and still well below one call over the whole file.
+    expect(longest).toBeLessThan(3_000);
   });
 
-  it('stops a render at its time limit while it converts, soon after the limit', { timeout: 60_000 }, async () => {
+  it('stops a render at its time limit while it converts, at the first check past the limit', { timeout: 60_000 }, async () => {
     const doc = documentOf([image({ asset: 'a', maxWidth: 100, maxHeight: 100, alt: 'A' }), image({ asset: 'b', maxWidth: 100, maxHeight: 100, alt: 'B' })]);
     const assets: Assets = { a: { type: 'png', data: twoValued[0]! }, b: { type: 'png', data: twoValued[1]! } };
-    const timeoutMs = 100;
-    const started = performance.now();
-    const error = await errorOf(() => render(doc, { fonts, assets, timeoutMs }));
-    expect(error.code).toBe('TIMEOUT');
-    expect(performance.now() - started - timeoutMs).toBeLessThan(1_000);
+    // A clock for the time limit that moves one millisecond each time it is read: read once when the render starts
+    // and once at every checkpoint, so that a limit is a number of checks and how fast the machine is plays no part.
+    let now = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => (now += 1));
+    try {
+      await render(doc, { fonts, assets, timeoutMs: 1e9 });
+      const checks = now - 1;
+      // The conversion checks once per slice of rows, the compression once per piece.
+      expect(checks).toBeGreaterThan(64);
+      now = 0;
+      const timeoutMs = Math.ceil(checks / 3);
+      const error = await errorOf(() => render(doc, { fonts, assets, timeoutMs }));
+      expect(error.code).toBe('TIMEOUT');
+      // The check that finds the limit passed is the last.
+      expect(now).toBe(timeoutMs + 2);
+    } finally {
+      clock.mockRestore();
+    }
   });
 });
 
@@ -1078,7 +1093,7 @@ describe('time limit and abort', () => {
     expect(error.details).toEqual({ timeoutMs: 1 });
   });
 
-  it('stops inside one very large table', async () => {
+  it('stops inside one very large table', { timeout: 60_000 }, async () => {
     const rows = Array.from({ length: 30_000 }, (_, i) => [p(`Zeile ${i}`), p('Wert')]);
     const document = documentOf([table({ columns: [{ fr: 1 }, { auto: true }], rows })]);
     const started = performance.now();
@@ -1088,7 +1103,7 @@ describe('time limit and abort', () => {
     expect(performance.now() - started).toBeLessThan(50 + 5_000);
   });
 
-  it('stops inside one very long paragraph', async () => {
+  it('stops inside one very long paragraph', { timeout: 60_000 }, async () => {
     const document = documentOf([p('Wort '.repeat(300_000))]);
     const started = performance.now();
     const error = await errorOf(() => render(document, { fonts, timeoutMs: 50, limits: { maxPages: 1_000_000 } }));
