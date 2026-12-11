@@ -16,13 +16,17 @@ type Script = 'hebr' | 'arab' | 'other' | null;
 const HEBREW = /\p{Script=Hebrew}/u;
 const ARABIC = /\p{Script=Arabic}/u;
 const NO_SCRIPT = /[\p{Script=Common}\p{Script=Inherited}]/u;
+const TATWEEL = '\u0640';
+/** Characters removed by rule X9 of the algorithm that draw nothing: ZWJ, ZWNJ, soft hyphen, ZWSP, word joiner, BOM. */
+const REMOVED = /[\u00ad\u200b-\u200d\u2060\ufeff]/u;
 /** A combining mark, a space or a no-break space: it stays in the face of the character before it. */
 const FOLLOWER = /\p{M}|[ \u00a0]/u;
 
 const scriptOf = (ch: string): Script => {
   if (DIRECTION_CHARACTER.test(ch) || NEVER_DRAWN.has(ch.codePointAt(0) as number) || ch === '\n') return null;
   if (HEBREW.test(ch)) return 'hebr';
-  if (ARABIC.test(ch)) return 'arab';
+  // Tatweel is of no script by Unicode's Script property, but only Arabic uses it (Script_Extensions).
+  if (ARABIC.test(ch) || ch === TATWEEL) return 'arab';
   return NO_SCRIPT.test(ch) ? null : 'other';
 };
 
@@ -54,6 +58,7 @@ export function bidiRuns(typedRuns: Run[], book: FontBook, path: string, inlines
   const all = texts.join('');
   const algorithm = paragraphLevels();
   const levels = algorithm.levels(all, checkpoint);
+  keepInWord(all, levels, checkpoint);
 
   // The shaping script of every code unit: its own, else the one before it at the same level, else the one after.
   const scripts: Script[] = new Array<Script>(all.length).fill(null);
@@ -249,4 +254,31 @@ function mergeSameStyle(runs: Run[], checkpoint: () => void): Run[] {
     else out.push(run);
   }
   return out;
+}
+
+/**
+ * Gives a character removed by rule X9 that draws nothing (a zero-width joiner, say) inside a word the level of its
+ * word's nearest letter or mark: the one before it, else the one after it, looking through format characters. Its
+ * own level would follow the space or the paragraph's edge next to it, which cuts it off its word's piece, so that
+ * a joiner at a word's edge could not give its letter the joined form (UAX #9, 5.2, on retaining such characters).
+ * One pass: the last letter or mark of the current word is carried, and those before the word's first wait for it.
+ */
+function keepInWord(all: string, levels: { [i: number]: number }, checkpoint: () => void): void {
+  let last: number | undefined;
+  let waiting: number[] = [];
+  for (let i = 0; i < all.length; i += 1) {
+    checkpoint();
+    const ch = all[i]!;
+    if (WORD_LETTER.test(ch) || WORD_MARK.test(ch)) {
+      for (const k of waiting) levels[k] = levels[i]!;
+      waiting = [];
+      last = i;
+    } else if (REMOVED.test(ch)) {
+      if (last !== undefined) levels[i] = levels[last]!;
+      else waiting.push(i);
+    } else if (!WORD_FORMAT.test(ch)) {
+      last = undefined;
+      waiting = [];
+    }
+  }
 }

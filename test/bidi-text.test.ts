@@ -197,6 +197,27 @@ describe('Arabic joining', () => {
     expect([...got].sort()).toEqual([...sample.joined!].sort());
   });
 
+  it('joins a letter to a zero-width joiner at the edge of a word, as at the edge of a paragraph', () => {
+    const names = (value: string): string[] =>
+      textItems(layOut([paragraph([value])]))
+        .filter((item) => item.shaping?.script === 'arab')
+        .map((item) => book.shape(item.face, item.text, item.features, item.shaping!).glyphs.map((glyph) => glyph.name).join('|'));
+    // As HarfBuzz draws them: the joiner gives the letter its form toward it, and draws nothing.
+    expect(names('\u0628\u200d')).toEqual(['dotbelowar|uni066E.init']);
+    expect(names('\u200d\u0628')).toEqual(['dotbelowar|uni066E.fina']);
+    expect(names('\u0647\u200d')).toEqual(['uni0647.init']);
+    expect(names('x \u0628\u200d y')).toEqual(['dotbelowar|uni066E.init']);
+    expect(names('x \u200d\u0628 y')).toEqual(['dotbelowar|uni066E.fina']);
+    // A word of tatweels and marks only is Arabic too: its first tatweel joins the next.
+    expect(names('\u0640\u0640\u200d\u064f\u0653')).toEqual(['uni0653|uni064F|uni0640|uni0640.init']);
+  });
+
+  it('keeps zero-width non-joiners in a Hebrew word for the shaper, so the points on each side stay in their order', () => {
+    const items = textItems(layOut([paragraph(['\u05e0\u05ba\u200c\u05b3\u200c\u05b2\u05df'])])).filter((item) => item.shaping?.script === 'hebr');
+    // As HarfBuzz draws them.
+    expect(items.map((item) => book.shape(item.face, item.text, item.features, item.shaping!).glyphs.map((glyph) => glyph.name).join('|'))).toEqual(['uni05DF|uni05B2|uni05B3|uni05BA|uni05E0']);
+  });
+
   it('keeps a zero-width non-joiner typed in an Arabic word, and draws nothing for it', () => {
     const face = book.face(ARABIC, 400, false);
     const rtl: Shaping = { script: 'arab', direction: 'rtl', level: 1 };
@@ -350,6 +371,29 @@ const errorOf = async (content: Block[]): Promise<RenderError> => {
 };
 
 describe('what a paragraph with right-to-left text may hold', () => {
+  it('keeps a long run of characters that draw nothing at a word\'s edge with its word in time linear in its length', () => {
+    const book = bookOf();
+    const face = book.face('Inter', 400, false);
+    const run = (n: number): { calls: number; ms: number } => {
+      const runs: Run[] = [{ text: `\u0628${'\u200b'.repeat(n)} \u0628 ${'\u00ad'.repeat(n)}\u0628`, face, size: 10, color: '#000000', features: [], lang: 'de' }];
+      let calls = 0;
+      let ms = Infinity;
+      for (let k = 0; k < 3; k += 1) {
+        calls = 0;
+        const started = performance.now();
+        bidiRuns(runs, book, 'content[0]', 'content[0].content', () => void (calls += 1), { left: 1_000_000, fail: () => new Error('pieces') });
+        ms = Math.min(ms, performance.now() - started);
+      }
+      return { calls, ms };
+    };
+    const small = run(2_000);
+    const large = run(16_000);
+    // The time checks grow with the text, and so does the time: a pass that went back over the run from each of its
+    // characters would take about 64 times as long for 8 times the characters.
+    expect(large.calls / small.calls).toBeLessThan(8.8);
+    expect(large.ms).toBeLessThan(Math.max(small.ms, 5) * 24);
+  });
+
   it('cuts and checks a paragraph of many pieces in time linear in their number', () => {
     // Marks between two words, each in a colour of its own (no letter among them: no word, so not refused): the
     // case that a pass from every piece over its neighbours would make quadratic. The calls of the time check

@@ -203,6 +203,9 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
     while (stop > start) {
       const ch = all[stop - 1]!;
       if (ch !== ' ' && ch !== '\n' && book.visibleText(ch) !== '') break;
+      // In a paragraph with right-to-left text a joiner or non-joiner at a line's end stays with its word: it gives
+      // the letter before it its form.
+      if (typed !== undefined && (ch === '\u200d' || ch === '\u200c')) break;
       stop -= 1;
     }
     return stop;

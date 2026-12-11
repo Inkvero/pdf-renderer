@@ -505,8 +505,8 @@ export class FontBook {
 
   /**
    * The text of a piece of a paragraph with right-to-left text as it is handed to `shapeRun`. A Hebrew or Arabic
-   * piece keeps every character as typed (but the embedding characters, and in Hebrew the zero-width joiner and
-   * non-joiner), and `shapeRun` puts what the shaper sees for those that are not drawn. Any other piece is
+   * piece keeps every character as typed (but the embedding characters), and `shapeRun` puts what the shaper sees
+   * for those that are not drawn. Any other piece is
    * without the direction characters (`DIRECTION_CHARACTER`) and the characters that are never drawn.
    */
   drawnText(text: string, shaping: Shaping): string {
@@ -515,7 +515,6 @@ export class FontBook {
     for (const ch of text) {
       const codePoint = ch.codePointAt(0) as number;
       if (codePoint >= 0x202a && codePoint <= 0x202c) continue;
-      if (shaping.script === 'hebr' && (codePoint === 0x200c || codePoint === 0x200d)) continue;
       out += ch;
     }
     return out;
