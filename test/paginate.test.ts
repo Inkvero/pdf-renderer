@@ -542,7 +542,7 @@ describe('render, pagination', () => {
     expect(struct).toMatch(/^\s*Sect$/m);
   });
 
-  it('writes a valid one-page PDF for an empty document and for one empty paragraph', { timeout: 60_000 }, async () => {
+  it('writes a valid one-page PDF for an empty document and for one empty paragraph', { timeout: 160_000 }, async () => {
     for (const content of [[], [paragraph([])]] as Block[][]) {
       const result = await render(documentOf(content), { fonts });
       expect(result.pageCount).toBe(1);

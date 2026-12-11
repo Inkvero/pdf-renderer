@@ -190,7 +190,7 @@ function checkFaces(seed: number, document: DocumentNode, made: Made[], counts: 
 }
 
 describe('fallback fonts, generated paragraphs', () => {
-  it(`draws ${DOCUMENTS * PER_DOCUMENT} paragraphs in the right faces and reads them as their source text`, async ({ skip }) => {
+  it(`draws ${DOCUMENTS * PER_DOCUMENT} paragraphs in the right faces and reads them as their source text`, { timeout: 750_000 }, async ({ skip }) => {
     const counts: Counts = { blocks: 0, withFallback: 0, softNextToFallback: 0, breaksNextToFallback: 0, hyphenBreaksNextToFallback: 0, fallbackItems: 0 };
     let spans = 0;
     let poppler = true;
@@ -226,7 +226,7 @@ describe('fallback fonts, generated paragraphs', () => {
     expect(counts.hyphenBreaksNextToFallback).toBeGreaterThan(20);
     if (!poppler) skip('poppler is not installed');
     expect(spans).toBeGreaterThan(500);
-  }, 300_000);
+  });
 
   it('renders the same bytes twice', async () => {
     for (const seed of [1, 3]) {

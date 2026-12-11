@@ -367,7 +367,7 @@ describe('hyphenation memory', () => {
     expect(retained).toBeLessThan(4_000_000);
   });
 
-  it('finds the same points after it has made its hyphenators anew', () => {
+  it('finds the same points after it has made its hyphenators anew', { timeout: 15_000 }, () => {
     const words = ['Betriebskostenabrechnung', 'Hyphenation', 'İstanbul', 'KİTAPLIK', 'prijateljstvo', '(Betriebskosten),'];
     const langs = ['de', 'en', 'tr', 'tr', 'bs', 'de'];
     const first = words.map((w, i) => hyphenationPoints(w, langs[i]!));

@@ -4,7 +4,7 @@
 // Parsed fonts kept across renders: the same bytes as without them, keyed by the bytes, bounded, safe when
 // renders fail or run at the same time, with the limits and errors of a render unchanged, and faster.
 
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fontkit from 'fontkit';
 import type { Font } from 'fontkit';
 import { FontBook, FontMemory, KNOWN_FONT_FIELDS, MAX_KEPT_FONTS, MAX_KEPT_FONT_BYTES, fontMemory, isKeepable } from '../src/fonts.ts';
@@ -430,35 +430,38 @@ describe('a font broken past what reading it checks', () => {
   });
 });
 
-describe('time of renders with kept fonts', () => {
-  /** The processor time of a render, in milliseconds: less moved by other work on the machine than the clock. */
-  const cost = async (rememberFonts: boolean, forget: boolean): Promise<number> => {
+describe('work of renders with kept fonts', () => {
+  /**
+   * The bytes of font tables fontkit decodes in a render (its `_decodeTable`, on the prototype every font from a
+   * file shares): the reading of a font file that a kept font saves. Counted, not timed.
+   */
+  const decoded = async (rememberFonts: boolean, forget: boolean): Promise<number> => {
     if (forget) fontMemory.clear();
-    const started = process.cpuUsage();
-    await render(formDocument(1), { ...formOptions(), rememberFonts });
-    const used = process.cpuUsage(started);
-    return (used.user + used.system) / 1_000;
+    const proto = Object.getPrototypeOf(fontkit.create(formFonts()[0]!.data as Buffer)) as { _decodeTable: (table: { length: number }) => unknown };
+    const decode = proto._decodeTable;
+    let bytes = 0;
+    const spy = vi.spyOn(proto, '_decodeTable').mockImplementation(function (this: unknown, table: { length: number }) {
+      bytes += table.length;
+      return decode.call(this, table);
+    });
+    try {
+      await render(formDocument(1), { ...formOptions(), rememberFonts });
+    } finally {
+      spy.mockRestore();
+    }
+    return bytes;
   };
 
-  it('renders the one-page form again in at most 0.6 times its first render, and of a render without the memory', { timeout: 120_000 }, async () => {
-    for (let i = 0; i < 3; i += 1) await cost(false, true);
-    const first: number[] = [];
-    const again: number[] = [];
-    const offFirst: number[] = [];
-    const offAgain: number[] = [];
-    // In turns, so that load on the machine hits all four alike; the best of each.
-    for (let round = 0; round < 7; round += 1) {
-      first.push(await cost(true, true));
-      again.push(await cost(true, false));
-      offFirst.push(await cost(false, true));
-      offAgain.push(await cost(false, false));
-    }
-    const [f, a, of, oa] = [first, again, offFirst, offAgain].map((times) => Math.min(...times)) as [number, number, number, number];
-    console.log(`one-page form: first ${f.toFixed(1)} ms, again ${a.toFixed(1)} ms; without the memory ${of.toFixed(1)} and ${oa.toFixed(1)} ms of processor time`);
-    expect(a).toBeLessThanOrEqual(f * 0.6);
-    // Without the memory a later render costs what a first one does, give or take the noise of the machine:
-    // it is compared with the later render that has the memory, which has none of that noise in common.
-    expect(a).toBeLessThanOrEqual(oa * 0.6);
-    expect(a).toBeLessThanOrEqual(of * 0.6);
+  it('reads at most 0.6 times the font tables of its first render, and of a render without the memory, for the one-page form again', { timeout: 120_000 }, async () => {
+    const first = await decoded(true, true);
+    const again = await decoded(true, false);
+    const offFirst = await decoded(false, true);
+    const offAgain = await decoded(false, false);
+    console.log(`one-page form, bytes of font tables read: first ${first}, again ${again}; without the memory ${offFirst} and ${offAgain}`);
+    expect(first).toBeGreaterThan(0);
+    // Without the memory every render reads what a first one does.
+    expect(offAgain).toBe(offFirst);
+    expect(again).toBeLessThanOrEqual(first * 0.6);
+    expect(again).toBeLessThanOrEqual(offAgain * 0.6);
   });
 });

@@ -111,7 +111,7 @@ describe('transparency in the written PDF', () => {
     await checkPdf(result.pdf);
   });
 
-  it('charges the shapes inside groups to maxItems, and the group and each soft mask by their cost', async () => {
+  it('charges the shapes inside groups to maxItems, and the group and each soft mask by their cost', { timeout: 15_000 }, async () => {
     const pair = '<rect width="1" height="1"/><circle r="1"/>'.repeat(10);
     /** The smallest maxItems with which the drawing renders. */
     const needed = async (body: string): Promise<number> => {

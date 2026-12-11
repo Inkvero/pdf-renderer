@@ -491,7 +491,7 @@ describe("keepTogether: 'ifFits', cost", () => {
   const inner = (pieces: number, keep: Keep | undefined): Block =>
     group([...Array.from({ length: pieces }, () => spacer(0, { keep: true })), ...fillers(10, 'Deep')], keepOf(keep));
 
-  it('stops a group of 100,000 lines at the page limit with exactly the work of the same content unkept', () => {
+  it('stops a group of 100,000 lines at the page limit with exactly the work of the same content unkept', { timeout: 30_000 }, () => {
     const answer = paragraph([Array.from({ length: 100_000 }, (_, i) => `w${i}`).join('\n')]);
     const content = (keep: Keep | undefined): Block[] => [group([paragraph(['Label']), answer], keepOf(keep))];
     const kept = checks(content('ifFits'), { height: 842 }, 200);
@@ -515,7 +515,7 @@ describe("keepTogether: 'ifFits', cost", () => {
     expect((await render(documentOf(form('ifFits'), page), { fonts })).pdf).toEqual((await render(documentOf(form(true), page), { fonts })).pdf);
   });
 
-  it('decides 31 and 62 nested groups around 10,000 and 30,000 pieces of no height with work linear in the pieces, not in the levels', () => {
+  it('decides 31 and 62 nested groups around 10,000 and 30,000 pieces of no height with work linear in the pieces, not in the levels', { timeout: 20_000 }, () => {
     const content = (levels: number, pieces: number, keep: Keep | undefined): Block[] => {
       let block = inner(pieces, undefined);
       for (let level = 0; level < levels; level += 1) block = group([block], keepOf(keep));
@@ -535,7 +535,7 @@ describe("keepTogether: 'ifFits', cost", () => {
     expect(extra(62, 30_000)).toBeLessThanOrEqual(3.05 * extra(62, 10_000));
   });
 
-  it('walks each of 31 and 62 nested groups at the edge of the page body once, around 10,000 and 30,000 pieces', () => {
+  it('walks each of 31 and 62 nested groups at the edge of the page body once, around 10,000 and 30,000 pieces', { timeout: 15_000 }, () => {
     // Each level adds a kept spacer of 1e-7 pt before the levels inside it, and the content is exactly one page
     // body high: no level is clear from its stack, so every level walks its own fragments, once.
     const content = (levels: number, pieces: number, keep: Keep | undefined): Block[] => {

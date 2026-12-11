@@ -10,7 +10,7 @@
 
 import * as fontkit from 'fontkit';
 import type { Font } from 'fontkit';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { FontBook } from '../src/fonts.ts';
 import {
   box, checkbox, choices, grid, group, heading, pageBreak, pageNumber, paragraph, placed, qr, render, RenderError, section, table, text,
@@ -322,27 +322,49 @@ describe('strings that are not text', () => {
 });
 
 describe('the cost of a long text', () => {
-  /** The fastest of three renders of a paragraph of 10,000 of the character, and its outcome. */
-  const fastest = async (ch: string): Promise<{ ms: number; outcome: Outcome }> => {
-    let ms = Infinity;
-    let outcome: Outcome = {};
-    for (let i = 0; i < 3; i += 1) {
-      const started = performance.now();
-      outcome = await renderOutcome(documentOf('paragraph', [ch.repeat(10_000)], false), false);
-      ms = Math.min(ms, performance.now() - started);
+  /**
+   * The work of a render of a paragraph of 10,000 of the character, and its outcome: the characters handed to the
+   * shaper and the glyphs looked up (fontkit's `layout` and `glyphForCodePoint`, on the prototype every face shares).
+   * Counted, not timed.
+   */
+  const work = async (ch: string): Promise<{ shaped: number; lookups: number; outcome: Outcome }> => {
+    const proto = Object.getPrototypeOf(fontkit.create(fonts[0]!.data as Buffer)) as {
+      layout: (text: string, ...rest: unknown[]) => unknown;
+      glyphForCodePoint: (codePoint: number) => unknown;
+    };
+    const { layout, glyphForCodePoint } = proto;
+    const count = { shaped: 0, lookups: 0 };
+    const spies = [
+      vi.spyOn(proto, 'layout').mockImplementation(function (this: unknown, text: string, ...rest: unknown[]) {
+        count.shaped += text.length;
+        return layout.call(this, text, ...rest);
+      }),
+      vi.spyOn(proto, 'glyphForCodePoint').mockImplementation(function (this: unknown, codePoint: number) {
+        count.lookups += 1;
+        return glyphForCodePoint.call(this, codePoint);
+      }),
+    ];
+    try {
+      const outcome = await renderOutcome(documentOf('paragraph', [ch.repeat(10_000)], false), false);
+      return { ...count, outcome };
+    } finally {
+      for (const spy of spies) spy.mockRestore();
     }
-    return { ms, outcome };
   };
 
-  it('refuses 10,000 private-use characters about as fast as 10,000 of a character no font has', { timeout: 120_000 }, async () => {
-    const unmapped = await fastest('\u{378}');
+  it('refuses 10,000 private-use characters with at most twice the work of 10,000 of a character no font has', { timeout: 120_000 }, async () => {
+    const unmapped = await work('\u{378}');
     expect(unmapped.outcome).toEqual(missing(0x378, 'Inter-400-normal'));
     for (const ch of ['\u{e088}', '\u{f8ff}', '\u{10fffd}']) {
-      const privateUse = await fastest(ch);
+      const privateUse = await work(ch);
       expect(privateUse.outcome).toEqual(refused(ch.codePointAt(0)!, 'Inter-400-normal'));
-      // Both take one pass of layout and stop at the first character: 30 to 60 ms each when this was written.
-      // The bound is loose on purpose, so that a loaded machine does not fail it.
-      expect(privateUse.ms, `${name(ch.codePointAt(0)!)} ${privateUse.ms} ms against ${unmapped.ms} ms`).toBeLessThan(2 * unmapped.ms + 250);
+      console.info(`${name(ch.codePointAt(0)!)}: ${JSON.stringify({ shaped: privateUse.shaped, lookups: privateUse.lookups })}, unmapped ${JSON.stringify({ shaped: unmapped.shaped, lookups: unmapped.lookups })}`);
+      // Both take one pass of layout and stop at the first character they cannot draw: neither shapes or looks up
+      // the 10,000 characters (about 1,400 each for the character no font has, when this was written), and the
+      // private-use character takes at most twice what the other does.
+      expect(unmapped.lookups).toBeLessThan(10_000);
+      expect(privateUse.shaped).toBeLessThanOrEqual(2 * unmapped.shaped);
+      expect(privateUse.lookups).toBeLessThanOrEqual(2 * unmapped.lookups);
     }
   });
 });

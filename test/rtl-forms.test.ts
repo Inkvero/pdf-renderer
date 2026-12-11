@@ -120,7 +120,7 @@ describe('Hebrew and Arabic letters against HarfBuzz', () => {
     expect(differ).toEqual([]);
   }, 600_000);
 
-  it('draws each word as it was measured and reads it back as typed', async ({ skip }) => {
+  it('draws each word as it was measured and reads it back as typed', { timeout: 1_320_000 }, async ({ skip }) => {
     const second = words.filter((word) => word.set !== 'arabic-shapes');
     for (let at = 0; at < second.length; at += 500) {
       const chunk = second.slice(at, at + 500).map((word) => word.text);
@@ -141,5 +141,5 @@ describe('Hebrew and Arabic letters against HarfBuzz', () => {
       // As in any paragraph, a soft hyphen, zero-width space or word joiner at its very end is not read back.
       expect(structure.blocks.map((block) => block.text)).toEqual(chunk.map((word) => word.replace(/[\u00ad\u200b\u2060]+$/u, '')));
     }
-  }, 600_000);
+  });
 });

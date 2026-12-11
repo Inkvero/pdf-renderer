@@ -7,7 +7,7 @@
 
 import * as fontkit from 'fontkit';
 import type { Font } from 'fontkit';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { heading, pageNumber, paragraph, render, RenderError, table, text, validateDocument } from '../src/index.ts';
 import type { Block, DocumentNode, FontInput, RenderOptions } from '../src/index.ts';
 import { FontBook } from '../src/fonts.ts';
@@ -567,17 +567,31 @@ describe('a hyphen added at a line break', () => {
   });
 
   it('breaks a run of 20,000 soft hyphens after such a character in work that grows with its length', () => {
-    const book = new NoHyphen(fonts, { fallbackFonts: [MONO] });
-    const timed = (count: number): number => {
-      const started = performance.now();
-      trace(book, `${BOX}${'\u00ad'.repeat(count)}end`, 50);
-      return performance.now() - started;
+    // Counted, not timed: the checkpoints of the line breaking (one per character of each pass over the text, and
+    // per break and per fit tried) and the characters looked at one by one to find where the visible text ends.
+    const work = (count: number): number => {
+      const book = new NoHyphen(fonts, { fallbackFonts: [MONO] });
+      const face = book.face('Inter', 400, false);
+      let steps = 0;
+      const visibleText = book.visibleText.bind(book);
+      vi.spyOn(book, 'visibleText').mockImplementation((text: string) => {
+        steps += 1;
+        return visibleText(text);
+      });
+      const runs = splitByFace(book, face, `${BOX}${'\u00ad'.repeat(count)}end`).map((piece) => ({ ...piece, size: 10, color: '#000000', features: [], lang: 'de' }));
+      const { lines } = breakLinesTraced(runs, 50, {
+        align: 'left', lineHeight: { em: 1.4 }, hyphenate: true, book, fallback: { face, size: 10 }, checkpoint: () => void (steps += 1),
+      });
+      expect(lines.map((line) => line.runs.map((run) => run.text).join('')).join('')).toBe(`${BOX}end`);
+      return steps;
     };
-    timed(1_000);
-    const small = timed(5_000);
-    const large = timed(20_000);
-    // Four times the text: about four times the work. Quadratic would be sixteen times.
-    expect(large).toBeLessThan(Math.max(small, 5) * 10);
+    const small = work(5_000);
+    const large = work(20_000);
+    console.info(`soft hyphens after a box: ${small} steps for 5,000, ${large} for 20,000`);
+    expect(small).toBeGreaterThan(5_000);
+    // Four times the text: four times the work, give or take the fixed part. A walk back over the soft hyphens from
+    // each of them would be sixteen times.
+    expect(large).toBeLessThanOrEqual(4.2 * small);
   });
 
   it('still breaks at a soft hyphen in the text before a fallback run', () => {
