@@ -347,6 +347,30 @@ describe('lines with a page number or count', () => {
 });
 
 describe('the text read back through the structure tree', () => {
+  it('reads back the characters that draw nothing at the end of a line or paragraph, but a soft hyphen, zero-width space or word joiner', async ({ skip }) => {
+    const readBack = async (value: string, width: number): Promise<string | null> => {
+      const document = { ...documentOf([paragraph([value])]), page: { width, height: 400, margins: { top: 20, right: 20, bottom: 20, left: 20 } } };
+      const structure = await structureText((await render(document, { fonts: FONTS, fallbackFonts: FALLBACK })).pdf);
+      return structure === null ? null : structure.blocks[0]!.text;
+    };
+    // At the end of a line or paragraph, in any paragraph: not read back, alone or several together.
+    const dropped = ['\u00ad', '\u200b', '\u2060', '\u00ad\u200b\u2060'];
+    // At the end of a line or paragraph with right-to-left text: read back, as typed.
+    const kept = ['\u200d', '\u200c', '\u200f', '\u200e', '\u061c', '\u2066\u2069', '\u2067\u2069', '\u2068\u2069', '\u200b\u200d', '\u200f\u00ad', '\u200d\u200b'];
+    const without = (value: string): string => value.replace(/[\u00ad\u200b\u2060]+(?= |$)/gu, '');
+    const cases: [string, string[]][] = [['\u0628\u0627\u0628', [...dropped, ...kept]], ['abcdef', dropped]];
+    for (const [word, endings] of cases) {
+      for (const ending of endings) {
+        // At the paragraph's end; and at a line's end, two words in a column so narrow that each is a line.
+        for (const [value, width] of [[`${word}${ending}`, 400], [`${word}${ending} ${word}`, 60]] as const) {
+          const got = await readBack(value, width);
+          if (got === null) return skip('poppler is not installed');
+          expect(got, [...value].map((ch) => ch.codePointAt(0)!.toString(16)).join(' ')).toBe(without(value));
+        }
+      }
+    }
+  });
+
   for (const context of ['paragraph', 'heading', 'cell'] as const) {
     it(`reads every sample line as typed, as ${context}`, async ({ skip }) => {
       // A heading keeps with what follows: each is followed by a paragraph of its own, which is not compared.
