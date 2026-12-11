@@ -670,28 +670,6 @@ describe('the cost of choices', () => {
     content,
   });
   /**
-   * The processor time of a render, in milliseconds: less moved by other work on the machine than the clock.
-   * The fonts are parsed in every render, as they were when these bounds were set: a bound compares one whole
-   * render with another, and with the fonts remembered the small part that differs would be most of the time.
-   */
-  const cost = async (document: DocumentNode): Promise<number> => {
-    const started = process.cpuUsage();
-    await render(document, { fonts, limits: { maxPages: 2_000 }, rememberFonts: false });
-    const used = process.cpuUsage(started);
-    return (used.user + used.system) / 1_000;
-  };
-  /** The best of `runs` renders of each document, taken in turns, so load on the machine hits both alike. */
-  const best = async (a: DocumentNode, b: DocumentNode, runs: number): Promise<[number, number]> => {
-    await cost(a);
-    await cost(b);
-    const times: [number[], number[]] = [[], []];
-    for (let run = 0; run < runs; run += 1) {
-      times[0].push(await cost(a));
-      times[1].push(await cost(b));
-    }
-    return [Math.min(...times[0]), Math.min(...times[1])];
-  };
-  /**
    * The calls to the shaper (fontkit's `layout`, on the prototype every face shares) in a whole render, and the
    * characters handed to it: in the layout, where text is measured and broken, and in the writer, where it is drawn.
    */
@@ -712,21 +690,21 @@ describe('the cost of choices', () => {
     return count;
   };
 
-  it('renders a form page of 8 fields with 8 choices each in at most 1.2 times the same text as paragraphs', { timeout: 120_000 }, async () => {
+  it('renders a form page of 8 fields with 8 choices each: it shapes at most 1.2 times the characters of the same text as paragraphs, and makes at most 1.2 times the shaping calls of one paragraph per label', { timeout: 120_000 }, async () => {
     const fields = ['Grund der Meldung', 'Betroffener Bereich', 'Schlüssel', 'Haustier', 'Zustand', 'Zählerstand', 'Rauchmelder', 'Rückmeldung'];
     const labels = ['Ja', 'Nein', 'Verloren', 'Gefunden', 'Keller', 'Dachboden', 'Briefkasten', 'Sonstiges'];
-    const page = (asChoices: boolean): DocumentNode =>
-      documentOf(
-        fields.flatMap((field, f): Block[] => [
-          paragraph([field], { weight: 700 }),
-          asChoices
-            ? choices({ items: labels.map((label, i) => ({ label: [`${label} ${f + 1}`], checked: i === f })) })
-            : paragraph([labels.map((label) => `${label} ${f + 1}`).join('   ')]),
-        ]),
-      );
-    const [withChoices, plain] = await best(page(true), page(false), 7);
-    console.log(`a form page: choices ${withChoices.toFixed(1)} ms, paragraphs ${plain.toFixed(1)} ms of processor time`);
-    expect(withChoices).toBeLessThanOrEqual(plain * 1.2);
+    const page = (field: (items: string[], f: number) => Block[]): DocumentNode =>
+      documentOf(fields.flatMap((name, f): Block[] => [paragraph([name], { weight: 700 }), ...field(labels.map((label) => `${label} ${f + 1}`), f)]));
+    const withChoices = await shaping(page((items, f) => [choices({ items: items.map((label, i) => ({ label: [label], checked: i === f })) })]));
+    // The same text, each field's labels in one paragraph: the characters to compare with.
+    const joined = await shaping(page((items) => [paragraph([items.join('   ')])]));
+    // Each label a paragraph of its own, as one would write the form without choices: the texts to compare with. The
+    // joined paragraphs are no measure of the calls, since they shape eight labels in one call.
+    const perLabel = await shaping(page((items) => items.map((label) => paragraph([label]))));
+    console.log(`a form page, shaped: choices ${JSON.stringify(withChoices)}, joined paragraphs ${JSON.stringify(joined)}, one paragraph per label ${JSON.stringify(perLabel)}`);
+    expect(joined.chars).toBeGreaterThan(0);
+    expect(withChoices.chars).toBeLessThanOrEqual(joined.chars * 1.2);
+    expect(withChoices.calls).toBeLessThanOrEqual(perLabel.calls * 1.2);
   });
 
   it('renders 100 choices with labels of 200 characters with at most 1.5 times the shaping of the same labels as paragraphs', { timeout: 120_000 }, async () => {
