@@ -95,7 +95,7 @@ const TOKEN_TEXT = '000';
  * that cleaned text never holds, so that pagination can put in the digits.
  */
 export const TYPED_TOKEN = { pageNumber: '\u0001\u0001\u0001', pageCount: '\u0002\u0002\u0002' } as const;
-const SOFT_HYPHEN = '­';
+const SOFT_HYPHEN = '\u00ad';
 /**
  * A first segment of a line longer than this many code units is first measured only a little past where
  * its code points' own widths pass the line: when that much does not fit, neither does the whole, and a very
@@ -231,11 +231,30 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
   }
   const noHyphenAt = (pos: number): boolean => noHyphen !== undefined && noHyphen[pos] === 1;
 
+  // In a paragraph with right-to-left text a soft hyphen inside a word with Hebrew or Arabic letters is no place
+  // to break: the positions after such soft hyphens, found once for the whole text (words end at white space).
+  let keptWhole: Set<number> | undefined;
+  if (typed !== undefined && all.includes(SOFT_HYPHEN)) {
+    keptWhole = new Set();
+    let wordStart = 0;
+    for (let i = 0; i <= all.length; i += 1) {
+      checkpoint();
+      if (i < all.length && !/\s/u.test(all[i]!)) continue;
+      const word = all.slice(wordStart, i);
+      if (word.includes(SOFT_HYPHEN) && RIGHT_TO_LEFT.test(word)) {
+        for (let k = wordStart; k < i; k += 1) if (all[k] === SOFT_HYPHEN) keptWhole.add(k + 1);
+      }
+      wordStart = i + 1;
+    }
+  }
   const breaks: { position: number; required: boolean }[] = [];
   const breaker = new LineBreaker(all);
   for (let b = breaker.nextBreak(); b; b = breaker.nextBreak()) {
     checkpoint();
-    if (!insideToken(b.position)) breaks.push({ position: b.position, required: b.required });
+    if (insideToken(b.position)) continue;
+    // The break at the end of the text is always kept.
+    if (keptWhole?.has(b.position) && !b.required && b.position < all.length) continue;
+    breaks.push({ position: b.position, required: b.required });
   }
 
   /** The runs of a line covering [start, end), with a hyphen appended when `hyphen` is set. */
@@ -249,12 +268,8 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
       if (from >= to) continue;
       const { shaping } = span.run;
       if (shaping) {
-        // A join across a change of style holds only where the run was cut, not where a line cuts it.
-        const own: Shaping = { ...shaping };
-        if (from !== span.start) delete own.joinBefore;
-        if (to !== span.end) delete own.joinAfter;
-        const text = book.drawnText(all.slice(from, to), own);
-        if (text !== '') texts.push({ run: span.run, text, shaping: own });
+        const text = book.drawnText(all.slice(from, to), shaping);
+        if (text !== '') texts.push({ run: span.run, text, shaping });
       } else {
         const text = book.visibleText(all.slice(from, to));
         if (text !== '') texts.push({ run: span.run, text });
@@ -362,7 +377,7 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
       while (spans[span]!.end <= p) span += 1;
       const { run } = spans[span]!;
       const n = charLength(p);
-      width += book.measure(run.face, all.slice(p, p + n), run.size, run.features, plain(run.shaping));
+      width += book.measure(run.face, all.slice(p, p + n), run.size, run.features, run.shaping);
       if (width > maxWidth) break;
       p += n;
     }
@@ -434,7 +449,7 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
     for (let i = spanAfter(from); i < spans.length && spans[i]!.start < to; i += 1) {
       const span = spans[i]!;
       const text = all.slice(Math.max(from, span.start), Math.min(to, span.end));
-      width += book.measure(span.run.face, text, span.run.size, span.run.features, plain(span.run.shaping));
+      width += book.measure(span.run.face, text, span.run.size, span.run.features, span.run.shaping);
     }
     return width;
   };
@@ -632,11 +647,4 @@ const makeLine = (
     return out;
   });
   return { runs: placed, width, ascent, descent, height };
-};
-
-/** A shaping without its joins: for estimates that measure single characters or stretches of a run. */
-const plain = (shaping: Shaping | undefined): Shaping | undefined => {
-  if (!shaping || (!shaping.joinBefore && !shaping.joinAfter)) return shaping;
-  const { joinBefore: _before, joinAfter: _after, ...rest } = shaping;
-  return rest;
 };

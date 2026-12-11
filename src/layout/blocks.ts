@@ -250,14 +250,14 @@ const MAX_MEASURED_LINE = 20_000;
  * natural width count as 0. With `forColumn`, a paragraph line longer than `MAX_MEASURED_LINE` is
  * `LAYOUT_IMPOSSIBLE` at `ctx.path`, before it is shaped.
  */
-export function naturalWidth(block: Block, ctx: LayoutContext, forColumn = false): number {
+export function naturalWidth(block: Block, ctx: LayoutContext, forColumn = false, inlines = `${ctx.path}.content`): number {
   const children = (content: Block[]): number[] =>
     content.map((child, i) => naturalWidth(child, { ...ctx, path: `${ctx.path}.content[${i}]` }, forColumn));
   switch (block.type) {
     case 'paragraph':
     case 'heading': {
       const style = resolveStyle(ctx.style, block);
-      const runs = runsOf(block, ctx);
+      const runs = runsOf(block, ctx, inlines);
       if (forColumn) refuseLongLine(runs, ctx.path);
       const lines = breakLines(runs, Infinity, {
         align: 'left',
@@ -281,7 +281,7 @@ export function naturalWidth(block: Block, ctx: LayoutContext, forColumn = false
       return block.width ?? 0;
     case 'checkbox': {
       const size = block.size ?? CHECKBOX_SIZE;
-      const label = block.label ? naturalWidth({ type: 'paragraph', content: block.label }, ctx, forColumn) : 0;
+      const label = block.label ? naturalWidth({ type: 'paragraph', content: block.label }, ctx, forColumn, `${ctx.path}.label`) : 0;
       return label > 0 ? size + (block.gap ?? size * CHECKBOX_GAP) + label : size;
     }
     case 'choices': {
@@ -290,7 +290,7 @@ export function naturalWidth(block: Block, ctx: LayoutContext, forColumn = false
       let total = 0;
       block.items.forEach((choice, i) => {
         ctx.checkpoint();
-        const label = naturalWidth({ type: 'paragraph', content: choice.label }, ctx, forColumn);
+        const label = naturalWidth({ type: 'paragraph', content: choice.label }, ctx, forColumn, `${ctx.path}.items[${i}].label`);
         if (i > 0) total += spacing;
         total += choiceWidth(size, gap, choice.label, label, ctx.book);
       });
@@ -340,8 +340,8 @@ const DIGITS = '0123456789';
 
 const faceOf = (book: FontBook, style: ResolvedStyle) => book.face(style.font, style.weight, style.italic);
 
-/** The runs of a text block, text cleaned, each in its resolved style. */
-function runsOf(block: TextBlock, ctx: LayoutContext): Run[] {
+/** The runs of a text block, text cleaned, each in its resolved style; `inlines` is the path of its inlines. */
+function runsOf(block: TextBlock, ctx: LayoutContext, inlines: string): Run[] {
   const { book } = ctx;
   const blockStyle = resolveStyle(ctx.style, block);
   // With fallback fonts, the texts of one block are cut into at most `maxItems` pieces: nearly every piece
@@ -360,7 +360,7 @@ function runsOf(block: TextBlock, ctx: LayoutContext): Run[] {
     if (typeof inline === 'object' && !('text' in inline)) return { ...run, text: '', token: 'pageNumber' in inline ? 'pageNumber' : 'pageCount' };
     return { ...run, text: book.cleanText(typeof inline === 'string' ? inline : inline.text) };
   });
-  if (needsBidi(styled.map((run) => run.text).join(''))) return bidiRuns(styled, book, ctx.path, ctx.checkpoint, pieceLimit);
+  if (needsBidi(styled.map((run) => run.text).join(''))) return bidiRuns(styled, book, ctx.path, inlines, ctx.checkpoint, pieceLimit);
   return block.content.flatMap((inline): Run[] => {
     const style = typeof inline === 'object' && 'text' in inline ? resolveStyle(ctx.style, block, inline) : blockStyle;
     const run = { face: faceOf(book, style), size: style.size, color: style.color, features: style.features, lang: style.lang };
@@ -381,10 +381,10 @@ function runsOf(block: TextBlock, ctx: LayoutContext): Run[] {
  * the bottom of a page, no single last line at the top); a heading keeps with what follows. The tag is made
  * with the first item, so a paragraph without visible text has none.
  */
-function layoutText(block: TextBlock, width: number, ctx: LayoutContext): Fragment[] {
+function layoutText(block: TextBlock, width: number, ctx: LayoutContext, inlines = `${ctx.path}.content`): Fragment[] {
   const { book } = ctx;
   const style = resolveStyle(ctx.style, block);
-  let runs = runsOf(block, ctx);
+  let runs = runsOf(block, ctx, inlines);
   // Nothing visible: one empty line of the paragraph's line height.
   if (runs.every((run) => !run.token && book.visibleText(run.text).trim() === '')) runs = [];
   const bound = ctx.textBound;
@@ -393,7 +393,7 @@ function layoutText(block: TextBlock, width: number, ctx: LayoutContext): Fragme
    * first, as it is when the whole paragraph is laid out before its height counts.
    */
   const missingGlyphFirst = (all: Run[], { fail }: { fail: () => Error }): Error => {
-    for (const run of all) book.assertGlyphs(run.face, run.token ? DIGITS : (run.shaping ? book.drawnText(run.text, run.shaping) : book.visibleText(run.text)).replace(/\n/g, ''));
+    for (const run of all) book.assertGlyphs(run.face, run.token ? DIGITS : (run.shaping ? book.checkedText(run.text, run.shaping) : book.visibleText(run.text)).replace(/\n/g, ''));
     return fail();
   };
   const lines = breakLines(runs, width, {
@@ -429,7 +429,7 @@ function layoutText(block: TextBlock, width: number, ctx: LayoutContext): Fragme
     for (const run of line.runs) {
       if (run.text === '') continue;
       // Exactly the text that is drawn; a page token may show any digits.
-      book.assertGlyphs(run.face, run.token ? DIGITS + run.text.slice(3) : run.text);
+      book.assertGlyphs(run.face, run.token ? DIGITS + run.text.slice(3) : run.shaping ? book.checkedText(run.text, run.shaping) : run.text);
       ctx.charge(1);
       items.push({
         kind: 'text',
@@ -572,10 +572,11 @@ function squareWithLabel(
   content: Inline[] | undefined,
   room: number,
   ctx: LayoutContext,
+  labelPath: string,
 ): { items: Item[]; height: number; baseline: number } {
   let label: { items: Item[]; height: number } | undefined;
   if (content) {
-    const stacked = stack(layoutText({ type: 'paragraph', content }, room, ctx));
+    const stacked = stack(layoutText({ type: 'paragraph', content }, room, ctx, labelPath));
     if (stacked.items.length > 0) label = stacked;
   }
   const first = label?.items.find((item): item is Extract<Item, { kind: 'text' }> => item.kind === 'text');
@@ -602,7 +603,7 @@ function layoutCheckbox(block: Extract<Block, { type: 'checkbox' }>, width: numb
   const gap = block.gap ?? size * CHECKBOX_GAP;
   const room = width - size - gap;
   if (block.label && room <= 0) throw new RenderError('LAYOUT_IMPOSSIBLE', 'a checkbox label has no room next to its square', { path: ctx.path });
-  const { items, height } = squareWithLabel(size, gap, block.checked === true, block.label, room, onOnePage(ctx, ctx.path));
+  const { items, height } = squareWithLabel(size, gap, block.checked === true, block.label, room, onOnePage(ctx, ctx.path), `${ctx.path}.label`);
   return [{ height, items, breakBefore: 'allowed', spaceAfter: spaceAfterOf(ctx.style), path: ctx.path }];
 }
 
@@ -662,11 +663,11 @@ function layoutChoices(block: ChoicesBlock, width: number, ctx: LayoutContext): 
     line = [];
     x = 0;
   };
-  for (const choice of block.items) {
+  for (const [index, choice] of block.items.entries()) {
     ctx.checkpoint();
     // A label longer than a line can hold is not measured: it is wider than any line, so it stands alone
     // and wraps, laid out once in a layout bounded by the page as a checkbox label is.
-    const natural = labelLength(choice.label) <= MAX_LINE ? naturalWidth({ type: 'paragraph', content: choice.label }, ctx) : Infinity;
+    const natural = labelLength(choice.label) <= MAX_LINE ? naturalWidth({ type: 'paragraph', content: choice.label }, ctx, false, `${ctx.path}.items[${index}].label`) : Infinity;
     const draws = drawsSomething(choice.label, ctx.book);
     const itemWidth = draws ? size + gap + natural : size;
     const fits = (from: number): boolean => from + itemWidth <= width + EPSILON;
@@ -679,7 +680,7 @@ function layoutChoices(block: ChoicesBlock, width: number, ctx: LayoutContext): 
       room = width - size - gap;
       if (room <= 0) throw new RenderError('LAYOUT_IMPOSSIBLE', 'a choice label has no room next to its square', { path: ctx.path });
     }
-    line.push({ x: left, laid: squareWithLabel(size, gap, choice.checked === true, choice.label, room, inner) });
+    line.push({ x: left, laid: squareWithLabel(size, gap, choice.checked === true, choice.label, room, inner, `${ctx.path}.items[${index}].label`) });
     x = left + itemWidth;
     // An item wider than a line stands alone on its own.
     if (wraps) endLine();

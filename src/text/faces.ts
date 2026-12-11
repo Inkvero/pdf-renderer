@@ -161,13 +161,6 @@ export const needsBidi = (text: string): boolean => RIGHT_TO_LEFT.test(text) || 
 /** Hebrew or Arabic: a right-to-left character that a fallback face may supply in such a paragraph. */
 export const acceptedRightToLeft = (ch: string): boolean => ACCEPTED_RIGHT_TO_LEFT.test(ch);
 
-/**
- * Arabic letters that join to the letter after them (joining type D, or C such as the tatweel), and those that
- * join to the letter before them (D, R or C), as far as accepted; from ArabicShaping.txt.
- */
-export const JOINS_NEXT: RegExp = /[\u0620\u0626\u0628\u062a-\u062e\u0633-\u0647\u0649-\u064a\u066e-\u066f\u0678-\u0687\u069a-\u06bf\u06c1-\u06c2\u06cc\u06ce\u06d0-\u06d1\u06fa-\u06fc\u06ff\u0750-\u0758\u075c-\u076a\u076d-\u0770\u0772\u0775-\u0777\u077a-\u077f\u08a0-\u08a9\u08af-\u08b0\u08b3-\u08b4\u08b6-\u08b8\u08ba-\u08c7]/u;
-export const JOINS_PREVIOUS: RegExp = /[\u0620\u0622-\u064a\u066e-\u066f\u0671-\u0673\u0675-\u06d3\u06d5\u06ee-\u06ef\u06fa-\u06fc\u06ff\u0750-\u077f\u08a0-\u08ac\u08ae-\u08b4\u08b6-\u08c7]/u;
-
 /** The most UTF-16 code units of a paragraph that holds right-to-left text: `details.limit` `maxBidiParagraphLength`. */
 export const MAX_BIDI_PARAGRAPH = 65_536;
 /** The most isolates and embeddings open at once, together: `details.limit` `maxBidiNesting`. */

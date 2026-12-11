@@ -7,7 +7,7 @@
 // `support/bidi-lines.ts`.
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { heading, mm, pageCount, pageNumber, paragraph, render, table, text, validateDocument } from '../src/index.ts';
+import { checkbox, choices, heading, mm, pageCount, pageNumber, paragraph, render, table, text, validateDocument } from '../src/index.ts';
 import type { Block, DocumentNode, FontInput, CharacterRefusal, RenderError } from '../src/index.ts';
 import { FontBook } from '../src/fonts.ts';
 import type { Shaping } from '../src/fonts.ts';
@@ -16,6 +16,8 @@ import type { Item, LaidOut } from '../src/layout/items.ts';
 import { paginate } from '../src/layout/paginate.ts';
 import { lineLevels, paragraphLevels, useParagraphLevels, visualOrder } from '../src/text/bidi.ts';
 import { vendoredLevels } from '../src/text/bidi-levels.ts';
+import { bidiRuns } from '../src/text/bidi-runs.ts';
+import type { Run } from '../src/text/lines.ts';
 import { checkRightToLeft, MAX_BIDI_INITIATORS } from '../src/text/faces.ts';
 import { LayoutMemory, PdfkitWriter } from '../src/writer-pdfkit.ts';
 import { SAMPLE_LINES, textOf } from './support/bidi-lines.ts';
@@ -79,8 +81,9 @@ const drawnLines = (items: TextItem[]): TextItem[][] => {
 };
 
 /** A drawn line as it is shown: the characters of its runs left to right (a right-to-left run reversed). */
+/** A drawn line as shown, left to right: its visible characters (the direction characters draw nothing). */
 const shown = (line: TextItem[]): string =>
-  line.map((item) => (item.shaping?.direction === 'rtl' ? [...item.text].reverse().join('') : item.text)).join('').trimEnd();
+  line.map((item) => (item.shaping?.direction === 'rtl' ? [...item.text].reverse().join('') : item.text)).join('').replace(/[\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069]/gu, '').trimEnd();
 
 const CONTROLS = /[\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069]/;
 
@@ -206,25 +209,48 @@ describe('Arabic joining', () => {
     );
   });
 
-  it('joins across a change of style inside a word, cut where it was typed', () => {
-    const items = textItems(layOut([paragraph(['Kundin: ', text('\u0641\u0627\u0637', { weight: 700 }), '\u0645\u0629'])]));
-    const arabic = items.filter((item) => item.shaping?.script === 'arab');
-    // In the order they are shown: the regular end of the word on the left, its bold start on the right.
-    expect(arabic.map((item) => [item.face.key, item.text])).toEqual([
-      [`${ARABIC}-400-normal`, '\u0645\u0629'],
-      [`${ARABIC}-700-normal`, '\u0641\u0627\u0637'],
-    ]);
-    expect(arabic[0]!.shaping).toMatchObject({ joinBefore: true });
-    expect(arabic[1]!.shaping).toMatchObject({ joinAfter: true });
+  it('refuses a change of style inside a word, at the inline where it changes', async () => {
+    const refused = async (content: Block[], path: string, codePoint: string): Promise<void> => {
+      const error = await errorOf(content);
+      expect(error.code).toBe('DOCUMENT_INVALID');
+      expect(error.details).toEqual({ path });
+      expect(error.message).toContain(`before ${codePoint}`);
+    };
+    // A bold start of a name (the earlier form of sample line 34), a bold letter inside it, a bold Hebrew letter.
+    await refused([paragraph(['Kundin: ', text('\u0641\u0627\u0637', { weight: 700 }), '\u0645\u0629'])], 'content[0].content[2]', 'U+0645');
+    await refused([paragraph(['Kundin: \u0641\u0627', text('\u0637', { weight: 700 }), '\u0645\u0629'])], 'content[0].content[1]', 'U+0637');
+    await refused([paragraph(['Kunde: \u05d3', text('\u05d5', { weight: 700 }), '\u05d3'])], 'content[0].content[1]', 'U+05D5');
+    // A combining mark in a style of its own, after its letter or between two marks; a colour is a style too.
+    for (const [base, mark] of [['\u0628', '\u0650'], ['\u0649', '\u0654']]) {
+      await refused([paragraph([base!, text(mark!, { weight: 700 }), base!])], 'content[0].content[1]', `U+${mark!.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`);
+    }
+    await refused([paragraph(['\u0639\u064e', text('\u0644\u0650', { color: '#cc0000' }), '\u064a'])], 'content[0].content[1]', 'U+0644');
+    // Through a tatweel, a zero-width non-joiner or a direction mark, which are inside a word.
+    await refused([paragraph(['\u0628\u0640', text('\u0628', { color: '#cc0000' })])], 'content[0].content[1]', 'U+0628');
+    await refused([paragraph(['\u0645\u06cc\u200c', text('\u0645', { color: '#cc0000' })])], 'content[0].content[1]', 'U+0645');
+    await refused([paragraph(['\u0628\u200f', text('\u0628', { color: '#cc0000' })])], 'content[0].content[1]', 'U+0628');
+    // In a heading, a table cell, a checkbox label and a choice label, the path is the inline's.
+    await refused([heading(2, ['\u0628', text('\u0628', { weight: 700 })])], 'content[0].content[1]', 'U+0628');
+    await refused([table({ columns: [{ fr: 1 }], rows: [[paragraph(['\u0628', text('\u0628', { weight: 700 })])]] })], 'content[0].rows[0][0].content[1]', 'U+0628');
+    await refused([checkbox({ label: ['\u0628', text('\u0628', { weight: 700 })] })], 'content[0].label[1]', 'U+0628');
+    await refused([choices({ items: [{ label: ['x'] }, { label: ['\u0628', text('\u0628', { weight: 700 })] }] })], 'content[0].items[1].label[1]', 'U+0628');
   });
 
-  it('draws a combining mark in a style of its own from a face that has it', async () => {
-    for (const [base, mark] of [['\u0628', '\u0650'], ['\u0649', '\u0654']]) {
-      const content = [paragraph([base!, text(mark!, { weight: 700 }), base!])];
-      await render(documentOf(content), { fonts: FONTS, fallbackFonts: FALLBACK });
-      const marks = textItems(layOut(content)).filter((item) => item.text === mark);
-      expect(marks.map((item) => item.face.key)).toEqual([`${ARABIC}-700-normal`]);
+  it('accepts a change of style at the edge of a word, and joins neighbours of one style into one word', () => {
+    // At a space, a digit, punctuation, a Latin letter or an empty isolate pair the word ends.
+    for (const [before, after] of [['\u0628 ', '\u0628'], ['\u0628', '1\u0628'], ['\u0628', '\u060c\u0628'], ['\u0628', 'a\u0628'], ['\u0628\u2067\u2069', '\u0628']]) {
+      expect(() => layOut([paragraph([before!, text(after!, { weight: 700 })])])).not.toThrow();
     }
+    // Two inlines of the same style are one word, shaped once: the letters join as in the word typed whole.
+    const book = bookOf();
+    const names = (content: Block[]): string[] =>
+      textItems(layOut(content, book))
+        .filter((item) => item.shaping?.script === 'arab')
+        .map((item) => book.shape(item.face, item.text, item.features, item.shaping!).glyphs.map((glyph) => glyph.name).join('|'));
+    expect(names([paragraph(['\u0643\u062a', '\u0627\u0628'])])).toEqual(names([paragraph(['\u0643\u062a\u0627\u0628'])]));
+    expect(names([paragraph([text('\u0643\u062a', { color: '#cc0000' }), text('\u0627\u0628', { color: '#cc0000' })])])).toEqual(names([paragraph([text('\u0643\u062a\u0627\u0628', { color: '#cc0000' })])]));
+    // A change of style in a paragraph without right-to-left text is drawn as it always was.
+    expect(() => layOut([paragraph(['Wo', text('rt', { weight: 700 }), '\u0301x'])])).not.toThrow();
   });
 
   it('draws bold Arabic from the regular face when the fallback family has no bold face', () => {
@@ -263,7 +289,7 @@ describe('measuring and drawing', () => {
 });
 
 describe('lines with a page number or count', () => {
-  const ARABIC_CUT = ['Seite ', pageNumber(), ' \u0643\u062a', text('\u0627', { weight: 700 }), '\u0628', ' \u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645'];
+  const ARABIC_CUT = ['Seite ', pageNumber(), ' ', text('\u0643\u062a\u0627\u0628', { weight: 700 }), ' \u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645'];
 
   /** For every line of the first page: each run starts where the run before it ends, as drawn (shaped). */
   const gaps = (laidOut: LaidOut, book: FontBook): number[] => {
@@ -281,7 +307,7 @@ describe('lines with a page number or count', () => {
       for (const gap of gaps(paginate(doc, createLayoutContext(doc, book)), book)) expect(Math.abs(gap)).toBeLessThanOrEqual(1e-6);
     }
     const book = bookOf();
-    const footer = { content: [paragraph(['\u0635\u0641\u062d\u0629 ', pageNumber(), ' \u2013 ', text('\u0645', { weight: 700 }), '\u0639\u0644\u200c\u0648\u0645\u0627\u062a'], { align: 'center' as const })] };
+    const footer = { content: [paragraph(['\u0635\u0641\u062d\u0629 ', pageNumber(), ' \u2013 ', text('\u0645\u0639\u0644\u200c\u0648\u0645\u0627\u062a', { weight: 700 })], { align: 'center' as const })] };
     const document = { ...documentOf([paragraph(['Inhalt'])]), page: { ...documentOf([]).page, margins: { top: 50, right: 50, bottom: 100, left: 50 }, footer } };
     const doc = validateDocument(document);
     for (const gap of gaps(paginate(doc, createLayoutContext(doc, book)), book)) expect(Math.abs(gap)).toBeLessThanOrEqual(1e-6);
@@ -324,6 +350,52 @@ const errorOf = async (content: Block[]): Promise<RenderError> => {
 };
 
 describe('what a paragraph with right-to-left text may hold', () => {
+  it('cuts and checks a paragraph of many pieces in time linear in their number', () => {
+    // Marks between two words, each in a colour of its own (no letter among them: no word, so not refused): the
+    // case that a pass from every piece over its neighbours would make quadratic. The calls of the time check
+    // count the work.
+    const book = bookOf();
+    const face = book.face('Inter', 400, false);
+    const run = (value: string, color: string): Run => ({ text: value, face, size: 10, color, features: [], lang: 'de' });
+    const calls = (n: number): number => {
+      const runs = [run('\u0628 ', '#000000'), ...Array.from({ length: n }, (_, k) => run('\u064e', k % 2 === 0 ? '#cc0000' : '#000000')), run(' \u0628', '#000000')];
+      let count = 0;
+      const pieces = bidiRuns(runs, book, 'content[0]', 'content[0].content', () => void (count += 1), { left: 1_000_000, fail: () => new Error('pieces') });
+      expect(pieces.length).toBeGreaterThan(n);
+      return count;
+    };
+    expect(calls(8_000) / calls(1_000)).toBeLessThan(8.8);
+  });
+
+  it('does not break a Hebrew or Arabic word at a soft hyphen typed in it, and breaks other words there as before', () => {
+    const linesOf = (value: string, width: number): { text: string; end?: string }[][] => {
+      const document: DocumentNode = { ...documentOf([paragraph([value])]), page: { width: width + 40, height: 842, margins: { top: 20, right: 20, bottom: 20, left: 20 } } };
+      const doc = validateDocument(document);
+      return drawnLines(textItems(paginate(doc, createLayoutContext(doc, bookOf()))));
+    };
+    const hebrew = '\u05d1\u05d9\u05ea\u00ad\u05d4\u05e1\u05e4\u05e8';
+    const arabic = '\u0645\u0633\u062a\u0634\u0641\u0649\u00ad\u0627\u0644\u0645\u062f\u064a\u0646\u0629';
+    for (const width of [25, 40, 60]) {
+      for (const word of [hebrew, arabic]) {
+        const lines = linesOf(`ab ${word} cd`, width);
+        // No hyphen is added anywhere in such a paragraph's words of those scripts.
+        expect(lines.flat().filter((item) => item.end === 'hyphen')).toEqual([]);
+        expect(lines.flat().some((item) => item.text.includes('-'))).toBe(false);
+        // The word is on one line where it fits one; else it is cut at the edge, as a word without a soft hyphen.
+        const atSoftHyphen = lines.findIndex((line) => line.some((item) => item.text.includes('\u00ad')));
+        expect(atSoftHyphen).not.toBe(-1);
+        expect(linesOf(`ab ${word.replace('\u00ad', '')} cd`, width).map((line) => line.map((item) => item.text.replace('\u00ad', '')).join('|'))).toEqual(
+          lines.map((line) => line.map((item) => item.text.replace('\u00ad', '')).join('|')),
+        );
+      }
+    }
+    // The Hebrew word fits 40 pt whole.
+    expect(linesOf(`ab ${hebrew} cd`, 40).some((line) => line.some((item) => item.text.includes('\u05d1') && item.text.includes('\u05e8')))).toBe(true);
+    // A Latin word with a soft hyphen in the same paragraph still breaks there, with a hyphen.
+    const latin = linesOf('Donau\u00addampf \u05e9\u05dc\u05d5\u05dd', 25).flat();
+    expect(latin.some((item) => item.end === 'hyphen' && item.text.endsWith('-'))).toBe(true);
+  });
+
   const refused: [string, number, CharacterRefusal][] = [
     ['left-to-right override', 0x202d, 'direction override'],
     ['right-to-left override', 0x202e, 'direction override'],

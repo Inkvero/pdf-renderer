@@ -1,12 +1,14 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { RenderError } from '../errors.ts';
 import { DIRECTION_CHARACTER, NEVER_DRAWN } from '../fonts.ts';
 import type { Face, FontBook, Shaping } from '../fonts.ts';
 import { paragraphLevels } from './bidi.ts';
-import { acceptedRightToLeft, checkRightToLeft, fallbackMaySupply, JOINS_NEXT, JOINS_PREVIOUS } from './faces.ts';
+import { acceptedRightToLeft, checkRightToLeft, fallbackMaySupply } from './faces.ts';
 import type { PieceLimit } from './faces.ts';
 import type { Run } from './lines.ts';
+import { WORD_FORMAT, WORD_LETTER, WORD_MARK } from './word-class.ts';
 
 /** The shaping script of a character: Hebrew, Arabic, any other script, or none (it takes its neighbours'). */
 type Script = 'hebr' | 'arab' | 'other' | null;
@@ -16,8 +18,6 @@ const ARABIC = /\p{Script=Arabic}/u;
 const NO_SCRIPT = /[\p{Script=Common}\p{Script=Inherited}]/u;
 /** A combining mark, a space or a no-break space: it stays in the face of the character before it. */
 const FOLLOWER = /\p{M}|[ \u00a0]/u;
-/** Marks, which do not take part in joining, and characters that draw nothing. */
-const TRANSPARENT = /\p{Mn}|\p{Me}/u;
 
 const scriptOf = (ch: string): Script => {
   if (DIRECTION_CHARACTER.test(ch) || NEVER_DRAWN.has(ch.codePointAt(0) as number) || ch === '\n') return null;
@@ -34,22 +34,24 @@ const noGlyph = (ch: string): boolean => ch === '\n' || DIRECTION_CHARACTER.test
  * paragraph's text (all its runs, a page token as `000`) is first checked (`checkRightToLeft`), then given
  * its embedding levels for a left-to-right paragraph. Every character gets a shaping script: Hebrew, Arabic,
  * or another; a character of no script (spaces, digits, punctuation, marks) takes the script of the character
- * before it at the same level, else of the one after it. Each stretch of Hebrew or of Arabic at one level in
- * one style is drawn in one face: the first of the style's chain (its face, then the fallback fonts) that has
- * all its letters, so no word is cut between fonts; other characters get their face as `splitByFace` gives it.
- * A piece is a stretch of one style, face, level and script; it is shaped with its direction and, for Hebrew
- * and Arabic, its script (`Shaping`), and at an odd level its mirrored characters are replaced by their
- * mirror images (rule L4). Where a change of style cuts an Arabic word between two letters that join, both
- * pieces are marked to be shaped as joined there. Nothing is added, removed or reordered: the pieces' typed
- * texts (`source`) joined are the paragraph's text.
+ * before it at the same level, else of the one after it. The style does not change inside a Hebrew or Arabic
+ * word (`checkWordStyles`), and neighbouring runs of the same style are one run, so that every word is shaped at
+ * once. Each stretch of Hebrew or of Arabic at one level in one style is drawn in one face: the first of the
+ * style's chain (its face, then the fallback fonts) that has all its letters and marks, so no word is cut between
+ * fonts; other characters get their face as `splitByFace` gives it. A piece is a stretch of one style, face,
+ * level and script; it is shaped with its direction and, for Hebrew and Arabic, its script (`Shaping`), and at an
+ * odd level its mirrored characters are replaced by their mirror images (rule L4). Nothing is added, removed or
+ * reordered: the pieces' typed texts (`source`) joined are the paragraph's text.
  *
  * Linear in the text; `checkpoint` is called for every character of every pass; `limit` bounds the pieces
- * before they are made.
+ * before they are made. `inlines` is the path of the block's inlines, for an error that names one.
  */
-export function bidiRuns(runs: Run[], book: FontBook, path: string, checkpoint: () => void, limit: PieceLimit): Run[] {
+export function bidiRuns(typedRuns: Run[], book: FontBook, path: string, inlines: string, checkpoint: () => void, limit: PieceLimit): Run[] {
+  checkRightToLeft(typedRuns.map((run) => (run.token ? '000' : run.text)).join(''), path, checkpoint);
+  checkWordStyles(typedRuns, inlines, checkpoint);
+  const runs = mergeSameStyle(typedRuns, checkpoint);
   const texts = runs.map((run) => (run.token ? '000' : run.text));
   const all = texts.join('');
-  checkRightToLeft(all, path, checkpoint);
   const algorithm = paragraphLevels();
   const levels = algorithm.levels(all, checkpoint);
 
@@ -99,9 +101,10 @@ export function bidiRuns(runs: Run[], book: FontBook, path: string, checkpoint: 
         let end = i;
         while (end < text.length && scripts[offset + end] === script && levels[offset + end] === levels[at]) end += 1;
         const stretch = text.slice(i, end);
-        const letters = [...stretch].filter((ch) => scriptOf(ch) === script);
-        // A stretch without letters (a combining mark in a style of its own): the first face with its marks.
-        const needed = letters.length > 0 ? letters : [...stretch].filter((ch) => !noGlyph(ch));
+        // Its letters and marks come from one face; punctuation, spaces and symbols in it take their own. A stretch
+        // of neither (punctuation of those scripts in a style of its own): the first face with what it draws.
+        const word = [...stretch].filter((ch) => scriptOf(ch) === script || WORD_MARK.test(ch));
+        const needed = word.length > 0 ? word : [...stretch].filter((ch) => !noGlyph(ch));
         const face = chain.find((candidate) => needed.every((ch) => book.has(candidate, ch.codePointAt(0) as number)));
         if (face === undefined) {
           // No face has all of them: the first character of the paragraph that cannot be drawn is reported, in
@@ -113,7 +116,7 @@ export function bidiRuns(runs: Run[], book: FontBook, path: string, checkpoint: 
         for (let k = i; k < end; ) {
           checkpoint();
           const ch = String.fromCodePoint(text.codePointAt(k) as number);
-          const own = scriptOf(ch) === script || noGlyph(ch) || book.has(drawn, ch.codePointAt(0) as number) ? drawn : faceOf(ch);
+          const own = scriptOf(ch) === script || WORD_MARK.test(ch) || noGlyph(ch) || book.has(drawn, ch.codePointAt(0) as number) ? drawn : faceOf(ch);
           faces.fill(own, offset + k, offset + k + ch.length);
           previous = own;
           k += ch.length;
@@ -172,35 +175,6 @@ export function bidiRuns(runs: Run[], book: FontBook, path: string, checkpoint: 
     offset += text.length;
   });
 
-  // Joining across a cut inside an Arabic word (a change of style, or of face for a mark). The context of a piece
-  // on each side comes from the nearest piece at the same level, in Arabic, that holds a character taking part
-  // in joining; pieces of transparent characters only (marks, characters the shaper never sees) are looked
-  // through. A piece of transparent characters only gets the joins on both sides when the join passes through
-  // it, so that its marks are shaped on the joined form.
-  const arabic = (k: number): boolean => k >= 0 && k < pieces.length && !pieces[k]!.token && pieces[k]!.shaping!.script === 'arab';
-  for (let p = 0; p < pieces.length; p += 1) {
-    checkpoint();
-    if (!arabic(p)) continue;
-    const level = pieces[p]!.shaping!.level;
-    const near = (step: -1 | 1): Run | undefined => {
-      for (let k = p + step; arabic(k) && pieces[k]!.shaping!.level === level; k += step) {
-        checkpoint();
-        if (joiningEnd(pieces[k]!.source!, step === -1 ? 'last' : 'first') !== undefined) return pieces[k];
-      }
-      return undefined;
-    };
-    const [before, after] = [near(-1), near(1)];
-    const own = pieces[p]!.source!;
-    const first = joiningEnd(own, 'first');
-    const last = joiningEnd(own, 'last');
-    // The letter before this piece's first one joins to it, and that one joins back (or the piece is transparent
-    // and the join passes through it).
-    const joinBefore = before !== undefined && joinsNext(joiningEnd(before.source!, 'last')!) && (first === undefined ? after !== undefined && joinsPrevious(joiningEnd(after.source!, 'first')!) : joinsPrevious(first));
-    const joinAfter = after !== undefined && joinsPrevious(joiningEnd(after.source!, 'first')!) && (last === undefined ? before !== undefined && joinsNext(joiningEnd(before.source!, 'last')!) : joinsNext(last));
-    if (joinBefore || joinAfter) {
-      pieces[p]!.shaping = { ...pieces[p]!.shaping!, ...(joinBefore ? { joinBefore: true as const } : {}), ...(joinAfter ? { joinAfter: true as const } : {}) };
-    }
-  }
   return pieces;
 }
 
@@ -222,22 +196,57 @@ const firstMissing = (runs: Run[], texts: string[], book: FontBook): void => {
   });
 };
 
+/** The style of a run as it is drawn: two neighbours alike in all of it are one run. */
+const sameStyle = (a: Run, b: Run): boolean =>
+  a.face === b.face && a.size === b.size && a.color === b.color && a.lang === b.lang && a.features.length === b.features.length && a.features.every((f, i) => f === b.features[i]);
+
+/** A character of a Hebrew or Arabic word: a letter of those scripts, a combining mark, a format character. */
+const inWord = (ch: string): boolean => WORD_LETTER.test(ch) || WORD_MARK.test(ch) || WORD_FORMAT.test(ch);
+
 /**
- * Transparent to Arabic joining as the shaper sees it: a combining mark, or a character it never gets (a direction
- * character, or one never drawn other than the zero-width joiner and non-joiner).
+ * Throws `DOCUMENT_INVALID` at the inline where the style changes strictly inside a word: a longest run of
+ * letters of Hebrew or Arabic script (tatweel included), combining marks and format characters other than the
+ * isolate and embedding characters, that holds such a letter. Such a word is shaped at once, in one style. One
+ * pass over the text.
  */
-const transparent = (ch: string): boolean =>
-  TRANSPARENT.test(ch) || DIRECTION_CHARACTER.test(ch) || (NEVER_DRAWN.has(ch.codePointAt(0) as number) && ch !== '\u200c' && ch !== '\u200d');
+function checkWordStyles(runs: Run[], inlines: string, checkpoint: () => void): void {
+  let letter = false;
+  let change: { run: number; codePoint: number } | undefined;
+  let previous: number | undefined;
+  const end = (): void => {
+    if (letter && change) {
+      const where = `${inlines}[${change.run}]`;
+      const char = `U+${change.codePoint.toString(16).toUpperCase().padStart(4, '0')}`;
+      throw new RenderError('DOCUMENT_INVALID', `${where}: the style changes inside a word, before ${char}; a Hebrew or Arabic word is drawn in one style`, { path: where });
+    }
+    letter = false;
+    change = undefined;
+    previous = undefined;
+  };
+  runs.forEach((run, r) => {
+    const text = run.token ? '000' : run.text;
+    for (const ch of text) {
+      checkpoint();
+      if (!inWord(ch)) {
+        end();
+        continue;
+      }
+      if (previous !== undefined && previous !== r && change === undefined && !sameStyle(runs[previous]!, run)) change = { run: r, codePoint: ch.codePointAt(0) as number };
+      if (WORD_LETTER.test(ch)) letter = true;
+      previous = r;
+    }
+  });
+  end();
+}
 
-/** The first or last character of `text` that takes part in joining, or undefined when all are transparent. */
-const joiningEnd = (text: string, end: 'first' | 'last'): string | undefined => {
-  const chars = [...text];
-  if (end === 'last') chars.reverse();
-  return chars.find((ch) => !transparent(ch));
-};
-
-/** Whether a character joins to the character after it: a dual-joining letter, tatweel (join-causing) or ZWJ. */
-const joinsNext = (ch: string): boolean => ch === '\u200d' || JOINS_NEXT.test(ch);
-
-/** Whether a character joins to the character before it: a dual- or right-joining letter, tatweel or ZWJ. ZWNJ joins nothing. */
-const joinsPrevious = (ch: string): boolean => ch === '\u200d' || JOINS_PREVIOUS.test(ch);
+/** The runs with neighbours of the same style made one (page tokens stay apart). */
+function mergeSameStyle(runs: Run[], checkpoint: () => void): Run[] {
+  const out: Run[] = [];
+  for (const run of runs) {
+    checkpoint();
+    const last = out[out.length - 1];
+    if (last && !last.token && !run.token && sameStyle(last, run)) out[out.length - 1] = { ...last, text: last.text + run.text };
+    else out.push(run);
+  }
+  return out;
+}

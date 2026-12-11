@@ -18,10 +18,6 @@ export interface Shaping {
   direction: 'ltr' | 'rtl';
   /** The embedding level of the piece (UAX #9): even left to right, odd right to left. */
   level: number;
-  /** Shaped as joined to the letter before it in the text, across a change of style inside an Arabic word. */
-  joinBefore?: true;
-  /** Shaped as joined to the letter after it in the text. */
-  joinAfter?: true;
 }
 
 /** A shaped piece: its glyphs and their positions, in font units, in the order they are drawn. */
@@ -450,7 +446,7 @@ export class FontBook {
     }
     // No part before the text holds a NUL (JSON escapes it), so the key names one measurement.
     // A shaped piece has its shaping in the key; other text keeps the key it always had.
-    const shaped = shaping ? `\0${shaping.script ?? ''}\0${shaping.direction}\0${shaping.joinBefore ? 1 : 0}${shaping.joinAfter ? 1 : 0}` : '';
+    const shaped = shaping ? `\0${shaping.script ?? ''}\0${shaping.direction}` : '';
     const key = `${faceId}\0${Object.is(size, -0) ? '-0' : size}\0${JSON.stringify(features)}${shaped}\0${visible}`;
     const recent = this.#recent.get(key);
     if (recent !== undefined) return recent;
@@ -508,12 +504,29 @@ export class FontBook {
   }
 
   /**
-   * The text of a piece of a paragraph with right-to-left text as it is shaped: without the direction
-   * characters (`DIRECTION_CHARACTER`) and without the characters that are never drawn, except that an Arabic
-   * piece keeps the zero-width joiner and non-joiner for the shaper, which steer its joining (their glyphs are
-   * taken out after shaping).
+   * The text of a piece of a paragraph with right-to-left text as it is handed to `shapeRun`. A Hebrew or Arabic
+   * piece keeps every character as typed (but the embedding characters, and in Hebrew the zero-width joiner and
+   * non-joiner), and `shapeRun` puts what the shaper sees for those that are not drawn. Any other piece is
+   * without the direction characters (`DIRECTION_CHARACTER`) and the characters that are never drawn.
    */
   drawnText(text: string, shaping: Shaping): string {
+    if (shaping.script !== 'arab' && shaping.script !== 'hebr') return this.checkedText(text, shaping);
+    let out = '';
+    for (const ch of text) {
+      const codePoint = ch.codePointAt(0) as number;
+      if (codePoint >= 0x202a && codePoint <= 0x202c) continue;
+      if (shaping.script === 'hebr' && (codePoint === 0x200c || codePoint === 0x200d)) continue;
+      out += ch;
+    }
+    return out;
+  }
+
+  /**
+   * The characters of a piece of a paragraph with right-to-left text whose glyphs are looked for: without the
+   * direction characters and the characters that are never drawn, except that an Arabic piece keeps the
+   * zero-width joiner and non-joiner.
+   */
+  checkedText(text: string, shaping: Shaping): string {
     let out = '';
     for (const ch of text) {
       const codePoint = ch.codePointAt(0) as number;
@@ -523,6 +536,7 @@ export class FontBook {
     }
     return out;
   }
+
 
   /**
    * Tab becomes a space, carriage returns and other control characters are removed, newlines stay; the
