@@ -379,6 +379,21 @@ const belowAddress = spacer(mm(65), { keep: true });
 
 `group(content, { keepTogether?, keepWithNext? })`. Several blocks as one, for a table or grid cell or to keep them together. `keepTogether: true` puts all of the content on one page; `keepWithNext: true` keeps the end of the group on the same page as what follows. A group adds no tag. Content kept together that is taller than the page body is `LAYOUT_IMPOSSIBLE`, except that ordinary spacers in it (not kept ones) are dropped first.
 
+`keepTogether: 'ifFits'` keeps the content on one page when it fits on one, and lets it break across pages when it does not. `keepTogether` accepts exactly `true`, `false` and `'ifFits'`; anything else is `DOCUMENT_INVALID`. The rules:
+
+- **Fits.** The group fits when its content fits in the page body (the page height less the top and bottom margins, the same on every page; headers and footers stand in the margins and do not change it), stacked as on an empty page: with the gaps between the blocks, without ordinary spacers, and each part between page breaks (or sections) on its own. A group exactly as high as the page body fits. The decision is the one pagination reaches when it places the content from the top of an empty page, with the same sums in the same order, down to their last rounding.
+- **When it fits**, it is kept exactly as with `true`: it moves to the next page as a whole when it does not fit where it stands, and the document has the same pages and bytes as with `true`.
+- **When it does not fit**, it is laid out as if it had no `keepTogether`: it starts where it stands and breaks across pages, with what holds inside it: headings, `keepWithNext`, widow and orphan control and any `keepTogether: true` in it. It is never `LAYOUT_IMPOSSIBLE` because of its height.
+- **Kept with what is around it.** A group that fits alone but not together with what it is kept with (a heading or a block with `keepWithNext` before it, or its own `keepWithNext` with what follows) first moves to the next page with it, as with `true`; there its keep is given up, so it starts at the top of that page, after the heading, and from there it is laid out as unkept content, ordinary spacers before it and in it included, breaking where that page ends. Its last piece still stays with what follows when it has `keepWithNext`. Where it already stands at the top of a page with what it is kept with, it is laid out as unkept content from where it stands. The same happens where a part of the group ends with an ordinary spacer after a block with space after it (a part ends before a page break, before a section, or at the end of the group, with only blocks that take no room after the spacer) and the group fits only when that space is not counted: `true` refuses it, and `'ifFits'` moves it to the next page before its keep is given up.
+- **Other keeps.** A `keepTogether: true` inside it, or around it, is never given up: content kept that way that does not fit is `LAYOUT_IMPOSSIBLE` as before. A group with `'ifFits'` inside another one is decided on its own content; when kept content fits on no page, the outermost `'ifFits'` is given up first, one level at a time. A row of a table with `splitRows` kept with the group is cut below it as with `true`; only where no piece of the row fits below it is the group's keep given up.
+- **Where nothing breaks.** In a table or grid cell, a box, a placed block, a header or a footer, nothing is split over pages, so `'ifFits'` changes nothing there, like `true`. Like `true`, it may not hold a table with `splitRows` or stand in a body cell of one (`DOCUMENT_INVALID`).
+
+A field of a form, its label kept with the first lines of the answer when a long answer has to break:
+
+```ts
+const answer = group([group([paragraph(['Notes'], { weight: 700 })], { keepWithNext: true }), paragraph(['Books may be returned at any branch of the library.'])], { keepTogether: 'ifFits' });
+```
+
 A group with `keepWithNext` around a table keeps the table's last row with what follows, for example the totals below an invoice table; with `keepLastRows` on the table, those rows come along.
 
 ```ts
@@ -411,7 +426,7 @@ An ordinary spacer gives way: in the flow of the page, a spacer that would be th
 
 With `keep: true` (default `false`) the spacer is never dropped. It behaves like an empty block of that height: at the top of a page it stays, so it can hold the text of the first page below a placed block; and one taller than the page body is `LAYOUT_IMPOSSIBLE`, like any other block.
 
-Two consequences of `keep`: a kept spacer as the last block of the document can add a page that holds nothing else, when it does not fit on the page before; and a kept spacer inside content that must stay together (a group with `keepTogether`, or between a heading and the block it is kept with) counts towards the height of that content, so content that fits only without it is `LAYOUT_IMPOSSIBLE`.
+Two consequences of `keep`: a kept spacer as the last block of the document can add a page that holds nothing else, when it does not fit on the page before; and a kept spacer inside content that must stay together (a group with `keepTogether: true`, or between a heading and the block it is kept with) counts towards the height of that content, so content that fits only without it is `LAYOUT_IMPOSSIBLE`.
 
 A heading passes over spacers, kept or not: it stays on the page of the first block after it that is not a spacer. A kept spacer between them moves with them. When only kept spacers follow a heading at the end of the document, the heading does not move for them. An ordinary spacer that follows a heading at the end of the document and does not fit takes the heading with it to the next page, where the spacer is then dropped.
 
@@ -426,7 +441,7 @@ const reserved = spacer(mm(60), { keep: true });
 
 Blocks are placed from top to bottom. When the next piece does not fit, the page breaks before it, or before an earlier piece on the same page when a keep asks for that. The pieces are the lines of paragraphs and headings, the rows of tables (with `splitRows`, the pieces a row is cut into), and every other block whole (grids, boxes, images, QR codes, lines, checkboxes, choices blocks).
 
-- **Keeps.** A heading is kept with the first block after it that is not a spacer, so it is never the last visible thing on a page when more follows. `group.keepTogether` and `group.keepWithNext` keep content together; `table.keepLastRows` keeps the last rows of a table together; the header rows of a table stay with its first row.
+- **Keeps.** A heading is kept with the first block after it that is not a spacer, so it is never the last visible thing on a page when more follows. `group.keepTogether` and `group.keepWithNext` keep content together (`keepTogether: 'ifFits'` only when the content fits on a page); `table.keepLastRows` keeps the last rows of a table together; the header rows of a table stay with its first row.
 - **Widows and orphans.** Always on, for every paragraph (see paragraph).
 - **Space.** `spaceAfter` is dropped when the next piece starts a page. A spacer at the top of a page is dropped, unless it has `keep: true`.
 - **Errors.** A piece taller than the page body, or content kept together that is taller than the page body, is `LAYOUT_IMPOSSIBLE` with the path of the block. With more than one problem in a document, the one layout reaches first is reported.

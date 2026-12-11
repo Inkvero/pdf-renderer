@@ -105,7 +105,13 @@ export type Block =
       alt: string;
     }
   | { type: 'placed'; x: number; y: number; width: number; height: number; pages?: 'first' | 'all'; content: Block[] }
-  | { type: 'group'; content: Block[]; keepTogether?: boolean; keepWithNext?: boolean }
+  | {
+      type: 'group';
+      content: Block[];
+      /** `true`: on one page; `'ifFits'`: on one page when it fits on one, otherwise as if not kept. */
+      keepTogether?: boolean | 'ifFits';
+      keepWithNext?: boolean;
+    }
   | { type: 'section'; lang?: string; content: Block[] }
   | { type: 'pageBreak' }
   | {
