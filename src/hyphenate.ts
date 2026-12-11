@@ -12,7 +12,7 @@ import tr from 'hyphen/patterns/tr.js';
 // word depend only on the word and the patterns, and what a hyphenator remembers (its cache of words, made
 // anew after `RENEW_AFTER` code units, with a private copy of the exceptions) only saves work.
 
-/** Inserted by the hyphenator at each point; a private-use character that real words do not contain. */
+/** Inserted by the hyphenator at each point; a private-use character, which drawn text cannot contain (it is refused). */
 const MARK = '';
 
 /**

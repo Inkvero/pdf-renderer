@@ -1,0 +1,5 @@
+---
+'@inkvero/pdf-renderer': minor
+---
+
+A private-use character (U+E000 to U+F8FF, U+F0000 to U+FFFFD, U+100000 to U+10FFFD, as text pasted from an icon font often has) in text that is drawn is now refused with `MISSING_GLYPH` and `details.reason: 'private use'`, next to `char` and `font`, whatever glyphs the fonts have for it and with or without fallback fonts. Before, one that the font of its text mapped (Inter maps several hundred) was drawn, and the file failed PDF/A validation, which requires a replacement text for such a character; a glyph shared with another character could also make that character read back wrongly. This is a minor release because documents that rendered before are now refused, though what they rendered was not valid PDF/A. The new type `CharacterRefusal` lists the values of `reason` for characters refused by rule. A `MISSING_GLYPH` for a character no font has is unchanged and has no `reason`. The title, the author and alt texts keep such characters as before, and a document without them has the same bytes as before. See `docs/render.md`.
