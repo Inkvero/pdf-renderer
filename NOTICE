@@ -46,6 +46,12 @@ src/pdfkit-document.ts and built into dist/index.mjs. Its licence:
   OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
   USE OR OTHER DEALINGS IN THE SOFTWARE.
 
+This package includes a table derived from the Unicode Character Database
+13.0.0 (Scripts.txt, ScriptExtensions.txt and DerivedGeneralCategory.txt),
+Copyright (c) 1991-2020 Unicode, Inc., distributed under the Unicode License
+(https://www.unicode.org/license.txt), in src/text/word-class.ts, written by
+scripts/make-word-class.mjs and built into dist/index.mjs.
+
 This package includes source code copied from bidi-js 1.1.0
 (https://github.com/lojjic/bidi-js), MIT License, Copyright (c) 2021 Jason
 Johnston, in src/vendor/bidi-js (licence text in src/vendor/bidi-js/LICENSE.txt).
