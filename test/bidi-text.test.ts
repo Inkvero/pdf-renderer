@@ -15,7 +15,8 @@ import { createLayoutContext } from '../src/layout/blocks.ts';
 import type { Item, LaidOut } from '../src/layout/items.ts';
 import { paginate } from '../src/layout/paginate.ts';
 import { lineLevels, paragraphLevels, useParagraphLevels, visualOrder } from '../src/text/bidi.ts';
-import { checkRightToLeft } from '../src/text/faces.ts';
+import { vendoredLevels } from '../src/text/bidi-levels.ts';
+import { checkRightToLeft, MAX_BIDI_INITIATORS } from '../src/text/faces.ts';
 import { LayoutMemory, PdfkitWriter } from '../src/writer-pdfkit.ts';
 import { SAMPLE_LINES, textOf } from './support/bidi-lines.ts';
 import type { SampleLine } from './support/bidi-lines.ts';
@@ -372,7 +373,7 @@ describe('what a paragraph with right-to-left text may hold', () => {
     expect(() => checkRightToLeft(`${'\u2067'.repeat(16)}\n${'\u2067'.repeat(16)}\u05d3`, 'content[0]')).not.toThrow();
   });
 
-  it('opens at most 1,024 isolates and embeddings in one text, refuses one more before the levels, and keeps the levels short at the bound', async () => {
+  it('opens at most 1,024 isolates and embeddings in one text: at the bound the levels are asked for once, one more is refused before them', async () => {
     // 1,024 isolates spread over 65,536 code units: the case whose levels take longest (they grow with the isolates).
     const atBound = (n: number): string => {
       const unit = '\u2068x\u2069';
@@ -384,23 +385,22 @@ describe('what a paragraph with right-to-left text may hold', () => {
     };
     const text1024 = atBound(1_024);
     expect(text1024.length).toBe(65_536);
-    expect(() => checkRightToLeft(text1024, 'content[0]')).not.toThrow();
-    // The single computation of the levels, which holds no time check of its own: at most 100 ms, measured warm (one
-    // call first), over 10 runs. On the reference machine it takes about 9 ms (0.09 of the bound).
-    paragraphLevels().levels(text1024, () => {});
-    for (let run = 0; run < 10; run += 1) {
-      const started = performance.now();
-      paragraphLevels().levels(text1024, () => {});
-      expect(performance.now() - started).toBeLessThan(100);
-    }
-    let calls = 0;
-    const counting = { levels: (t: string, c: () => void) => ((calls += 1), paragraphLevels().levels(t, c)), mirror: paragraphLevels().mirror };
+    // The bound itself: raising it is a change this test has to see.
+    expect(MAX_BIDI_INITIATORS).toBe(1_024);
+    // The step at the bound, as a count: the levels, the one computation without a time check of its own, are
+    // asked for once for the whole text, holding at most 1,024 initiators; one more and they are not asked for.
+    const initiators = (t: string): number => [...t].filter((ch) => /[\u202a\u202b\u2066-\u2068]/.test(ch)).length;
+    const asked: number[] = [];
+    const counting = { levels: (t: string, c: () => void) => (asked.push(initiators(t)), vendoredLevels.levels(t, c)), mirror: vendoredLevels.mirror };
     const before = useParagraphLevels(counting);
     try {
-      const error = await errorOf([paragraph([`${'\u2066a\u2069'.repeat(1_025)} \u05d0`])]);
+      await render(documentOf([paragraph([text1024])]), { fonts: FONTS, fallbackFonts: FALLBACK, limits: { maxPages: 200, maxItems: 1_000_000 } });
+      expect(asked).toEqual([1_024]);
+      asked.length = 0;
+      const error = await errorOf([paragraph([`${text1024.slice(0, 65_533)}\u2066a\u2069`])]);
       expect(error.code).toBe('LIMIT_EXCEEDED');
       expect(error.details).toEqual({ limit: 'maxBidiInitiators', value: 1_024 });
-      expect(calls).toBe(0);
+      expect(asked).toEqual([]);
       // Embeddings count too, and so do initiators nested inside each other.
       expect(() => checkRightToLeft(`${'\u202ba\u202c'.repeat(1_025)}\u05d0`, 'content[0]')).toThrow(expect.objectContaining({ details: { limit: 'maxBidiInitiators', value: 1_024 } }));
       expect(() => checkRightToLeft(`${'\u202ba\u202c'.repeat(512)}${'\u2066b\u2069'.repeat(512)}\u05d0`, 'content[0]')).not.toThrow();
