@@ -4,8 +4,9 @@ Copyright 2026 The Inkvero Authors
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 
 This product depends on the following packages, which npm installs next to
-it. They are not included in this package, and each is distributed under its
-own licence, as stated by the package:
+it. They are not included in this package (except for the adapted pdfkit code
+named below), and each is distributed under its own licence, as stated by the
+package:
 
 - pdfkit 0.21.0: MIT License, Copyright (c) 2014 Devon Govett
 - fontkit 3.0.0: MIT License, Copyright (c) 2014-present Devon Govett
@@ -13,3 +14,34 @@ own licence, as stated by the package:
 - hyphen 1.14.1: ISC License, Copyright (c) 2026, Yevhen Tiurin
   (its hyphenation patterns were taken from CTAN, as its README states)
 - qrcode 1.5.4: MIT License, Copyright (c) 2012 Ryan Day
+- pako 3.0.3: MIT License, Copyright (C) 2014-2017 by Vitaly Puzrin and Andrei
+  Tuputcyn; its zlib port is under the zlib License, (C) 1995-2013 Jean-loup
+  Gailly and Mark Adler, (C) 2014-2017 Vitaly Puzrin and Andrey Tupitsin
+  ("(MIT AND Zlib)", as its package states)
+
+This package includes code adapted from pdfkit 0.21.0: the methods that
+split and compress the pixels of a PNG image (splitAlphaChannel,
+loadIndexedAlphaChannel and decodeData of pdfkit's PNGImage), adapted in
+src/pdfkit-document.ts and built into dist/index.mjs. Its licence:
+
+  MIT LICENSE
+  Copyright (c) 2014 Devon Govett
+
+  Permission is hereby granted, free of charge, to any person obtaining a
+  copy of this software and associated documentation files (the
+  "Software"), to deal in the Software without restriction, including
+  without limitation the rights to use, copy, modify, merge, publish,
+  distribute, sublicense, and/or sell copies of the Software, and to permit
+  persons to whom the Software is furnished to do so, subject to the
+  following conditions:
+
+  The above copyright notice and this permission notice shall be included
+  in all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+  OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+  MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN
+  NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+  DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+  OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+  USE OR OTHER DEALINGS IN THE SOFTWARE.

@@ -14,7 +14,7 @@
 // comes; only the output and two scanlines are held.
 // Gamma, chromaticities and colour profiles are not applied, as for every other PNG.
 
-import { constants, deflateRawSync } from 'node:zlib';
+import { deflateRawFlushed } from './deflate.ts';
 import { crc32, inflateImageData } from './png.ts';
 import type { PngHeader } from './png.ts';
 
@@ -130,10 +130,12 @@ const scale16 = Uint8Array.from({ length: 65536 }, (_, v) => Math.round(v / 257)
  * of rows with only a few distinct values, where zlib's search is slowest: compressing 16 MB of two- to
  * four-valued data took about 0.2 s at level 1, 0.45 s at level 4, 0.8 to 0.95 s at level 5, 3 s at level 6
  * and over a minute at level 9. Level 4 keeps the whole conversion of every such case at the limits under
- * a second; its files were about 20 percent larger than level 9 for logos and 3 percent for PngSuite.
+ * a second; its files were about 20 percent larger than level 9 for logos and 3 percent for PngSuite. These
+ * times are zlib's; the pinned deflate (see deflate.ts), which writes the same bytes, takes about three
+ * times as long: about 0.45 s for the slowest 16 MB at level 4.
  */
 export const LEVEL = 4;
-/** Bytes of rows compressed between two checkpoints, see `compress`: under 10 ms of work at level 4 on the slowest data measured. */
+/** Bytes of rows compressed between two checkpoints, see `compress`: under 40 ms of work at level 4 on the slowest data measured. */
 export const SLICE_BYTES = 256 * 1024;
 
 /** Adler-32 of `bytes`, continuing from `adler`, as zlib computes it. */
@@ -178,7 +180,7 @@ export async function compress(
   let adler = 1;
   for (let at = 0; at < rows.length; at += step) {
     const slice = rows.subarray(at, Math.min(rows.length, at + step));
-    parts.push(deflateRawSync(slice, { level, finishFlush: constants.Z_SYNC_FLUSH }));
+    parts.push(deflateRawFlushed(slice, level));
     adler = adler32(slice, adler);
     checkpoint();
     const turn = pause();

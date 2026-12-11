@@ -209,6 +209,26 @@ export function encodeTwoValued16BitPng(width: number, height: number, seed = 3)
 }
 
 /**
+ * An 8-bit PNG of `width` by `height` that the writer embeds as it is: RGBA whose samples are 0 or 255 at
+ * random, or a two-entry palette (black, white) with palette transparency and random indices. The writer
+ * splits off and compresses the alpha (and for RGBA the colour) itself: two-valued data, where deflate is
+ * slowest.
+ */
+export function encodeTwoValuedPng(width: number, height: number, kind: 'rgba' | 'indexed', seed = 5): Uint8Array {
+  const next = randomBits(seed);
+  const rowBytes = kind === 'rgba' ? width * 4 : width;
+  const raw = new Uint8Array(height * (rowBytes + 1));
+  for (let y = 0; y < height; y += 1) {
+    const at = y * (rowBytes + 1) + 1;
+    for (let i = 0; i < rowBytes; i += 1) raw[at + i] = next() & 1 ? (kind === 'rgba' ? 0xff : 1) : 0;
+  }
+  const parts = [PNG_SIGNATURE, chunk('IHDR', ihdr(width, height, 8, kind === 'rgba' ? 6 : 3))];
+  if (kind === 'indexed') parts.push(chunk('PLTE', Uint8Array.of(0, 0, 0, 255, 255, 255)), chunk('tRNS', Uint8Array.of(128)));
+  parts.push(chunk('IDAT', deflateSync(raw, { level: 1 })), chunk('IEND'));
+  return concat(parts);
+}
+
+/**
  * A 1-bit palette, interlaced PNG of `width` by `height` of random black and white pixels. It is cheap to
  * decode, but becomes 3 bytes a pixel of two-valued RGB once rewritten: the case where compressing the
  * rewritten file costs the most, and where zlib's higher levels take many seconds.

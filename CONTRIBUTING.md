@@ -32,7 +32,7 @@ npm run test:release   # the release script's unit tests
 npm run build
 ```
 
-CI runs the same commands on Node 22 and 26, then renders the fixtures and the examples with `node scripts/print-hashes.mjs` on both and requires the same SHA-256 from each.
+CI runs the same commands on Node 22 and 26, then renders the fixtures and the examples with `node scripts/print-hashes.mjs` on both, and on the Node.js packages of Alpine Linux and Fedora in containers, and requires the same SHA-256 from each.
 
 Many tests check the written PDFs with independent tools:
 

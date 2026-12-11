@@ -1,8 +1,8 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import PDFDocument from 'pdfkit';
-import type { PDFGradient, PDFImage, PDFStructureElement } from 'pdfkit';
+import type PDFDocument from 'pdfkit';
+import type { DocumentOptions, PDFGradient, PDFImage, PDFStructureElement } from 'pdfkit';
 import { RenderError } from './errors.ts';
 import type { Face } from './fonts.ts';
 import type { Guard } from './guard.ts';
@@ -11,6 +11,7 @@ import { sameClip } from './layout/items.ts';
 import type { GroupShape, Item, LaidOut, Paint, PathShape, Shape, TagRef } from './layout/items.ts';
 import { parsePath } from './path.ts';
 import type { PathCommand } from './path.ts';
+import { DeflatingDocument } from './pdfkit-document.ts';
 import { Transparency } from './transparency.ts';
 import type { Writer, WriterMeta } from './writer.ts';
 
@@ -433,7 +434,7 @@ export class PdfkitWriter implements Writer {
 
   async write(laidOut: LaidOut, meta: WriterMeta): Promise<Uint8Array> {
     const date = midnightUtc(meta.creationDate);
-    const doc = new PDFDocument({
+    const options: DocumentOptions = {
       autoFirstPage: false,
       pdfVersion: '1.7',
       subset: 'PDF/A-2a',
@@ -449,7 +450,10 @@ export class PdfkitWriter implements Writer {
         CreationDate: date,
         ModDate: date,
       },
-    });
+    };
+    // Every stream is compressed by the pinned deflate, not by the zlib of the Node.js build, and the pixels
+    // of an image in pieces with a checkpoint between them (see pdfkit-document.ts).
+    const doc = new DeflatingDocument(options, () => this.guard?.checkpoint());
 
     // pdfkit writes the creation date to the XMP packet but not the modification date, which /Info
     // has: PDF/A wants the two to agree, so the packet gets the same date.
