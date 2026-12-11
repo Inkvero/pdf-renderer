@@ -1,10 +1,12 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Arabic words are drawn with the glyphs HarfBuzz draws for them. The expected glyphs, names and positions, are in
-// test/fixtures/arabic-shapes-hb.txt.gz, written by scripts/make-arabic-shapes-fixture.mjs from `hb-shape` alone,
-// for 6,000 generated words in Noto Sans Arabic Regular and Bold and 1,000 two-word phrases with the style changing
-// at the space between them. This test needs no HarfBuzz.
+// Arabic words are drawn with the glyphs HarfBuzz draws for them, but for the known differences on this set. The
+// expected glyphs, names and positions, are in test/fixtures/arabic-shapes-hb.txt.gz, written by
+// scripts/make-arabic-shapes-fixture.mjs from `hb-shape` alone, for 6,000 generated words in Noto Sans Arabic
+// Regular and Bold and 1,000 two-word phrases with the style changing at the space between them. This test needs no
+// HarfBuzz. It pins what is drawn for this set; the joining forms of every letter, on this set and a wider one, are
+// tested in rtl-forms.test.ts.
 
 import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
@@ -52,9 +54,10 @@ const phrases = lines
 const namesOf = (glyphs: string): string => glyphs.split('|').map((glyph) => glyph.replace(/[@+].*$/, '')).join('|');
 
 /**
- * The closed list: the words drawn with other glyphs than HarfBuzz draws, each with what is drawn instead. Both
- * hold a character that is not drawn but which the font's lookups see in this renderer and do not in HarfBuzz,
- * which passes over such characters when it matches a lookup.
+ * The known differences on this set: the words drawn with other glyphs than HarfBuzz draws, each with what is drawn
+ * instead (the classes are described in docs/document-tree.md). Both hold a character that is not drawn but which the
+ * font's lookups see in this renderer and do not in HarfBuzz, which passes over such characters when it matches a
+ * lookup. The joining forms are HarfBuzz's in both.
  */
 const LISTED: Record<string, { why: string; drawn: string }> = {
   // An empty isolate pair before a final heh. The pair stops joining, so the shaper is given a zero-width
@@ -73,9 +76,9 @@ const LISTED: Record<string, { why: string; drawn: string }> = {
   },
 };
 /**
- * The one documented class: a mark typed right after a zero-width non-joiner or joiner, or after an empty isolate
- * pair (given to the shaper as a non-joiner), is not attached by the font's anchors, and kerning across them is
- * not applied. Its glyph positions are not compared; its glyph names are.
+ * Words with a zero-width non-joiner or joiner, or an empty isolate pair (given to the shaper as a non-joiner): a
+ * mark typed right after one is not attached by the font's anchors, and kerning across them is not applied (both
+ * documented). Their glyph positions are not compared; their glyph names are.
  */
 const inClass = (word: Word): boolean => /(^| )(200c|200d|206[6-9])( |$)/.test(word.hex);
 
@@ -105,7 +108,7 @@ const glyphsOf = (items: TextItem[]): string =>
     .join('|');
 
 describe('Arabic words against HarfBuzz', () => {
-  it('draws every word with the glyph names HarfBuzz draws, in Regular and Bold, but for the listed words', async () => {
+  it('draws every word with the glyph names HarfBuzz draws, in Regular and Bold, but for the known differences', async () => {
     expect(words).toHaveLength(6_000);
     const differ: string[] = [];
     for (const word of words) {
