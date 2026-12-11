@@ -357,8 +357,9 @@ function runsOf(block: TextBlock, ctx: LayoutContext, inlines: string): Run[] {
   const isToken = (inline: Inline): boolean => typeof inline === 'object' && !('text' in inline);
   const texts = block.content.map((inline) => (typeof inline === 'string' ? book.cleanText(inline) : 'text' in inline ? book.cleanText(inline.text) : ''));
   if (needsBidi(texts.join(''))) {
-    // The errors in the order of any paragraph: first a character refused by rule, then inline by inline its face
-    // and a character no font has; a style change inside a word (`bidiRuns`) after these.
+    // The errors in this order: first a character refused by the rules of right-to-left text, then inline by inline
+    // its face and a character no font it may come from has; a style change inside a word (`bidiRuns`) after these,
+    // and a private-use character only when the lines are laid out.
     checkRightToLeft(block.content.map((inline, i) => (isToken(inline) ? '000' : texts[i])).join(''), ctx.path, ctx.checkpoint);
     const styled = block.content.map((inline, i): Run => {
       const style = typeof inline === 'object' && 'text' in inline ? resolveStyle(ctx.style, block, inline) : blockStyle;
