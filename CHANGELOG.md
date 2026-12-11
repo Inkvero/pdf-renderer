@@ -1,5 +1,16 @@
 # @inkvero/pdf-renderer
 
+## 0.8.0
+
+### Minor Changes
+
+- 50907e7: New column form `{ auto: true, maxWidth: points }` for tables and grids: a column as wide as its widest content, but at most `maxWidth` (the whole column, the inset on both sides included, like `width`). Its width in the layout is the natural width of its widest cell plus the insets, or `maxWidth` when that is less; after that it is an `auto` column like any other, and shrinks with the other `auto` columns by the same factor when they do not fit beside the fixed ones. A maximum at or above the natural width changes nothing (the same bytes); below it, where the auto columns fit, the column is laid out exactly as the fixed column `{ width: maxWidth }`. A column with `maxWidth` is never wider than `maxWidth`. Where the space available to a table or grid does not depend on its content (a table or grid in the page body, or a grid in a cell of a fixed or `fr` column of one), a column with `maxWidth` is also, to within a millionth of a point, never wider than without its maximum, no other column of it is narrower for that maximum, and the maximum does not make its fixed columns and gutters too wide. A maximum changes the widths of the columns of its table or grid, so their content is laid out anew, as with any change of column widths: text wraps onto more or fewer lines, an image in a column that became wider is drawn larger, and the document may need more room than before. A grid in a cell of an `auto` column takes its width from its content, so a maximum in it can give it less room, as shorter text would; give the outer column a fixed or `fr` width there. A grid in an `auto` column counts such a column at the smaller of its widest cell and `maxWidth`. Use it for a block beside a title, such as an address that is short on most documents and long on a few. `maxWidth` is 0 to 14,400 points; on a `width` or `fr` column it is `DOCUMENT_INVALID` at `columns[i].maxWidth`. Documents without the option have the same bytes as before. See `docs/document-tree.md`.
+- a19aaad: A group takes `keepTogether: 'ifFits'`: its content is kept on one page when it fits on one, and breaks across pages when it is taller than the page body, instead of failing. A form field with a short answer moves to the next page whole, as with `keepTogether: true`; a long answer starts where it stands and continues on the next pages, with the keeps inside the group (headings, `keepWithNext`, widow and orphan control, `keepTogether: true`) still applied. Such a group is never `LAYOUT_IMPOSSIBLE` because of its own height.
+  
+  Whether it fits is decided once, from the heights the layout has already measured, against the page body, which is the same on every page. Where `keepTogether: true` lays a document out, `'ifFits'` gives the same pages and the same bytes. A group that fits alone but not together with what it is kept with (a heading before it, or its own `keepWithNext`) moves to the next page first and breaks there. `docs/document-tree.md` states every rule.
+  
+  `keepTogether` accepts exactly `true`, `false` and `'ifFits'`; any other value is `DOCUMENT_INVALID` with its path, now with the message `must be one of true, false, "ifFits"`. `keepTogether: true` behaves as before, and documents that do not use the new value give the same bytes as with 0.6.0.
+
 ## 0.7.0
 
 ### Minor Changes
