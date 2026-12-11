@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // The Unicode Bidirectional Algorithm (UAX #9) for a left-to-right paragraph. The embedding levels come from
-// an implementation of rules P1 to I2 behind `ParagraphLevels`; the order of a line (rules L1 and L2) is
-// computed here from those levels.
+// an implementation of rules P1 to I2 behind `ParagraphLevels` (the copied bidi-js source, `bidi-levels.ts`);
+// the order of a line (rules L1 and L2) is computed here from those levels.
+
+import { vendoredLevels } from './bidi-levels.ts';
 
 /** The embedding levels of left-to-right paragraphs. */
 export interface ParagraphLevels {
@@ -19,9 +21,9 @@ export interface ParagraphLevels {
   mirror(codePoint: number): number | undefined;
 }
 
-let current: ParagraphLevels | undefined;
+let current: ParagraphLevels | undefined = vendoredLevels;
 
-/** The implementation in use. Without one, an internal error: nothing is laid out without levels. */
+/** The implementation in use. Without one (only in tests), an internal error: nothing is laid out without levels. */
 export function paragraphLevels(): ParagraphLevels {
   if (current === undefined) throw new Error('internal error: no implementation of the bidirectional algorithm');
   return current;

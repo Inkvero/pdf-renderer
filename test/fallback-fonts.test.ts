@@ -366,9 +366,9 @@ describe('layout with fallback fonts', () => {
       const items = paginate(doc, createLayoutContext(doc, new FontBook(fonts, { fallbackFonts: [MONO] }))).pages[0]!.items;
       const alef = items.find((item) => item.kind === 'text' && item.text === '\u0627');
       expect(alef).toMatchObject({ face: { key: `${MONO}-400-normal` }, shaping: { script: 'arab', direction: 'rtl', level: 1 } });
-      // Without the option it is missing in the font of the text, as before.
+      // Without the option the first character the font of the text lacks is named, as before (0.5.0 names U+2610).
       const error = await errorOf(() => render(documentOf(content), { fonts }));
-      expect(error.details).toEqual({ char: 'U+0627', font: 'Inter-400-normal' });
+      expect(error.details).toEqual({ char: 'U+2610', font: 'Inter-400-normal' });
     } finally {
       restore();
     }
