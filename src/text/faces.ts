@@ -4,6 +4,7 @@
 import { refuseCharacter, RenderError } from '../errors.ts';
 import { DIRECTION_CHARACTER, NEVER_DRAWN } from '../fonts.ts';
 import type { Face, FontBook } from '../fonts.ts';
+import { JOINING_NOT_SUPPORTED } from './joining.ts';
 
 /** A piece of a text, drawn in one face. */
 export interface FacePiece {
@@ -140,7 +141,8 @@ export function splitByFace(book: FontBook, face: Face, text: string, checkpoint
  * assigned in Unicode 13 (the Hebrew block, the Arabic block, Arabic Supplement and Arabic Extended-A). Every
  * other character of the right-to-left blocks is refused where it occurs in a paragraph that holds one of
  * these: other scripts, the presentation forms (letters already shaped, which would be shaped again) and
- * characters added later.
+ * characters added later. Of these, the letters the shaper does not join as Unicode 13 says (`JOINING_NOT_SUPPORTED`)
+ * are refused as well.
  */
 // oxlint-disable-next-line no-misleading-character-class -- ranges of code points, marks among them
 const ACCEPTED_RIGHT_TO_LEFT = /[\u0591-\u05c7\u05d0-\u05ea\u05ef-\u05f4\u0600-\u061c\u061e-\u06ff\u0750-\u077f\u08a0-\u08b4\u08b6-\u08c7\u08d3-\u08ff]/u;
@@ -184,7 +186,8 @@ const HEBREW_AND_ARABIC_BLOCKS = /[\u0590-\u06ff\u0750-\u077f\u0870-\u08ff]/u;
  * Checks the text of a paragraph that takes the path for right-to-left text, before any other work on it: at
  * most `MAX_BIDI_PARAGRAPH` code units, isolates and embeddings nested at most `MAX_BIDI_NESTING` deep and at
  * most `MAX_BIDI_INITIATORS` of them opened (`LIMIT_EXCEEDED`, a fixed bound in `details.limit`); no override, presentation form or right-to-left
- * character outside the accepted Hebrew and Arabic of Unicode 13 (`refuseCharacter` of `errors.ts`). A closing PDF or PDI with nothing to
+ * character outside the accepted Hebrew and Arabic of Unicode 13, and no letter the shaper does not join as Unicode 13
+ * says (`JOINING_NOT_SUPPORTED`; `refuseCharacter` of `errors.ts`). A closing PDF or PDI with nothing to
  * close is ignored, as the algorithm ignores it. `checkpoint` is called for every character.
  */
 export function checkRightToLeft(text: string, path: string, checkpoint: () => void = () => {}): void {
@@ -204,6 +207,7 @@ export function checkRightToLeft(text: string, path: string, checkpoint: () => v
     if (RIGHT_TO_LEFT.test(ch) && !ACCEPTED_RIGHT_TO_LEFT.test(ch)) {
       throw refuseCharacter({ path }, codePoint, HEBREW_AND_ARABIC_BLOCKS.test(ch) ? 'not in Unicode 13' : 'script not accepted');
     }
+    if (JOINING_NOT_SUPPORTED.test(ch)) throw refuseCharacter({ path }, codePoint, 'joining not supported');
     if (PARAGRAPH_SEPARATOR.test(ch)) open.length = 0;
     else if (OPENS.test(ch)) {
       opened += 1;

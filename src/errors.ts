@@ -33,10 +33,12 @@ export type RefusedFeature = 'filter' | 'text' | 'blend-mode';
  * - `presentation form`: a Hebrew or Arabic presentation form in such a paragraph, a letter already shaped.
  * - `script not accepted`: a right-to-left script other than Hebrew and Arabic in such a paragraph.
  * - `not in Unicode 13`: a Hebrew or Arabic character assigned after Unicode 13, the version of the algorithm's data.
+ * - `joining not supported`: a Hebrew or Arabic letter of Unicode 13 that the shaper does not join as Unicode 13
+ *   says it joins (U+08BE to U+08C7, which its data predates), in such a paragraph.
  *
  * A `MISSING_GLYPH` without `reason` is a character that no font used for it has.
  */
-export type CharacterRefusal = 'private use' | 'direction override' | 'presentation form' | 'script not accepted' | 'not in Unicode 13';
+export type CharacterRefusal = 'private use' | 'direction override' | 'presentation form' | 'script not accepted' | 'not in Unicode 13' | 'joining not supported';
 
 /** The error thrown for every problem the renderer reports. */
 export class RenderError extends Error {

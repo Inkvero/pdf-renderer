@@ -481,10 +481,21 @@ describe('what a paragraph with right-to-left text may hold', () => {
     ['Arabic Extended-B (Unicode 14)', 0x0870, 'not in Unicode 13'],
     ['Arabic Extended-A, added in Unicode 14', 0x08b5, 'not in Unicode 13'],
     ['Arabic, added in Unicode 14', 0x061d, 'not in Unicode 13'],
+    // Letters of Unicode 13 that the shaper's data predates: it would not join them.
+    ...Array.from({ length: 10 }, (_, i): [string, number, CharacterRefusal] => [`Arabic Extended-A, not joined by the shaper (${i + 1} of 10)`, 0x08be + i, 'joining not supported']),
   ];
   it.each(refused)('refuses %s, naming the character', async (_, codePoint, reason) => {
     const error = await errorOf([paragraph(['Kunde \u05d3\u05d5\u05d3 ', `x${String.fromCodePoint(codePoint)}y`])]);
     expectRefusedCharacter(error, 'content[0]', `U+${codePoint.toString(16).toUpperCase().padStart(4, '0')}`, reason);
+  });
+
+  it('accepts the letters next to the refused ones, in each block', async () => {
+    // The first and last letter of Arabic Supplement, the first of Arabic Extended-A and the one before U+08BE.
+    for (const codePoint of [0x0750, 0x077f, 0x08a0, 0x08bd]) {
+      const letter = String.fromCodePoint(codePoint);
+      expect(() => checkRightToLeft(`\u05d3 ${letter}`, 'content[0]')).not.toThrow();
+      await expect(render(documentOf([paragraph(['Kunde \u05d3\u05d5\u05d3 ', `\u0628${letter}\u0628`])]), { fonts: FONTS, fallbackFonts: FALLBACK })).resolves.toBeDefined();
+    }
   });
 
   it('names the cell a refused character is in', async () => {
