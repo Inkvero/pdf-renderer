@@ -7,8 +7,8 @@
 // `support/bidi-lines.ts`.
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { heading, mm, paragraph, render, table, text, validateDocument } from '../src/index.ts';
-import type { Block, DocumentNode, FontInput, RenderError } from '../src/index.ts';
+import { heading, mm, pageCount, pageNumber, paragraph, render, table, text, validateDocument } from '../src/index.ts';
+import type { Block, DocumentNode, FontInput, CharacterRefusal, RenderError } from '../src/index.ts';
 import { FontBook } from '../src/fonts.ts';
 import type { Shaping } from '../src/fonts.ts';
 import { createLayoutContext } from '../src/layout/blocks.ts';
@@ -16,7 +16,6 @@ import type { Item, LaidOut } from '../src/layout/items.ts';
 import { paginate } from '../src/layout/paginate.ts';
 import { lineLevels, paragraphLevels, useParagraphLevels, visualOrder } from '../src/text/bidi.ts';
 import { checkRightToLeft } from '../src/text/faces.ts';
-import type { CharacterRefusal } from '../src/text/faces.ts';
 import { LayoutMemory, PdfkitWriter } from '../src/writer-pdfkit.ts';
 import { SAMPLE_LINES, textOf } from './support/bidi-lines.ts';
 import type { SampleLine } from './support/bidi-lines.ts';
@@ -218,6 +217,15 @@ describe('Arabic joining', () => {
     expect(arabic[1]!.shaping).toMatchObject({ joinAfter: true });
   });
 
+  it('draws a combining mark in a style of its own from a face that has it', async () => {
+    for (const [base, mark] of [['\u0628', '\u0650'], ['\u0649', '\u0654']]) {
+      const content = [paragraph([base!, text(mark!, { weight: 700 }), base!])];
+      await render(documentOf(content), { fonts: FONTS, fallbackFonts: FALLBACK });
+      const marks = textItems(layOut(content)).filter((item) => item.text === mark);
+      expect(marks.map((item) => item.face.key)).toEqual([`${ARABIC}-700-normal`]);
+    }
+  });
+
   it('draws bold Arabic from the regular face when the fallback family has no bold face', () => {
     const regularOnly = new FontBook(FONTS.filter((font) => !(font.family === ARABIC && font.weight === 700)), { fallbackFonts: FALLBACK });
     const items = textItems(layOut([blockOf(byName('T-bold-arabic'), 'paragraph')], regularOnly));
@@ -250,6 +258,43 @@ describe('measuring and drawing', () => {
     const own = { _font: { layoutRun: () => ({ glyphs: [], positions: [] }) } };
     Object.defineProperty(own._font, 'layoutRun', { value: own._font.layoutRun, enumerable: true });
     expect(() => new LayoutMemory().install(own as never, rtl)).toThrow(/internal error/);
+  });
+});
+
+describe('lines with a page number or count', () => {
+  const ARABIC_CUT = ['Seite ', pageNumber(), ' \u0643\u062a', text('\u0627', { weight: 700 }), '\u0628', ' \u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645'];
+
+  /** For every line of the first page: each run starts where the run before it ends, as drawn (shaped). */
+  const gaps = (laidOut: LaidOut, book: FontBook): number[] => {
+    const lines = drawnLines(textItems({ ...laidOut, pages: laidOut.pages.slice(0, 1) }));
+    return lines.flatMap((line) => line.slice(1).map((item, k) => {
+      const before = line[k]!;
+      return item.x - (before.x + book.measure(before.face, before.text, before.size, before.features, before.shaping));
+    }));
+  };
+
+  it('places the runs of such a line by their shaped widths, in a paragraph and in a centred footer', () => {
+    for (const align of ['left', 'right', 'center'] as const) {
+      const book = bookOf();
+      const doc = validateDocument(documentOf([paragraph(ARABIC_CUT, { align })]));
+      for (const gap of gaps(paginate(doc, createLayoutContext(doc, book)), book)) expect(Math.abs(gap)).toBeLessThanOrEqual(1e-6);
+    }
+    const book = bookOf();
+    const footer = { content: [paragraph(['\u0635\u0641\u062d\u0629 ', pageNumber(), ' \u2013 ', text('\u0645', { weight: 700 }), '\u0639\u0644\u200c\u0648\u0645\u0627\u062a'], { align: 'center' as const })] };
+    const document = { ...documentOf([paragraph(['Inhalt'])]), page: { ...documentOf([]).page, margins: { top: 50, right: 50, bottom: 100, left: 50 }, footer } };
+    const doc = validateDocument(document);
+    for (const gap of gaps(paginate(doc, createLayoutContext(doc, book)), book)) expect(Math.abs(gap)).toBeLessThanOrEqual(1e-6);
+  });
+
+  it('reads the number with its digits through the structure tree', async ({ skip }) => {
+    const content = [paragraph(ARABIC_CUT), paragraph(['\u05e2\u05de\u05d5\u05d3 ', pageNumber(), ' \u05de\u05ea\u05d5\u05da ', pageCount()])];
+    const { pdf } = await render(documentOf(content), { fonts: FONTS, fallbackFonts: FALLBACK });
+    const structure = await structureText(pdf);
+    if (!structure) skip('poppler is not installed');
+    expect(structure!.blocks.map((block) => block.text)).toEqual([
+      'Seite 1 \u0643\u062a\u0627\u0628 \u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645',
+      '\u05e2\u05de\u05d5\u05d3 1 \u05de\u05ea\u05d5\u05da 1',
+    ]);
   });
 });
 

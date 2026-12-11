@@ -14,7 +14,8 @@ export interface ParagraphLevels {
    * paragraph level 0 for every paragraph. A paragraph separator (Bidi_Class B, a newline among them) ends a
    * paragraph (rule P1). The two code units of a character outside the BMP have the same level. A character
    * that rule X9 removes (an explicit formatting character or one of class BN) has some level that callers do
-   * not use. `checkpoint` is called at least once for every 1,024 code units of work and may throw to stop.
+   * not use. `checkpoint` may throw to stop; an implementation calls it at least before and after its work (the
+   * copied one computes a paragraph in one call, bounded by `MAX_BIDI_PARAGRAPH`).
    */
   levels(text: string, checkpoint: () => void): Uint8Array;
   /** The Bidi_Mirroring_Glyph of a code point, or `undefined` when it has none. */

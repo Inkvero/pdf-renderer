@@ -1,7 +1,7 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { RenderError } from '../errors.ts';
+import { refuseCharacter, RenderError } from '../errors.ts';
 import { DIRECTION_CHARACTER, NEVER_DRAWN } from '../fonts.ts';
 import type { Face, FontBook } from '../fonts.ts';
 
@@ -135,7 +135,6 @@ export function splitByFace(book: FontBook, face: Face, text: string, checkpoint
   return pieces;
 }
 
-
 /**
  * The right-to-left letters, marks, digits and punctuation this library lays out: Hebrew and Arabic, as far as
  * assigned in Unicode 13 (the Hebrew block, the Arabic block, Arabic Supplement and Arabic Extended-A). Every
@@ -182,31 +181,10 @@ const PARAGRAPH_SEPARATOR = /[\n\r\u001c-\u001e\u0085\u2029]/u;
 const HEBREW_AND_ARABIC_BLOCKS = /[\u0590-\u06ff\u0750-\u077f\u0870-\u08ff]/u;
 
 /**
- * Why a character is refused in a paragraph with right-to-left text, as `details.reason`: a fixed list.
- * - `direction override`: LRO or RLO, which make text show other than it is written;
- * - `presentation form`: an already shaped Hebrew or Arabic letter, which would be shaped again;
- * - `script not accepted`: a right-to-left script other than Hebrew and Arabic;
- * - `not in Unicode 13`: a Hebrew or Arabic character added later (or not assigned).
- */
-export type CharacterRefusal = 'direction override' | 'presentation form' | 'script not accepted' | 'not in Unicode 13';
-
-const hexOf = (codePoint: number): string => `U+${codePoint.toString(16).toUpperCase().padStart(4, '0')}`;
-
-/**
- * The one way a character is refused: `MISSING_GLYPH`, as for a character no font has, with `details`
- * `{ path, char, reason }` (`char` as `U+XXXX`), where a missing glyph has `{ char, font }`. Every refusal of a
- * character goes through here, so its code is one line.
- */
-export function refuseCharacter(path: string, codePoint: number, reason: CharacterRefusal): RenderError {
-  const char = hexOf(codePoint);
-  return new RenderError('MISSING_GLYPH', `${path}: the character ${char} is not drawn here (${reason})`, { path, char, reason });
-}
-
-/**
  * Checks the text of a paragraph that takes the path for right-to-left text, before any other work on it: at
  * most `MAX_BIDI_PARAGRAPH` code units and isolates and embeddings nested at most `MAX_BIDI_NESTING` deep
  * (`LIMIT_EXCEEDED`, a fixed bound in `details.limit`); no override, presentation form or right-to-left
- * character outside the accepted Hebrew and Arabic of Unicode 13 (`refuseCharacter`). A closing PDF or PDI with nothing to
+ * character outside the accepted Hebrew and Arabic of Unicode 13 (`refuseCharacter` of `errors.ts`). A closing PDF or PDI with nothing to
  * close is ignored, as the algorithm ignores it. `checkpoint` is called for every character.
  */
 export function checkRightToLeft(text: string, path: string, checkpoint: () => void = () => {}): void {
@@ -220,10 +198,10 @@ export function checkRightToLeft(text: string, path: string, checkpoint: () => v
   for (const ch of text) {
     checkpoint();
     const codePoint = ch.codePointAt(0) as number;
-    if (OVERRIDE.test(ch)) throw refuseCharacter(path, codePoint, 'direction override');
-    if (PRESENTATION_FORM.test(ch)) throw refuseCharacter(path, codePoint, 'presentation form');
+    if (OVERRIDE.test(ch)) throw refuseCharacter({ path }, codePoint, 'direction override');
+    if (PRESENTATION_FORM.test(ch)) throw refuseCharacter({ path }, codePoint, 'presentation form');
     if (RIGHT_TO_LEFT.test(ch) && !ACCEPTED_RIGHT_TO_LEFT.test(ch)) {
-      throw refuseCharacter(path, codePoint, HEBREW_AND_ARABIC_BLOCKS.test(ch) ? 'not in Unicode 13' : 'script not accepted');
+      throw refuseCharacter({ path }, codePoint, HEBREW_AND_ARABIC_BLOCKS.test(ch) ? 'not in Unicode 13' : 'script not accepted');
     }
     if (PARAGRAPH_SEPARATOR.test(ch)) open.length = 0;
     else if (OPENS.test(ch)) {

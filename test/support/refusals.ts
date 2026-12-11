@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { expect } from 'vitest';
-import type { CharacterRefusal } from '../../src/text/faces.ts';
+import type { CharacterRefusal } from '../../src/index.ts';
 
 /**
  * The one expectation for a refused character: its code and the fixed shape of its details (the path, the

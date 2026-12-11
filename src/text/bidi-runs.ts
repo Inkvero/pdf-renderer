@@ -100,12 +100,14 @@ export function bidiRuns(runs: Run[], book: FontBook, path: string, checkpoint: 
         while (end < text.length && scripts[offset + end] === script && levels[offset + end] === levels[at]) end += 1;
         const stretch = text.slice(i, end);
         const letters = [...stretch].filter((ch) => scriptOf(ch) === script);
-        const face = chain.find((candidate) => letters.every((ch) => book.has(candidate, ch.codePointAt(0) as number)));
+        // A stretch without letters (a combining mark in a style of its own): the first face with its marks.
+        const needed = letters.length > 0 ? letters : [...stretch].filter((ch) => !noGlyph(ch));
+        const face = chain.find((candidate) => needed.every((ch) => book.has(candidate, ch.codePointAt(0) as number)));
         if (face === undefined) {
           // No face has all of them: the first character of the paragraph that cannot be drawn is reported, in
           // the order of the text, as the glyph check does where nothing is reordered.
           firstMissing(runs, texts, book);
-          for (const ch of letters) book.assertGlyphs(run.face, ch);
+          for (const ch of needed) book.assertGlyphs(run.face, ch);
         }
         const drawn = face ?? run.face;
         for (let k = i; k < end; ) {

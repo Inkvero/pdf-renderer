@@ -97,7 +97,7 @@ describe('the public entry', () => {
   });
 
   it('publishes the reasons a character is refused by rule', () => {
-    expect(dts).toContain('type CharacterRefusal = "private use";');
+    expect(dts).toContain('type CharacterRefusal = "private use" | "direction override" | "presentation form" | "script not accepted" | "not in Unicode 13";');
   });
 
   it('publishes validateDocument with one argument', () => {

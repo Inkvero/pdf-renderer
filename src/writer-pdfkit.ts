@@ -410,9 +410,16 @@ const draw = (doc: PDFDocument, shared: Shared, item: Item | Shape): void => {
       if (item.text === '') return;
       // With the alphabetic baseline pdfkit puts the baseline exactly at y; no ascent conversion needed.
       doc.font(item.face.key).fontSize(item.size).fillColor(item.color);
-      if (item.shaping) shared.layouts.install(doc, item.shaping);
-      else if (shared.remember) shared.layouts.install(doc);
+      if (item.shaping) {
+        shared.layouts.install(doc, item.shaping);
+        shared.layouts.last = undefined;
+      } else if (shared.remember) shared.layouts.install(doc);
       doc.text(item.text, item.x, item.baseline, { lineBreak: false, features: item.features, baseline: 'alphabetic' });
+      // The shaped run must have come through the wrapper: pdfkit laying the text out by another way would draw
+      // other glyphs than were measured.
+      if (item.shaping && shared.layouts.last === undefined) {
+        throw new Error('internal error: a run with right-to-left text was not shaped as it was measured');
+      }
       if (item.shaping && shared.observe) {
         const { glyphs, advance } = shared.layouts.last!;
         shared.observe(item.text, glyphs, (advance * item.size) / 1000);

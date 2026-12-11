@@ -90,6 +90,11 @@ export interface TextBound {
 
 /** What a token run is measured and drawn as until the real number is known. */
 const TOKEN_TEXT = '000';
+/**
+ * A page token in the typed text of a line (`Line.logical`): as long as `TOKEN_TEXT`, made of a control character
+ * that cleaned text never holds, so that pagination can put in the digits.
+ */
+export const TYPED_TOKEN = { pageNumber: '\u0001\u0001\u0001', pageCount: '\u0002\u0002\u0002' } as const;
 const SOFT_HYPHEN = '­';
 /**
  * A first segment of a line longer than this many code units is first measured only a little past where
@@ -171,7 +176,9 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
   }
   // A paragraph with right-to-left text: its text as typed (mirroring keeps every offset), for each line's
   // text in the tag tree.
-  const typed = runs.some((run) => run.shaping) ? runs.map((run) => (run.token ? TOKEN_TEXT : book.cleanText(run.source ?? run.text))).join('') : undefined;
+  // A page token stands as three control characters there (never in typed text, which is cleaned of them),
+  // replaced by its digits once they are known (`TYPED_TOKEN`).
+  const typed = runs.some((run) => run.shaping) ? runs.map((run) => (run.token ? TYPED_TOKEN[run.token] : book.cleanText(run.source ?? run.text))).join('') : undefined;
 
   /** Index of the first span that ends after `pos`: spans are in order and do not overlap. */
   const spanAfter = (pos: number): number => {

@@ -4,6 +4,7 @@
 import { RenderError } from '../errors.ts';
 import type { FontBook } from '../fonts.ts';
 import { runSteps } from '../guard.ts';
+import { TYPED_TOKEN } from '../text/lines.ts';
 import type { Band, DocumentNode } from '../tree.ts';
 import { EPSILON } from '../units.ts';
 import { avoidBreak, layoutBlock, layoutBlocks } from './blocks.ts';
@@ -427,7 +428,8 @@ function resolveTokens(items: Item[], pageNumber: number, pageCount: number, boo
   if (lines.size === 0) return items;
 
   const out = [...items];
-  const widthOf = (item: TextItem, text: string): number => book.measure(item.face, text, item.size, item.features);
+  // As the runs were measured when the line was made: a run of a paragraph with right-to-left text with its shaping.
+  const widthOf = (item: TextItem, text: string): number => book.measure(item.face, text, item.size, item.features, item.shaping);
   for (const [line, indexes] of lines) {
     const runs = indexes.map((index) => out[index] as TextItem);
     const offset = (width: number): number =>
@@ -441,8 +443,13 @@ function resolveTokens(items: Item[], pageNumber: number, pageCount: number, boo
     });
     const widths = runs.map((run, k) => widthOf(run, texts[k]!));
     let x = left + offset(widths.reduce((sum, w) => sum + w, 0));
+    // The typed text of a line of a paragraph with right-to-left text gets the digits too.
+    const typed = runs[0]!.logical;
+    const logical = typed && {
+      text: typed.text.replaceAll(TYPED_TOKEN.pageNumber, String(pageNumber)).replaceAll(TYPED_TOKEN.pageCount, String(pageCount)),
+    };
     indexes.forEach((index, k) => {
-      out[index] = { ...runs[k]!, text: texts[k]!, x };
+      out[index] = { ...runs[k]!, text: texts[k]!, x, ...(logical ? { logical } : {}) };
       x += widths[k]!;
     });
   }
