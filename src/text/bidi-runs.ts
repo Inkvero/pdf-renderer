@@ -102,7 +102,9 @@ export function bidiRuns(runs: Run[], book: FontBook, path: string, checkpoint: 
         const letters = [...stretch].filter((ch) => scriptOf(ch) === script);
         const face = chain.find((candidate) => letters.every((ch) => book.has(candidate, ch.codePointAt(0) as number)));
         if (face === undefined) {
-          // No face has all of them: the first one the text's face lacks is reported, as without fallback fonts.
+          // No face has all of them: the first character of the paragraph that cannot be drawn is reported, in
+          // the order of the text, as the glyph check does where nothing is reordered.
+          firstMissing(runs, texts, book);
           for (const ch of letters) book.assertGlyphs(run.face, ch);
         }
         const drawn = face ?? run.face;
@@ -183,6 +185,24 @@ export function bidiRuns(runs: Run[], book: FontBook, path: string, checkpoint: 
   }
   return pieces;
 }
+
+/**
+ * Throws `MISSING_GLYPH` for the first character of the paragraph, in the order of the text, that no face it may
+ * come from has: its run's face, or for a character a fallback face may supply (and Hebrew and Arabic), any
+ * face of the run's chain. Returns when there is none.
+ */
+const firstMissing = (runs: Run[], texts: string[], book: FontBook): void => {
+  runs.forEach((run, r) => {
+    if (run.token) return;
+    const chain = book.chain(run.face);
+    for (const ch of texts[r]!) {
+      if (noGlyph(ch)) continue;
+      const codePoint = ch.codePointAt(0) as number;
+      const faces = fallbackMaySupply(ch) || acceptedRightToLeft(ch) ? chain : [run.face];
+      if (!faces.some((face) => book.has(face, codePoint))) book.assertGlyphs(run.face, ch);
+    }
+  });
+};
 
 /** Whether the last letter of `text` (marks and direction characters skipped) joins to what follows. */
 const joinsNext = (text: string): boolean => {

@@ -81,6 +81,7 @@ export const SAMPLE_LINES: SampleLine[] = [
   { name: "T-box-alef", parts: ["\u2610 \u0627"], levels: "0,0,1", visual: "\u2610 \u0627", joined: ["uni0627"] },
   { name: "T-done-dz", parts: ["Done \u01c6 \u0628\u0627\u0628 is the Arabic word for door."], levels: "0,0,0,0,0,0,0,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0", visual: "Done \u01c6 \u0628\u0627\u0628 is the Arabic word for door.", joined: ["dotbelowar|uni066E|uni0627.fina|dotbelowar|uni066E.init"] },
   { name: "T-done", parts: ["Done \u0628\u0627\u0628 is the Arabic word for door."], levels: "0,0,0,0,0,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0", visual: "Done \u0628\u0627\u0628 is the Arabic word for door.", joined: ["dotbelowar|uni066E|uni0627.fina|dotbelowar|uni066E.init"] },
+  { name: "T-box-hebrew", parts: ["Kunde \u2610 \u05d0 Ende"], levels: "0,0,0,0,0,0,0,0,1,0,0,0,0,0", visual: "Kunde \u2610 \u05d0 Ende" },
 ];
 
 /** The text of a sample line. */

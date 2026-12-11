@@ -362,6 +362,27 @@ describe('what a paragraph with right-to-left text may hold', () => {
     }
   });
 
+  it('names the first character no font has, in the order of the text, as where nothing is reordered', async () => {
+    const before = useParagraphLevels(undefined);
+    const restoreLevels = withLevels();
+    try {
+      // U+2610 is in no font without the fallback fonts, U+05D0 never: the first is named, as in 0.5.0.
+      const value = textOf(byName('T-box-hebrew'));
+      const error = await (async () => {
+        try {
+          await render(documentOf([paragraph([value])]), { fonts: FONTS.filter((font) => font.family !== HEBREW) });
+        } catch (thrown) {
+          return thrown as RenderError;
+        }
+        throw new Error('rendered');
+      })();
+      expect(error.details).toEqual({ char: 'U+2610', font: 'Inter-400-normal' });
+    } finally {
+      restoreLevels();
+      useParagraphLevels(before);
+    }
+  });
+
   it('adds no hyphen inside a Hebrew or Arabic word', () => {
     const items = textItems(layOut([table({ columns: [{ width: 70 }], rows: [[paragraph(inlines(byName('T-long-hebrew')), { hyphenate: true })]] })]));
     expect(drawnLines(items).length).toBeGreaterThan(2);
