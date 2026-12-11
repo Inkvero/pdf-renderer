@@ -498,7 +498,7 @@ describe('what a paragraph with right-to-left text may hold', () => {
     }
   });
 
-  it('reports a character before a style, in the order of the inlines, as any paragraph', async () => {
+  it('reports a character refused by rule or missing from every font before a style change inside a word, and before the face of a later inline', async () => {
     // A character no font has, before an inline whose face is not registered (a paragraph without right-to-left text).
     expect(await errorOf([paragraph(['a\u202d', text('x', { italic: true, weight: 600 })])])).toMatchObject({ code: 'MISSING_GLYPH', details: { char: 'U+202D' } });
     // A character refused by rule, or one no font has, before a style change inside a word.
