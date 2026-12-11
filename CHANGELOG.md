@@ -1,5 +1,18 @@
 # @inkvero/pdf-renderer
 
+## 0.6.0
+
+### Minor Changes
+
+- 8298bf0: A private-use character (U+E000 to U+F8FF, U+F0000 to U+FFFFD, U+100000 to U+10FFFD, as text pasted from an icon font often has) in text that is drawn is now refused with `MISSING_GLYPH` and `details.reason: 'private use'`, next to `char` and `font`, whatever glyphs the fonts have for it and with or without fallback fonts. Before, one that the font of its text mapped (Inter maps several hundred) was drawn, and the file failed PDF/A validation, which requires a replacement text for such a character; a glyph shared with another character could also make that character read back wrongly. This is a minor release because documents that rendered before are now refused, though what they rendered was not valid PDF/A. The new type `CharacterRefusal` lists the values of `reason` for characters refused by rule. A `MISSING_GLYPH` for a character no font has is unchanged and has no `reason`. The title, the author and alt texts keep such characters as before, and a document without them has the same bytes as before. See `docs/render.md`.
+- e2a5d02: Fonts are parsed once per process and kept for later renders, found again by the SHA-256 and length of their bytes, so a one-page form renders in about a third of the time when its fonts were used before. Results never change: every document gives the same bytes as before, and only the time and memory of a render do. At most 64 font files and 16,000,000 bytes of them are kept, with the tables parsed from them, the least recently used forgotten first. The new render option `rememberFonts: false` turns this off for a render.
+
+### Patch Changes
+
+- 5480156: The PDF is now compressed by a deflate the library pins (pako 3.0.3, a new dependency), never by the zlib of the Node.js build that runs the render, so the same input gives the same bytes on every Node.js build: the official builds, the Node.js packages of Alpine Linux and Fedora (which link the system's zlib or zlib-ng and wrote other bytes before), and a later Node.js release that changes its bundled zlib. No output changes: the pinned deflate gives exactly the bytes the zlib of the official builds gave, so every document has the bytes it had with 0.5.0 on an official build. The limit "bytes depend on the runtime's zlib" is gone from the README and `docs/limits.md`; the bytes now depend on the pinned deflate, whose version changes only on purpose.
+  
+  A time limit or an abort now also stops the embedding of a large image: its pixels are compressed in pieces of 64 KB with a check after each, so a render past its time limit stops within a piece (measured 1 to 47 ms after the limit for a 2048 by 2048 RGBA image of two colours) instead of finishing up to a few seconds late. The bytes are those of compressing in one go.
+
 ## 0.5.0
 
 ### Minor Changes
