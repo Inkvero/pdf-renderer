@@ -193,19 +193,20 @@ export type CharacterRefusal = 'direction override' | 'presentation form' | 'scr
 const hexOf = (codePoint: number): string => `U+${codePoint.toString(16).toUpperCase().padStart(4, '0')}`;
 
 /**
- * The one way a character is refused: `DOCUMENT_INVALID` at `path`, with `details` `{ path, char, reason }`,
- * `char` as `U+XXXX`. Every refusal of a character goes through here, so its code is one line.
+ * The one way a character is refused: `MISSING_GLYPH`, as for a character no font has, with `details`
+ * `{ path, char, reason }` (`char` as `U+XXXX`), where a missing glyph has `{ char, font }`. Every refusal of a
+ * character goes through here, so its code is one line.
  */
 export function refuseCharacter(path: string, codePoint: number, reason: CharacterRefusal): RenderError {
   const char = hexOf(codePoint);
-  return new RenderError('DOCUMENT_INVALID', `${path}: the character ${char} is not supported here (${reason})`, { path, char, reason });
+  return new RenderError('MISSING_GLYPH', `${path}: the character ${char} is not drawn here (${reason})`, { path, char, reason });
 }
 
 /**
  * Checks the text of a paragraph that takes the path for right-to-left text, before any other work on it: at
  * most `MAX_BIDI_PARAGRAPH` code units and isolates and embeddings nested at most `MAX_BIDI_NESTING` deep
  * (`LIMIT_EXCEEDED`, a fixed bound in `details.limit`); no override, presentation form or right-to-left
- * character outside the accepted Hebrew and Arabic (`refuseCharacter`). A closing PDF or PDI with nothing to
+ * character outside the accepted Hebrew and Arabic of Unicode 13 (`refuseCharacter`). A closing PDF or PDI with nothing to
  * close is ignored, as the algorithm ignores it. `checkpoint` is called for every character.
  */
 export function checkRightToLeft(text: string, path: string, checkpoint: () => void = () => {}): void {

@@ -159,6 +159,14 @@ describe('the order of a line with right-to-left text', () => {
   });
 });
 
+describe('the pinned levels of the sample lines', () => {
+  it('are the levels the algorithm gives', () => {
+    for (const line of SAMPLE_LINES) {
+      expect(Array.from(paragraphLevels().levels(textOf(line), () => {})).join(','), line.name).toBe(line.levels);
+    }
+  });
+});
+
 describe('Arabic joining', () => {
   const book = bookOf();
   /** The glyph names of each right-to-left Arabic run of a drawn line, runs in the order they are shown. */
@@ -380,6 +388,23 @@ describe('what a paragraph with right-to-left text may hold', () => {
     } finally {
       restoreLevels();
       useParagraphLevels(before);
+    }
+  });
+
+  it('leaves the details of a character no font has as they were: no path, no reason', async () => {
+    // As 0.5.0 gives them, message included.
+    for (const [value, fallbackFonts, char] of [['Gru\u00df \u{1f600}', [], 'U+1F600'], ['Gru\u00df \u4e2d', [MONO], 'U+4E2D']] as const) {
+      const error = await (async () => {
+        try {
+          await render(documentOf([paragraph([value])]), { fonts: FONTS, fallbackFonts: [...fallbackFonts] });
+        } catch (thrown) {
+          return thrown as RenderError;
+        }
+        throw new Error('rendered');
+      })();
+      expect(error.code).toBe('MISSING_GLYPH');
+      expect(error.details).toEqual({ char, font: 'Inter-400-normal' });
+      expect(error.message).toBe(`Font Inter-400-normal has no glyph for ${char}.`);
     }
   });
 
