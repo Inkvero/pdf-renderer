@@ -26,6 +26,8 @@ interface Geometry {
   x: number[];
   /** Width each cell's content is laid out in: the column width less the inset on both sides. */
   inner: number[];
+  /** Width of each column. */
+  widths: number[];
   /** From the left edge of the first column to the right edge of the last. */
   total: number;
   inset: number;
@@ -67,11 +69,11 @@ const sum = (values: number[]): number => values.reduce((a, b) => a + b, 0);
 
 /**
  * Column widths within `width`: fixed columns take their width, `auto` columns the natural width of their
- * widest cell plus the inset on both sides (all shrunk by one factor when they do not fit next to the fixed
- * columns), and `fr` columns share what is left in proportion. Without an `fr` column the table is only as
- * wide as its columns. Never wider than `width`.
+ * widest cell plus the inset on both sides, or their `maxWidth` when that is less (all shrunk by one factor
+ * when they do not fit next to the fixed columns), and `fr` columns share what is left in proportion. Without
+ * an `fr` column the table is only as wide as its columns. Never wider than `width` by more than `EPSILON`.
  */
-function columnGeometry(
+export function columnGeometry(
   columns: Column[],
   rows: Block[][],
   rowPaths: string[],
@@ -91,29 +93,38 @@ function columnGeometry(
   }
   const room = width - fixed - gutters;
   const natural = columns.map((col, c) => ('auto' in col ? widestCell(c) : 0));
-  const autoTotal = sum(columns.map((col, c) => ('auto' in col ? natural[c]! + 2 * inset : 0)));
-  const shrink = autoTotal > room + EPSILON ? room / autoTotal : 1;
-  const rest = Math.max(0, room - autoTotal * shrink);
+  // An auto column wants its widest cell and insets, or its `maxWidth` when that is less (`capped`).
+  const capped = columns.map((col, c) => 'auto' in col && col.maxWidth !== undefined && natural[c]! + 2 * inset > col.maxWidth);
+  const wants = columns.map((col, c) => ('auto' in col ? (capped[c] ? col.maxWidth! : natural[c]! + 2 * inset) : 0));
+  // Where the auto columns fit, worked out as for a fixed column of the maximum in place of a capped one.
+  const held = sum(columns.map((col, c) => ('width' in col ? col.width : capped[c] ? wants[c]! : 0)));
+  const free = sum(wants.map((want, c) => (capped[c] ? 0 : want)));
+  const fits = free <= width - held - gutters + EPSILON;
+  const autoTotal = sum(wants);
+  const shrink = !fits && autoTotal > room + EPSILON ? room / autoTotal : 1;
+  const rest = fits ? Math.max(0, width - held - gutters - free) : Math.max(0, room - autoTotal * shrink);
   const frTotal = sum(columns.map((col) => ('fr' in col ? col.fr : 0)));
 
   const x: number[] = [];
   const inner: number[] = [];
+  const widths: number[] = [];
   let left = 0;
   columns.forEach((col, c) => {
     let w: number;
     if ('width' in col) w = col.width;
     else if ('fr' in col) w = (rest * col.fr) / frTotal;
-    else w = (natural[c]! + 2 * inset) * shrink;
+    else w = wants[c]! * shrink;
     if (w <= 2 * inset + EPSILON && rows.some((row, r) => row[c] && naturalWidth(row[c], { ...ctx, path: `${rowPaths[r]}[${c}]` }) > 0)) {
       throw impossible(`column ${c + 1} has no room for its content`);
     }
     x.push(left);
+    widths.push(w);
     // An unshrunk auto column holds its widest cell exactly, without rounding in between.
-    inner.push('auto' in col && shrink === 1 ? natural[c]! : Math.max(0, w - 2 * inset));
+    inner.push('auto' in col && !capped[c] && shrink === 1 ? natural[c]! : Math.max(0, w - 2 * inset));
     left += w + gutter;
   });
   const total = columns.length > 0 ? left - gutter : 0;
-  return { columns, x, inner, total, inset };
+  return { columns, x, inner, widths, total, inset };
 }
 
 /** The right edge of what an item draws. */
@@ -467,13 +478,17 @@ export function layoutGrid(block: GridBlock, width: number, ctx: LayoutContext):
   return [{ height: y, items, breakBefore: 'allowed', spaceAfter: spaceAfterOf(ctx.style), path: ctx.path }];
 }
 
-/** A grid's natural width: fixed columns at their width, the others at their widest cell, plus gutters. */
+/**
+ * A grid's natural width: fixed columns at their width, the others at their widest cell (an auto column at most
+ * its `maxWidth`), plus gutters.
+ */
 export function gridNaturalWidth(block: GridBlock, ctx: LayoutContext, forColumn = false): number {
   const { columns, cells } = block;
-  const widths = columns.map((col, c) =>
-    'width' in col
-      ? col.width
-      : Math.max(0, ...cells.map((row, r) => (row[c] ? naturalWidth(row[c], { ...ctx, path: `${ctx.path}.cells[${r}][${c}]` }, forColumn) : 0))),
-  );
+  const widths = columns.map((col, c) => {
+    if ('width' in col) return col.width;
+    const widest = Math.max(0, ...cells.map((row, r) => (row[c] ? naturalWidth(row[c], { ...ctx, path: `${ctx.path}.cells[${r}][${c}]` }, forColumn) : 0)));
+    // A grid has no inset: a column with `maxWidth` is the smaller of the two.
+    return 'auto' in col && col.maxWidth !== undefined ? Math.min(widest, col.maxWidth) : widest;
+  });
   return sum(widths) + (block.gutter ?? 0) * Math.max(0, columns.length - 1);
 }

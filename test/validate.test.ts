@@ -299,6 +299,37 @@ describe('validateDocument', () => {
     expect(pathOf(doc)).toBe('content[0].columns');
   });
 
+  it('takes maxWidth from 0 to 14,400 on an auto column only, in a table and a grid', () => {
+    const doc = base();
+    const withColumn = (column: unknown, kind: 'table' | 'grid'): void => {
+      doc.content = [kind === 'table' ? { type: 'table', columns: [{ fr: 1 }, column], rows: [] } : { type: 'grid', columns: [{ fr: 1 }, column], cells: [] }];
+    };
+    for (const kind of ['table', 'grid'] as const) {
+      for (const maxWidth of [0, 1e-9, 72, 14_400]) {
+        withColumn({ auto: true, maxWidth, align: 'right' }, kind);
+        expect(() => validateDocument(doc), `${kind} ${maxWidth}`).not.toThrow();
+      }
+      for (const maxWidth of [-1, -1e-9, 14_400.5, Number.NaN, Infinity, '72', null, { mm: 72 }]) {
+        withColumn({ auto: true, maxWidth }, kind);
+        expect(pathOf(doc), `${kind} ${String(maxWidth)}`).toBe('content[0].columns[1].maxWidth');
+      }
+      // On a fixed or fr column it is refused with its path; without a kind the column is.
+      withColumn({ width: 100, maxWidth: 50 }, kind);
+      expect(pathOf(doc)).toBe('content[0].columns[1].maxWidth');
+      withColumn({ fr: 1, maxWidth: 50 }, kind);
+      expect(pathOf(doc)).toBe('content[0].columns[1].maxWidth');
+      withColumn({ maxWidth: 50 }, kind);
+      expect(pathOf(doc)).toBe('content[0].columns[1]');
+      withColumn({ auto: false, maxWidth: 50 }, kind);
+      expect(pathOf(doc)).toBe('content[0].columns[1].auto');
+      // Other keys stay refused.
+      withColumn({ auto: true, minWidth: 10 }, kind);
+      expect(pathOf(doc)).toBe('content[0].columns[1].minWidth');
+      withColumn({ auto: true, maxWidth: 10, max: 10 }, kind);
+      expect(pathOf(doc)).toBe('content[0].columns[1].max');
+    }
+  });
+
   it('takes whole numbers for keepLastRows and quietZone, within bounds', () => {
     const doc = base();
     for (const [value, ok] of [[0, true], [1000, true], [1.5, false], [1001, false], [1e9, false]] as const) {

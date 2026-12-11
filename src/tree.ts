@@ -27,7 +27,7 @@ export interface ParagraphStyle extends TextStyle {
   hyphenate?: boolean;
 }
 
-export type Column = ({ width: number } | { fr: number } | { auto: true }) & {
+export type Column = ({ width: number } | { fr: number } | { auto: true; maxWidth?: number }) & {
   align?: 'left' | 'right' | 'center';
 };
 

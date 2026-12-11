@@ -229,12 +229,16 @@ function columns(value: unknown, path: string): void {
   list.forEach((col, i) => {
     const p = `${path}[${i}]`;
     if (!isObject(col)) fail(p, 'must be an object');
-    const o = object(col, p, ['width', 'fr', 'auto', 'align']);
+    const o = object(col, p, ['width', 'fr', 'auto', 'maxWidth', 'align']);
     const kinds = ['width', 'fr', 'auto'].filter((k) => has(o, k));
     if (kinds.length !== 1) fail(p, 'must have exactly one of width, fr or auto');
     if (has(o, 'width')) length(o.width, join(p, 'width'));
     if (has(o, 'fr')) positive(o.fr, join(p, 'fr'), MAX_FR);
     if (has(o, 'auto') && o.auto !== true) fail(join(p, 'auto'), 'must be true');
+    if (has(o, 'maxWidth')) {
+      if (!has(o, 'auto')) fail(join(p, 'maxWidth'), 'is allowed only on an auto column');
+      length(o.maxWidth, join(p, 'maxWidth'));
+    }
     optional(o, 'align', p, (v, q) => oneOf(v, q, ALIGNS));
   });
 }
