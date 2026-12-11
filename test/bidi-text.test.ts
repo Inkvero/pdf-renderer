@@ -498,6 +498,19 @@ describe('what a paragraph with right-to-left text may hold', () => {
     }
   });
 
+  it('reports a character before a style, in the order of the inlines, as any paragraph', async () => {
+    // A character no font has, before an inline whose face is not registered (a paragraph without right-to-left text).
+    expect(await errorOf([paragraph(['a\u202d', text('x', { italic: true, weight: 600 })])])).toMatchObject({ code: 'MISSING_GLYPH', details: { char: 'U+202D' } });
+    // A character refused by rule, or one no font has, before a style change inside a word.
+    const styled = (last: string): Block => paragraph(['\u0628\u0628', text('\u0628', { weight: 700 }), `\u0628 ${last}`]);
+    expect(await errorOf([styled('\u202e')])).toMatchObject({ code: 'MISSING_GLYPH', details: { char: 'U+202E', reason: 'direction override' } });
+    expect(await errorOf([styled('\u0e01')])).toMatchObject({ code: 'MISSING_GLYPH', details: { char: 'U+0E01' } });
+    // A character refused by rule before an inline whose face is not registered.
+    expect(await errorOf([paragraph(['\u08be ', text('x', { italic: true, weight: 600 })])])).toMatchObject({ code: 'MISSING_GLYPH', details: { char: 'U+08BE', reason: 'joining not supported' } });
+    // An inline whose face is not registered, before a character no font has in a later inline.
+    expect(await errorOf([paragraph([text('\u05d3', { italic: true, weight: 600 }), ' \u0e01'])])).toMatchObject({ code: 'DOCUMENT_INVALID', details: { family: 'Inter', weight: 600, italic: true } });
+  });
+
   it('names the cell a refused character is in', async () => {
     const error = await errorOf([table({ columns: [{ width: 200 }], rows: [[paragraph(['\u05d3\u05d5\u05d3 \u202e'])]] })]);
     expectRefusedCharacter(error, 'content[0].rows[0][0]', 'U+202E', 'direction override');

@@ -5,8 +5,8 @@ import { RenderError } from '../errors.ts';
 import type { FontBook } from '../fonts.ts';
 import { multiply } from '../path.ts';
 import { qrRects } from '../qr.ts';
-import { bidiRuns } from '../text/bidi-runs.ts';
-import { needsBidi, splitByFace } from '../text/faces.ts';
+import { bidiRuns, firstMissing } from '../text/bidi-runs.ts';
+import { checkRightToLeft, needsBidi, splitByFace } from '../text/faces.ts';
 import { breakLines, MAX_LINE } from '../text/lines.ts';
 import type { TextBound } from '../text/lines.ts';
 import type { Run } from '../text/lines.ts';
@@ -354,19 +354,28 @@ function runsOf(block: TextBlock, ctx: LayoutContext, inlines: string): Run[] {
   };
   // A paragraph with right-to-left text is cut by its levels and scripts as well (see `bidiRuns`); every other
   // paragraph as it always was.
-  const styled = block.content.map((inline): Run => {
-    const style = typeof inline === 'object' && 'text' in inline ? resolveStyle(ctx.style, block, inline) : blockStyle;
-    const run = { face: faceOf(book, style), size: style.size, color: style.color, features: style.features, lang: style.lang };
-    if (typeof inline === 'object' && !('text' in inline)) return { ...run, text: '', token: 'pageNumber' in inline ? 'pageNumber' : 'pageCount' };
-    return { ...run, text: book.cleanText(typeof inline === 'string' ? inline : inline.text) };
-  });
-  if (needsBidi(styled.map((run) => run.text).join(''))) return bidiRuns(styled, book, ctx.path, inlines, ctx.checkpoint, pieceLimit);
-  return block.content.flatMap((inline): Run[] => {
+  const isToken = (inline: Inline): boolean => typeof inline === 'object' && !('text' in inline);
+  const texts = block.content.map((inline) => (typeof inline === 'string' ? book.cleanText(inline) : 'text' in inline ? book.cleanText(inline.text) : ''));
+  if (needsBidi(texts.join(''))) {
+    // The errors in the order of any paragraph: first a character refused by rule, then inline by inline its face
+    // and a character no font has; a style change inside a word (`bidiRuns`) after these.
+    checkRightToLeft(block.content.map((inline, i) => (isToken(inline) ? '000' : texts[i])).join(''), ctx.path, ctx.checkpoint);
+    const styled = block.content.map((inline, i): Run => {
+      const style = typeof inline === 'object' && 'text' in inline ? resolveStyle(ctx.style, block, inline) : blockStyle;
+      const run = { face: faceOf(book, style), size: style.size, color: style.color, features: style.features, lang: style.lang };
+      if (typeof inline === 'object' && !('text' in inline)) return { ...run, text: '', token: 'pageNumber' in inline ? 'pageNumber' : 'pageCount' };
+      const typed = { ...run, text: texts[i]! };
+      firstMissing([typed], [typed.text], book);
+      return typed;
+    });
+    return bidiRuns(styled, book, ctx.path, inlines, ctx.checkpoint, pieceLimit);
+  }
+  return block.content.flatMap((inline, i): Run[] => {
     const style = typeof inline === 'object' && 'text' in inline ? resolveStyle(ctx.style, block, inline) : blockStyle;
     const run = { face: faceOf(book, style), size: style.size, color: style.color, features: style.features, lang: style.lang };
     // A page token is never cut: its digits are drawn in the face of the run.
     if (typeof inline === 'object' && !('text' in inline)) return [{ ...run, text: '', token: 'pageNumber' in inline ? 'pageNumber' : 'pageCount' }];
-    const text = book.cleanText(typeof inline === 'string' ? inline : inline.text);
+    const text = texts[i]!;
     // Without fallback fonts the run is as it always was. With them, this is the one place a character
     // gets the face it is drawn in.
     if (book.chain(run.face).length === 1) return [{ ...run, text }];

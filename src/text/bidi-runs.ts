@@ -188,7 +188,7 @@ export function bidiRuns(typedRuns: Run[], book: FontBook, path: string, inlines
  * come from has: its run's face, or for a character a fallback face may supply (and Hebrew and Arabic), any
  * face of the run's chain. Returns when there is none.
  */
-const firstMissing = (runs: Run[], texts: string[], book: FontBook): void => {
+export const firstMissing = (runs: Run[], texts: string[], book: FontBook): void => {
   runs.forEach((run, r) => {
     if (run.token) return;
     const chain = book.chain(run.face);
