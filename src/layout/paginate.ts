@@ -7,7 +7,7 @@ import { runSteps } from '../guard.ts';
 import { TYPED_TOKEN } from '../text/lines.ts';
 import type { Band, DocumentNode } from '../tree.ts';
 import { EPSILON } from '../units.ts';
-import { avoidBreak, layoutBlock, layoutBlocks } from './blocks.ts';
+import { avoidBreak, layoutBlock, layoutBlocks, levelsOf } from './blocks.ts';
 import type { Fragment, LayoutContext, SplitFragment } from './blocks.ts';
 import { asLayoutArtifact, countItems, translate } from './items.ts';
 import type { Item, LaidOut, Page, TokenLine } from './items.ts';
@@ -254,6 +254,57 @@ export function* flow(
   }
 
   let i = 0;
+  /** Ordinary spacers given up by a kept run that was too tall only because of them, with their heights. */
+  const dropped = new Map<Fragment, number>();
+  /**
+   * Gives up `keepTogether: 'ifFits'` keeps of the run that fits on no page (the page and fragment `i`): the
+   * outermost one of each fragment, and as many more as change nothing on their own, so that at least one fragment
+   * gets its break back. The spacers the run gave up get their heights back, so what is no longer kept is laid out
+   * as unkept content. The page is laid out again from the first fragment that changed. False when no fragment of
+   * the run is kept that way.
+   */
+  const release = (): boolean => {
+    // The fragments of the run, each once: a table's repeated header rows stand at the index of their row.
+    const run = page.filter((placed) => placed.fragment === fragments[placed.index]).map((placed) => placed.index);
+    run.push(i);
+    const left = (held: NonNullable<Fragment['ifFits']>): number => levelsOf(held.kept) - held.released;
+    let fewest = Infinity;
+    for (const at of run) {
+      const held = fragments[at]!.ifFits;
+      if (held) fewest = Math.min(fewest, left(held));
+    }
+    if (fewest === Infinity) return false;
+    let from = Infinity;
+    for (const at of run) {
+      ctx.checkpoint();
+      const fragment = fragments[at]!;
+      const held = fragment.ifFits;
+      if (held) {
+        held.released += fewest;
+        if (left(held) === 0) {
+          fragment.ifFits = undefined;
+          fragment.breakBefore = held.breakBefore;
+          if (held.soft) fragment.soft = true;
+          else delete fragment.soft;
+          keepWithPrevious(fragments[at - 1], fragment);
+          from = Math.min(from, at);
+        }
+      }
+      const height = dropped.get(fragment);
+      if (height !== undefined) {
+        fragment.height = height;
+        dropped.delete(fragment);
+        from = Math.min(from, at);
+      }
+    }
+    // Everything before the first fragment that changed is placed as it was.
+    const at = page.findIndex((placed) => placed.index >= from);
+    if (at !== -1) {
+      i = page[at]!.index;
+      cut(at);
+    }
+    return true;
+  };
   /** Puts the first piece of row `i` in the row's place and the rest after it; the page ends with the piece. */
   const endPageWith = (parts: SplitFragment, placed?: { y: number }): void => {
     fragments[i] = parts.head;
@@ -324,7 +375,10 @@ export function* flow(
       const run = [...page.map((placed) => placed.fragment), fragment];
       const spacers = run.filter((f) => f.discardable && f.height > 0);
       if (spacers.length > 0 && heightWithout(run) <= bodyHeight + EPSILON) {
-        for (const spacer of spacers) spacer.height = 0;
+        for (const spacer of spacers) {
+          if (!dropped.has(spacer)) dropped.set(spacer, spacer.height);
+          spacer.height = 0;
+        }
         i = page[0]!.index;
         cut(0);
         continue;
@@ -344,13 +398,22 @@ export function* flow(
           newPage();
           continue;
         }
-        const forced = fragment.split(room, true);
+        let forced: SplitFragment | undefined;
+        try {
+          forced = fragment.split(room, true);
+        } catch (error) {
+          // No piece of the row fits below what it is kept with: a keep that holds only when it fits is given up.
+          if (error instanceof RenderError && error.code === 'LAYOUT_IMPOSSIBLE' && release()) continue;
+          throw error;
+        }
         if (forced) {
           endPageWith(forced, { y });
           continue;
         }
         // Nothing of the row can be cut off (it has no content): it fails as a row that is never split.
       }
+      // Content kept together only when it fits on a page does not fit with what it is kept with.
+      if (release()) continue;
       // A line a table repeats above its rows takes no room and is not what failed to fit.
       const first = (page.find((placed) => isContent(placed) && !(placed.glued && placed.height === 0)) ?? page.find(isContent)!).fragment;
       throw impossible('content kept together is taller than the page body', first.keepPath ?? first.path);

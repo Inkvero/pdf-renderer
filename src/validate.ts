@@ -147,8 +147,8 @@ function bool(value: unknown, path: string): boolean {
   return value;
 }
 
-function oneOf(value: unknown, path: string, allowed: readonly (string | number)[]): void {
-  if (!allowed.includes(value as string | number)) {
+function oneOf(value: unknown, path: string, allowed: readonly (string | number | boolean)[]): void {
+  if (!allowed.includes(value as string | number | boolean)) {
     fail(path, `must be one of ${allowed.map((a) => JSON.stringify(a)).join(', ')}`);
   }
 }
@@ -267,7 +267,7 @@ function textOnly(value: unknown, path: string, enclosing: Enclosing): void {
   if (block.type !== 'group') {
     fail(path, 'a cell of a table with splitRows may hold only paragraphs, headings and groups of them');
   }
-  if (block.keepTogether === true || block.keepWithNext === true) {
+  if (block.keepTogether === true || block.keepTogether === 'ifFits' || block.keepWithNext === true) {
     fail(path, 'a group in a cell of a table with splitRows may not set keepTogether or keepWithNext');
   }
   block.content.forEach((child, i) => textOnly(child, `${join(path, 'content')}[${i}]`, enclosing));
@@ -447,9 +447,9 @@ function blockFields(value: Obj, path: string, enclosing: Enclosing, inCell: boo
     }
     case 'group': {
       const o = object(value, path, ['type', 'content', 'keepTogether', 'keepWithNext']);
-      const inside: Within = o.keepTogether === true ? { ...within, kept: true } : within;
+      const inside: Within = o.keepTogether === true || o.keepTogether === 'ifFits' ? { ...within, kept: true } : within;
       blocks(required(o, 'content', path), join(path, 'content'), enclosing, inCell, inside);
-      optional(o, 'keepTogether', path, bool);
+      optional(o, 'keepTogether', path, (v, p) => oneOf(v, p, [true, false, 'ifFits']));
       optional(o, 'keepWithNext', path, bool);
       if (o.keepWithNext === true && endsWithSplitTable(o)) {
         fail(path, 'a group with keepWithNext may not end with a table with splitRows');

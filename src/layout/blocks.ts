@@ -50,6 +50,12 @@ export interface Fragment {
    * page and the fragment before it carries the same array, these are placed above it first.
    */
   repeat?: Fragment[];
+  /**
+   * Set while groups with `keepTogether: 'ifFits'` keep this fragment: the innermost of them (the ones around it
+   * keep the fragment too), how many of them pagination has given up, outermost first, and how the fragment broke
+   * before they kept it, which it gets back with the last one.
+   */
+  ifFits?: { kept: Kept; released: number; breakBefore: Fragment['breakBefore']; soft?: true };
   /** Named instead of `path` when a run of fragments kept together from this one fits on no page. */
   keepPath?: string;
   /**
@@ -328,7 +334,7 @@ function refuseLongLine(runs: Run[], path: string): void {
 }
 
 /** Marks a fragment `avoid` for a keep; a forced break stays forced. */
-export const avoidBreak = (fragment: Fragment): void => {
+export const avoidBreak = (fragment: Pick<Fragment, 'breakBefore' | 'soft'>): void => {
   if (fragment.breakBefore === 'forced') return;
   fragment.breakBefore = 'avoid';
   delete fragment.soft;
@@ -483,12 +489,211 @@ function layoutText(block: TextBlock, width: number, ctx: LayoutContext, inlines
 
 /** A group adds no tag; it can keep its content together and with what follows. */
 function layoutGroup(block: Extract<Block, { type: 'group' }>, width: number, ctx: LayoutContext): Fragment[] {
-  const fragments = layoutBlocks(block.content, width, ctx, `${ctx.path}.content`);
-  if (block.keepTogether) fragments.slice(1).forEach(avoidBreak);
+  const { fragments, fits } = layoutStacked(block.content, width, ctx, block.keepTogether === 'ifFits', false);
+  if (block.keepTogether === true) {
+    for (let k = 1; k < fragments.length; k += 1) {
+      const fragment = fragments[k]!;
+      avoidBreak(fragment);
+      // Giving up a keep inside this one leaves the fragment kept by this one.
+      if (fragment.ifFits) avoidBreak(fragment.ifFits);
+    }
+  } else if (block.keepTogether === 'ifFits' && fits) {
+    const kept: Kept = {};
+    for (const inner of keptIn.get(fragments) ?? []) inner.around = kept;
+    keptIn.set(fragments, [kept]);
+    // A fragment kept by a group inside this one is kept by this one through that group: only the others are
+    // looked at.
+    for (const part of loose.get(fragments) ?? [fragments]) {
+      for (const fragment of part) {
+        if (fragment === fragments[0] || fragment.ifFits) continue;
+        fragment.ifFits = { kept, released: 0, breakBefore: fragment.breakBefore, ...(fragment.soft ? { soft: true as const } : {}) };
+        avoidBreak(fragment);
+      }
+    }
+    loose.set(fragments, [fragments.slice(0, 1)]);
+  }
   const last = fragments[fragments.length - 1];
   // A row that may be split is never kept with what follows: it is cut where it does not fit.
   if (block.keepWithNext && last && !last.split) last.keepWithNext = true;
   return fragments;
+}
+
+/**
+ * How fragments stack on an empty page, without looking at each of them again: the lowest bottom of the part
+ * before the first forced break (from the top of its first content; -Infinity when it has none), its last content
+ * and the top of that, and after a forced break the same for the last part. Added up from the stacks of the parts
+ * inside, these are near the values pagination adds up piece by piece, not equal to them (sums in another order
+ * round differently), so they decide only what is clear by more than `FIT_MARGIN`: `tooTall` when a part is
+ * clearly taller than the page body, `near` when a bottom comes within the margin of it.
+ */
+type Stack = 'tooTall' | { reach: number; last?: Fragment; lastY: number; tail?: { last?: Fragment; lastY: number }; near: boolean };
+
+/**
+ * How far from the edge of the page body a stack decides whether fragments fit. The stack and the walk add up
+ * the same non-negative heights and gaps, each in its own order; two sums of `n` such terms differ by at most
+ * about `2 n` units in the last place of their total, which is below 2e-12 pt for each term on a page body of at
+ * most 14,400 pt. Telling a fit apart by 1e-3 pt would need some 10^9 terms in one group, far beyond what a render
+ * can lay out.
+ */
+const FIT_MARGIN = 1e-3;
+
+/** The stack of the fragments of a group or section that holds a group with `keepTogether: 'ifFits'`. */
+const stacks = new WeakMap<Fragment[], Stack>();
+
+/** Where a walk of fragments ends: its last content and the top of that, or `tooTall` when it passed the page body. */
+type Walk = 'tooTall' | { last?: Fragment; lastY: number };
+
+/** The walks of fragments of groups with `keepTogether: 'ifFits'` that were walked, from the top of an empty page. */
+const walks = new WeakMap<Fragment[], Walk>();
+
+/**
+ * Sees every decision of a group with `keepTogether: 'ifFits'` whether it fits, with the group's fragments.
+ * @internal For tests.
+ */
+export const fitDecisions: { observe?: (fragments: Fragment[], fits: boolean) => void } = {};
+
+/** A group with `keepTogether: 'ifFits'` that fits on a page and so keeps its fragments, and the next such group around it. */
+export interface Kept {
+  around?: Kept;
+  levels?: number;
+}
+
+/** The outermost groups with `keepTogether: 'ifFits'` that keep fragments of a group or section. */
+const keptIn = new WeakMap<Fragment[], Kept[]>();
+
+/** For a group or section with fragments in `keptIn`: its fragments that no such group keeps, in pieces. */
+const loose = new WeakMap<Fragment[], Fragment[][]>();
+
+/** How many groups with `keepTogether: 'ifFits'` keep the fragments `kept` keeps: it and the ones around it. */
+export const levelsOf = (kept: Kept): number => (kept.levels ??= 1 + (kept.around ? levelsOf(kept.around) : 0));
+
+/**
+ * Lays out the blocks of a group or section. For a group with `keepTogether: 'ifFits'`, and for one that holds
+ * such a group, also notes how the fragments stack, from the stacks of the blocks noted before, and which groups
+ * keep them: so each fragment is looked at once and kept once, however deep the groups. With `ifFits`, decides
+ * whether the fragments fit in the page body exactly as pagination would place them from the top of an empty
+ * page: from the stack where it is clear, otherwise by walking the fragments. A section starts a page, so its
+ * stack starts with a forced break when it has fragments.
+ */
+function layoutStacked(blocks: Block[], width: number, ctx: LayoutContext, ifFits: boolean, section: boolean): { fragments: Fragment[]; fits: boolean } {
+  const parts = blocks.map((block, index) => layoutBlock(block, width, { ...ctx, path: `${ctx.path}.content[${index}]` }));
+  const fragments = parts.flat();
+  if (parts.some((part) => keptIn.has(part))) {
+    keptIn.set(fragments, parts.flatMap((part) => keptIn.get(part) ?? []));
+    loose.set(fragments, parts.flatMap((part) => loose.get(part) ?? [part]));
+  }
+  const room = ctx.pageBody;
+  if (room === undefined || !(ifFits || parts.some((part) => stacks.has(part)))) return { fragments, fits: true };
+  const stack = stackOf(parts, room, ctx, section && fragments.length > 0);
+  stacks.set(fragments, stack);
+  if (!ifFits) return { fragments, fits: true };
+  let fits: boolean;
+  if (stack === 'tooTall') fits = false;
+  else if (!stack.near) fits = true;
+  else {
+    const walk = walkOf(parts, room, ctx);
+    walks.set(fragments, walk);
+    fits = walk !== 'tooTall';
+  }
+  fitDecisions.observe?.(fragments, fits);
+  return { fragments, fits };
+}
+
+/**
+ * The stack of fragments as pagination places them from the top of an empty page: the gap after each content but
+ * the last, no ordinary spacers, each part between forced breaks on a page of its own. Stops at the first part
+ * that is clearly taller than the page body.
+ */
+function stackOf(parts: Fragment[][], room: number, ctx: LayoutContext, startsPage: boolean): Stack {
+  let reach = -Infinity;
+  let near = false;
+  let forced = startsPage;
+  let head: { last?: Fragment; lastY: number } = { lastY: 0 };
+  // The last fragment that takes space or draws something, and its top: the next one goes below its gap.
+  let last: Fragment | undefined;
+  let lastY = 0;
+  /** Whether a bottom is not clearly below the page body; notes it while in the first part. */
+  const fits = (bottom: number): boolean => {
+    if (bottom > room + EPSILON + FIT_MARGIN) return false;
+    if (bottom > room + EPSILON - FIT_MARGIN) near = true;
+    if (!forced) reach = Math.max(reach, bottom);
+    return true;
+  };
+  const breakHere = (): void => {
+    if (!forced) head = { ...(last ? { last } : {}), lastY };
+    forced = true;
+  };
+  for (const part of parts) {
+    ctx.checkpoint();
+    const known = stacks.get(part);
+    if (known === 'tooTall') return 'tooTall';
+    if (known) {
+      if (known.near) near = true;
+      const y = last ? lastY + last.height + last.spaceAfter : 0;
+      if (!fits(y + known.reach)) return 'tooTall';
+      if (known.last) {
+        last = known.last;
+        lastY = y + known.lastY;
+      }
+      if (known.tail) {
+        breakHere();
+        last = known.tail.last;
+        lastY = known.tail.lastY;
+      }
+      continue;
+    }
+    for (const fragment of part) {
+      ctx.checkpoint();
+      if (fragment.breakBefore === 'forced') {
+        breakHere();
+        last = undefined;
+      }
+      if (fragment.discardable) continue;
+      const y = last ? lastY + last.height + last.spaceAfter : 0;
+      if (!fits(y + fragment.height)) return 'tooTall';
+      if (fragment.height > 0 || fragment.items.length > 0) {
+        last = fragment;
+        lastY = y;
+      }
+    }
+  }
+  const end = { ...(last ? { last } : {}), lastY };
+  return forced ? { reach, ...head, tail: end, near } : { reach, ...end, near };
+}
+
+/**
+ * Walks fragments one by one, added up exactly as pagination adds them when it places them from the top of an
+ * empty page: the gap after each content, no ordinary spacers, each part between forced breaks on its own. A part
+ * walked before is taken as it ended when the walk reaches it with nothing above it on the page: from there the
+ * sums are the same. Stops at the first fragment that passes the page body.
+ */
+function walkOf(parts: Fragment[][], room: number, ctx: LayoutContext): Walk {
+  let last: Fragment | undefined;
+  let lastY = 0;
+  for (const part of parts) {
+    ctx.checkpoint();
+    const known = last === undefined ? walks.get(part) : undefined;
+    if (known === 'tooTall') return 'tooTall';
+    if (known) {
+      if (known.last) {
+        last = known.last;
+        lastY = known.lastY;
+      }
+      continue;
+    }
+    for (const fragment of part) {
+      ctx.checkpoint();
+      if (fragment.breakBefore === 'forced') last = undefined;
+      if (fragment.discardable) continue;
+      const y = last ? lastY + last.height + last.spaceAfter : 0;
+      if (y + fragment.height > room + EPSILON) return 'tooTall';
+      if (fragment.height > 0 || fragment.items.length > 0) {
+        last = fragment;
+        lastY = y;
+      }
+    }
+  }
+  return { ...(last ? { last } : {}), lastY };
 }
 
 /** A section starts a page and is tagged `Sect`, with its language when it sets another one. */
@@ -501,7 +706,7 @@ function layoutSection(block: Extract<Block, { type: 'section' }>, width: number
       (id ??= ctx.newTag('Sect', outer.id(), block.lang !== undefined && block.lang !== outer.lang ? { lang: block.lang } : {})),
   };
   const style = block.lang !== undefined ? { ...ctx.style, lang: block.lang } : ctx.style;
-  const fragments = layoutBlocks(block.content, width, { ...ctx, parent, style }, `${ctx.path}.content`);
+  const { fragments } = layoutStacked(block.content, width, { ...ctx, parent, style }, false, true);
   const first = fragments[0];
   if (first) {
     first.breakBefore = 'forced';
