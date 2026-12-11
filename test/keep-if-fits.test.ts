@@ -473,76 +473,95 @@ describe("keepTogether: 'ifFits', time limit, abort and work", () => {
 });
 
 describe("keepTogether: 'ifFits', cost", () => {
-  /** Processor time of `fn` in milliseconds: less moved by other work on the machine than the clock. */
-  const cost = async (fn: () => Promise<unknown>): Promise<number> => {
-    const started = process.cpuUsage();
-    await fn();
-    const used = process.cpuUsage(started);
-    return (used.user + used.system) / 1_000;
-  };
-  /** The best of `runs` measurements of each, taken in turns, so load on the machine hits both alike. */
-  const best = async (a: () => Promise<unknown>, b: () => Promise<unknown>, runs: number): Promise<[number, number]> => {
-    await cost(a);
-    await cost(b);
-    const times: [number[], number[]] = [[], []];
-    for (let run = 0; run < runs; run += 1) {
-      times[0].push(await cost(a));
-      times[1].push(await cost(b));
+  // Counted, not timed: the checkpoints of a layout, one per block, per piece placed, per page, and one per block
+  // and piece looked at to decide whether a group fits or to give up its keep. Time ratios on a shared machine
+  // fail by chance; the counts are the same on every run.
+  const checks = (content: Block[], page: Partial<PageSetup> = {}, maxPages = Infinity): { count: number; error?: string } => {
+    const doc = validateDocument(documentOf(content, page));
+    let count = 0;
+    try {
+      paginate(doc, createLayoutContext(doc, book, { checkpoint: () => (count += 1) }), { maxPages });
+    } catch (error) {
+      return { count, error: (error as RenderError).code };
     }
-    return [Math.min(...times[0]), Math.min(...times[1])];
+    return { count };
   };
-  const refused = (document: DocumentNode) => async (): Promise<void> => {
-    await expect(render(document, { fonts })).rejects.toMatchObject({ code: 'LIMIT_EXCEEDED', details: { limit: 'maxPages' } });
-  };
+  const keepOf = (keep: Keep | undefined) => (keep === undefined ? {} : { keepTogether: keep });
+  /** `pieces` kept spacers of no height and 10 lines: exactly one page body of 10 lines. */
+  const inner = (pieces: number, keep: Keep | undefined): Block =>
+    group([...Array.from({ length: pieces }, () => spacer(0, { keep: true })), ...fillers(10, 'Deep')], keepOf(keep));
 
-  it('stops a group of 100,000 lines at the page limit in at most 1.2 times the same content unkept', { timeout: 300_000 }, async () => {
+  it('stops a group of 100,000 lines at the page limit with exactly the work of the same content unkept', () => {
     const answer = paragraph([Array.from({ length: 100_000 }, (_, i) => `w${i}`).join('\n')]);
-    const content = (keep: Keep | undefined): DocumentNode => documentOf([group([paragraph(['Label']), answer], keep === undefined ? {} : { keepTogether: keep })], { height: 842 });
-    const [ifFits, unkept] = await best(refused(content('ifFits')), refused(content(undefined)), 5);
-    console.log(`100,000 lines to the page limit: 'ifFits' ${ifFits.toFixed(1)} ms, unkept ${unkept.toFixed(1)} ms of processor time`);
-    expect(ifFits).toBeLessThanOrEqual(unkept * 1.2);
+    const content = (keep: Keep | undefined): Block[] => [group([paragraph(['Label']), answer], keepOf(keep))];
+    const kept = checks(content('ifFits'), { height: 842 }, 200);
+    expect(kept.error).toBe('LIMIT_EXCEEDED');
+    // Line breaking stops at the page limit before any group is decided: not one check more.
+    expect(kept).toEqual(checks(content(undefined), { height: 842 }, 200));
   });
 
-  it("renders a long form of kept fields with 'ifFits' in at most 1.5 times true", { timeout: 300_000 }, async () => {
-    const form = (keep: Keep): DocumentNode =>
-      documentOf(
-        Array.from({ length: 400 }, (_, i) =>
-          group([group([paragraph([`Field ${i + 1}`], { weight: 700 })], { keepWithNext: true }), lines(`Answer ${i + 1}.`, 1 + (i % 7)), spacer(6)], { keepTogether: keep }),
-        ),
-        { height: 842, width: 595 },
+  it("lays out a long form of kept fields with 'ifFits' with at most two checks more per block and piece than true, and the same bytes", { timeout: 120_000 }, async () => {
+    const form = (keep: Keep): Block[] =>
+      Array.from({ length: 400 }, (_, i) =>
+        group([group([paragraph([`Field ${i + 1}`], { weight: 700 })], { keepWithNext: true }), lines(`Answer ${i + 1}.`, 1 + (i % 7)), spacer(6)], { keepTogether: keep }),
       );
-    const run = (document: DocumentNode) => () => render(document, { fonts, limits: { maxPages: 2_000 } });
-    const [ifFits, hard] = await best(run(form('ifFits')), run(form(true)), 5);
-    console.log(`a form of 400 kept fields: 'ifFits' ${ifFits.toFixed(1)} ms, true ${hard.toFixed(1)} ms of processor time`);
-    expect(ifFits).toBeLessThanOrEqual(hard * 1.5);
-    expect((await render(form('ifFits'), { fonts })).pdf).toEqual((await render(form(true), { fonts })).pdf);
+    const page = { height: 842, width: 595 };
+    // Each field is a label, its answer lines and a spacer: the decision of each group looks at each of its blocks
+    // and pieces once.
+    const pieces = Array.from({ length: 400 }, (_, i) => 3 + (i % 7)).reduce((sum, n) => sum + n, 0);
+    const extra = checks(form('ifFits'), page).count - checks(form(true), page).count;
+    expect(extra).toBeGreaterThan(0);
+    expect(extra).toBeLessThanOrEqual(2 * pieces);
+    expect((await render(documentOf(form('ifFits'), page), { fonts })).pdf).toEqual((await render(documentOf(form(true), page), { fonts })).pdf);
   });
 
-  it("renders 62 nested groups around 30,000 pieces of no height in at most 3 times the same content unkept", { timeout: 120_000 }, async () => {
-    const inner = (): Block => group([...Array.from({ length: 30_000 }, () => spacer(0, { keep: true })), ...fillers(10, 'Deep')]);
-    const content = (keep: Keep | undefined): DocumentNode => {
-      let block = inner();
-      for (let level = 0; level < 62; level += 1) block = group([block], keep === undefined ? {} : { keepTogether: keep });
-      return documentOf([paragraph(['Before']), heading(2, ['Title'], { lineHeight: 14 }), block], { height: 180 });
+  it('decides 31 and 62 nested groups around 10,000 and 30,000 pieces of no height with work linear in the pieces, not in the levels', () => {
+    const content = (levels: number, pieces: number, keep: Keep | undefined): Block[] => {
+      let block = inner(pieces, undefined);
+      for (let level = 0; level < levels; level += 1) block = group([block], keepOf(keep));
+      return [paragraph(['Before']), heading(2, ['Title'], { lineHeight: 14 }), block];
     };
-    const run = (document: DocumentNode) => () => render(document, { fonts });
-    const [ifFits, unkept] = await best(run(content('ifFits')), run(content(undefined)), 5);
-    console.log(`62 levels around 30,000 pieces: 'ifFits' ${ifFits.toFixed(1)} ms, unkept ${unkept.toFixed(1)} ms of processor time`);
-    expect(ifFits).toBeLessThanOrEqual(unkept * 3);
+    const extra = (levels: number, pieces: number): number => checks(content(levels, pieces, 'ifFits'), { height: 180 }).count - checks(content(levels, pieces, undefined), { height: 180 }).count;
+    for (const levels of [31, 62]) {
+      for (const pieces of [10_000, 30_000]) {
+        // Every level holds the same blocks: the innermost decision looks at each block and piece once, each level
+        // around it at its one block; the release looks at each piece once and lays the page out once more.
+        // At most five checks per piece, a few per level, and a constant.
+        expect(extra(levels, pieces), `${levels} levels, ${pieces} pieces`).toBeLessThanOrEqual(5 * (pieces + 10) + 4 * levels + 200);
+      }
+    }
+    // The same work for 31 and 62 levels, three times the work for three times the pieces.
+    expect(extra(62, 30_000) - extra(31, 30_000)).toBeLessThanOrEqual(4 * 31);
+    expect(extra(62, 30_000)).toBeLessThanOrEqual(3.05 * extra(62, 10_000));
   });
 
-  it('renders 62 nested groups at the edge of the page body, each walked, in at most 3 times the same content unkept', { timeout: 300_000 }, async () => {
+  it('walks each of 31 and 62 nested groups at the edge of the page body once, around 10,000 and 30,000 pieces', () => {
     // Each level adds a kept spacer of 1e-7 pt before the levels inside it, and the content is exactly one page
-    // body high: no level is clear from its stack, every level walks its fragments once.
-    const content = (keep: Keep | undefined): DocumentNode => {
-      let block: Block = group([...Array.from({ length: 30_000 }, () => spacer(0, { keep: true })), ...fillers(10, 'Deep')], keep === undefined ? {} : { keepTogether: keep });
-      for (let level = 0; level < 62; level += 1) block = group([spacer(1e-7, { keep: true }), block], keep === undefined ? {} : { keepTogether: keep });
-      return documentOf([paragraph(['Before']), block], { height: 180 });
+    // body high: no level is clear from its stack, so every level walks its own fragments, once.
+    const content = (levels: number, pieces: number, keep: Keep | undefined): Block[] => {
+      let block = inner(pieces, keep);
+      for (let level = 0; level < levels; level += 1) block = group([spacer(1e-7, { keep: true }), block], keepOf(keep));
+      return [paragraph(['Before']), block];
     };
-    const run = (document: DocumentNode) => () => render(document, { fonts });
-    const [ifFits, unkept] = await best(run(content('ifFits')), run(content(undefined)), 5);
-    console.log(`62 levels at the edge around 30,000 pieces: 'ifFits' ${ifFits.toFixed(1)} ms, unkept ${unkept.toFixed(1)} ms of processor time`);
-    expect(ifFits).toBeLessThanOrEqual(unkept * 3);
+    const extra = (levels: number, pieces: number): number => checks(content(levels, pieces, 'ifFits'), { height: 180 }).count - checks(content(levels, pieces, undefined), { height: 180 }).count;
+    const counted = new Map<string, number>();
+    for (const levels of [31, 62]) {
+      for (const pieces of [10_000, 30_000]) {
+        const work = extra(levels, pieces);
+        counted.set(`${levels}:${pieces}`, work);
+        // The levels + 1 groups walk once each: a group's walk checks each of its pieces, each of its blocks and
+        // each part, at most pieces + 2 * levels + 30 checks. On top come at most five passes over the pieces: the
+        // innermost stack looks at each block and each piece, the keeps are marked, given up, and the page is laid
+        // out again.
+        expect(work, `${levels} levels, ${pieces} pieces`).toBeLessThanOrEqual((levels + 6) * (pieces + 2 * levels + 30));
+        // And every level does walk: no fewer than one check per piece and level.
+        expect(work).toBeGreaterThanOrEqual(levels * pieces);
+      }
+    }
+    // Linear in the pieces at a given depth, and in the levels at a given number of pieces.
+    expect(counted.get('62:30000')!).toBeLessThanOrEqual(3.05 * counted.get('62:10000')!);
+    expect(counted.get('31:30000')!).toBeLessThanOrEqual(3.05 * counted.get('31:10000')!);
+    expect(counted.get('62:30000')!).toBeLessThanOrEqual((68 / 37) * 1.02 * counted.get('31:30000')!);
   });
 
   it('stops a render with many groups at its time limit and on an abort', { timeout: 60_000 }, async () => {
