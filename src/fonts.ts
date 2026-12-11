@@ -3,7 +3,7 @@
 
 import * as fontkit from 'fontkit';
 import type { Font } from 'fontkit';
-import { RenderError } from './errors.ts';
+import { refuseCharacter, RenderError } from './errors.ts';
 
 export interface FontInput {
   family: string;
@@ -39,6 +39,23 @@ const NEVER_DRAWN_CHAR = new RegExp(`[${[...NEVER_DRAWN].map((codePoint) => `\\u
  * them. Only these two; the other variation selectors are characters like any other.
  */
 const PRESENTATION_SELECTOR = /[\ufe0e\ufe0f]/;
+/**
+ * The private-use characters, as the Unicode standard names them: U+E000 to U+F8FF and planes 15 and 16 but
+ * for their last two code points, which are noncharacters. Exactly these three ranges.
+ */
+const PRIVATE_USE: readonly (readonly [number, number])[] = [
+  [0xe000, 0xf8ff],
+  [0xf0000, 0xffffd],
+  [0x100000, 0x10fffd],
+];
+/**
+ * Whether the code point is a private-use character. It has no meaning but what a font gives it, and a PDF/A
+ * file that draws one without a replacement text fails validation, so one in text that is drawn is refused,
+ * whatever glyphs the fonts have for it.
+ */
+const isPrivateUse = (codePoint: number): boolean =>
+  // Most text is below the first range: one comparison for it.
+  codePoint >= 0xe000 && PRIVATE_USE.some(([from, to]) => codePoint >= from && codePoint <= to);
 /** Tab, carriage return or another control character below U+0020 except newline: what `cleanText` changes. */
 // oxlint-disable-next-line no-control-regex -- control characters are exactly what it looks for
 const CONTROL_CHAR = /[\u0000-\u0009\u000b-\u001f]/;
@@ -291,11 +308,15 @@ export class FontBook {
     return out;
   }
 
-  /** Throws MISSING_GLYPH for the first character the face has no glyph for. */
+  /**
+   * Throws MISSING_GLYPH for the first character that is a private-use character (with `reason: 'private
+   * use'`, whether or not the face has a glyph for it) or that the face has no glyph for.
+   */
   assertGlyphs(face: Face, text: string): void {
     for (const ch of text) {
       const codePoint = ch.codePointAt(0) as number;
       if (NEVER_DRAWN.has(codePoint)) continue;
+      if (isPrivateUse(codePoint)) throw refuseCharacter({ font: face.key }, codePoint, 'private use');
       if ((face._font as Font).glyphForCodePoint(codePoint).id === 0) {
         const hex = codePoint.toString(16).toUpperCase().padStart(4, '0');
         throw new RenderError(

@@ -72,8 +72,20 @@ describe('FontBook', () => {
     expect(error.details).toEqual({ char: 'U+1F600', font: 'Inter-400-normal' });
   });
 
+  it('refuses a private-use character by rule, whether or not the face has a glyph for it', () => {
+    // Inter has a glyph for U+E088 and none for U+F8FF.
+    expect(book.has(regular, 0xe088)).toBe(true);
+    const error = catchError(() => book.assertGlyphs(regular, 'ab\u{e088}c\u{1F600}'));
+    expect(error.code).toBe('MISSING_GLYPH');
+    expect(error.details).toEqual({ char: 'U+E088', font: 'Inter-400-normal', reason: 'private use' });
+    expect(error.message).toBe('Font Inter-400-normal: the character U+E088 is not drawn (private use)');
+    expect(catchError(() => book.assertGlyphs(regular, '\u{f8ff}')).details).toEqual({ char: 'U+F8FF', font: 'Inter-400-normal', reason: 'private use' });
+    // The first of the two in the text is named.
+    expect(catchError(() => book.assertGlyphs(regular, 'a\u{1F600}\u{e088}')).details).toEqual({ char: 'U+1F600', font: 'Inter-400-normal' });
+  });
+
   it('pads short code points to four hex digits', () => {
-    const error = catchError(() => book.assertGlyphs(regular, '͸'));
+    const error = catchError(() => book.assertGlyphs(regular, '\u{378}'));
     expect(error.details['char']).toBe('U+0378');
   });
 

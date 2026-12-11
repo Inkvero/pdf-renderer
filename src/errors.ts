@@ -23,12 +23,23 @@ export type RenderErrorCode =
  */
 export type RefusedFeature = 'filter' | 'text' | 'blend-mode';
 
+/**
+ * Why a character that is drawn is refused by rule, in `details.reason` of a `MISSING_GLYPH`, whatever glyphs
+ * the fonts have: a fixed list.
+ * - `private use`: a private-use character (U+E000 to U+F8FF, U+F0000 to U+FFFFD, U+100000 to U+10FFFD),
+ *   which has no meaning but what a font gives it and which a PDF/A file may not draw without a replacement text.
+ *
+ * A `MISSING_GLYPH` without `reason` is a character that no font used for it has.
+ */
+export type CharacterRefusal = 'private use';
+
 /** The error thrown for every problem the renderer reports. */
 export class RenderError extends Error {
   readonly code: RenderErrorCode;
   /**
    * Extra context, for example `{ path: 'content[3].rows[0]' }` or `{ asset: 'logo', reason: '...' }`. An SVG
-   * refused for a filter, live text or a blend mode also has `feature` (see `RefusedFeature`).
+   * refused for a filter, live text or a blend mode also has `feature` (see `RefusedFeature`); a character
+   * refused by rule has `char`, `font` and `reason` (see `CharacterRefusal`).
    */
   readonly details: Record<string, unknown> & { feature?: RefusedFeature };
 
@@ -38,4 +49,14 @@ export class RenderError extends Error {
     this.code = code;
     this.details = details as RenderError['details'];
   }
+}
+
+/**
+ * The one way a character is refused by rule: `MISSING_GLYPH`, as for a character no font has, with `details`
+ * the place (`font`, the face of the text, or `path`), `char` as `U+XXXX` and `reason`.
+ */
+export function refuseCharacter(place: { font: string } | { path: string }, codePoint: number, reason: CharacterRefusal): RenderError {
+  const char = `U+${codePoint.toString(16).toUpperCase().padStart(4, '0')}`;
+  const where = 'path' in place ? place.path : `Font ${place.font}`;
+  return new RenderError('MISSING_GLYPH', `${where}: the character ${char} is not drawn (${reason})`, { ...place, char, reason });
 }
