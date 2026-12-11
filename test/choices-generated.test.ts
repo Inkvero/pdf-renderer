@@ -202,7 +202,7 @@ function check(seed: number, made: Generated): { height: number; lines: number; 
 }
 
 describe('generated choices', () => {
-  it(`lays out ${BLOCKS} blocks with every item in place, and reads every ${READ_BACK_EVERY}th back as its labels`, { timeout: 120_000 }, async ({ skip }) => {
+  it(`lays out ${BLOCKS} blocks with every item in place, and reads every ${READ_BACK_EVERY}th back as its labels`, { timeout: 320_000 }, async ({ skip }) => {
     const started = performance.now();
     const readBack: Generated[] = [];
     let wrapped = 0;

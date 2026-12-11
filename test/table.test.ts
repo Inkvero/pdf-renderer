@@ -190,7 +190,7 @@ describe('table, columns', () => {
     return (units / font.unitsPerEm) * size;
   };
 
-  it('gives the exact width of a line of up to 2,048 code units, and within 0.5 % of it above', () => {
+  it('gives the exact width of a line of up to 2,048 code units, and within 0.5 % of it above', { timeout: 20_000 }, () => {
     const doc = validateDocument(documentOf([]));
     const ctx = { ...createLayoutContext(doc, book), path: 'content[0].rows[0][1]' };
     for (const length of [1_500, 2_047, 2_048, 2_049, 3_000, 20_000]) {

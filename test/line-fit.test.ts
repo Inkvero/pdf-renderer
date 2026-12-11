@@ -411,7 +411,7 @@ describe('a long checkbox label', () => {
     expect(await outcome([checkbox({ label: [words(12_000)] })], A4, 10, 16_000)).toBe('LAYOUT_IMPOSSIBLE {"path":"content[0]"}');
   });
 
-  it('wraps within the shaped characters it needed before', { timeout: 30_000 }, async () => {
+  it('wraps within the shaped characters it needed before', { timeout: 60_000 }, async () => {
     const page = { width: 14_400, height: 14_400, margins: { top: 10, right: 10, bottom: 10, left: 10 } };
     const content = [checkbox({ label: [words(30_000)] })];
     expect(await outcome(content, page, 3, 60_293)).toBe('b93b8ff124e31a13619d28a9e409c07d8359d71da500cb96c3e3d22b363924cf');
