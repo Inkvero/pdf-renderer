@@ -50,6 +50,7 @@ These cannot be changed:
 | Words of at most 100 characters are hyphenated; longer ones are cut at the line width | none |
 | A paragraph with [right-to-left text](document-tree.md#right-to-left-text) has at most 65,536 UTF-16 code units | `LIMIT_EXCEEDED`, `{ limit: 'maxBidiParagraphLength', value: 65536 }` |
 | Isolates and embeddings in such a paragraph are nested at most 16 deep, together | `LIMIT_EXCEEDED`, `{ limit: 'maxBidiNesting', value: 16 }` |
+| Such a paragraph opens at most 1,024 isolates and embeddings, together (LRE, RLE, LRI, RLI and FSI; a closing PDF or PDI opens nothing), counted over the whole text of the paragraph, heading or cell, before its order is computed. The time of that computation grows with the number of isolates: at this bound and 65,536 code units it took 8 ms (at most 30 ms, the first time in a process) on an Apple M1, as for text without them | `LIMIT_EXCEEDED`, `{ limit: 'maxBidiInitiators', value: 1024 }` |
 
 ## Time limit and abort
 

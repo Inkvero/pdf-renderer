@@ -172,17 +172,33 @@ export function bidiRuns(runs: Run[], book: FontBook, path: string, checkpoint: 
     offset += text.length;
   });
 
-  // Joining across a change of style inside an Arabic word.
-  for (let p = 1; p < pieces.length; p += 1) {
+  // Joining across a cut inside an Arabic word (a change of style, or of face for a mark). The context of a piece
+  // on each side comes from the nearest piece at the same level, in Arabic, that holds a character taking part
+  // in joining; pieces of transparent characters only (marks, characters the shaper never sees) are looked
+  // through. A piece of transparent characters only gets the joins on both sides when the join passes through
+  // it, so that its marks are shaped on the joined form.
+  const arabic = (k: number): boolean => k >= 0 && k < pieces.length && !pieces[k]!.token && pieces[k]!.shaping!.script === 'arab';
+  for (let p = 0; p < pieces.length; p += 1) {
     checkpoint();
-    const [before, after] = [pieces[p - 1]!, pieces[p]!];
-    if (before.token || after.token || before.shaping!.script !== 'arab' || after.shaping!.script !== 'arab') continue;
-    // At one level two Arabic pieces are cut apart by a change of style, or by a character of no script that
-    // the stretch's face lacks; across such a character nothing joins, which the letters below tell.
-    if (before.shaping!.level !== after.shaping!.level) continue;
-    if (joinsNext(before.source!) && joinsPrevious(after.source!)) {
-      before.shaping = { ...before.shaping!, joinAfter: true };
-      after.shaping = { ...after.shaping!, joinBefore: true };
+    if (!arabic(p)) continue;
+    const level = pieces[p]!.shaping!.level;
+    const near = (step: -1 | 1): Run | undefined => {
+      for (let k = p + step; arabic(k) && pieces[k]!.shaping!.level === level; k += step) {
+        checkpoint();
+        if (joiningEnd(pieces[k]!.source!, step === -1 ? 'last' : 'first') !== undefined) return pieces[k];
+      }
+      return undefined;
+    };
+    const [before, after] = [near(-1), near(1)];
+    const own = pieces[p]!.source!;
+    const first = joiningEnd(own, 'first');
+    const last = joiningEnd(own, 'last');
+    // The letter before this piece's first one joins to it, and that one joins back (or the piece is transparent
+    // and the join passes through it).
+    const joinBefore = before !== undefined && joinsNext(joiningEnd(before.source!, 'last')!) && (first === undefined ? after !== undefined && joinsPrevious(joiningEnd(after.source!, 'first')!) : joinsPrevious(first));
+    const joinAfter = after !== undefined && joinsPrevious(joiningEnd(after.source!, 'first')!) && (last === undefined ? before !== undefined && joinsNext(joiningEnd(before.source!, 'last')!) : joinsNext(last));
+    if (joinBefore || joinAfter) {
+      pieces[p]!.shaping = { ...pieces[p]!.shaping!, ...(joinBefore ? { joinBefore: true as const } : {}), ...(joinAfter ? { joinAfter: true as const } : {}) };
     }
   }
   return pieces;
@@ -206,22 +222,22 @@ const firstMissing = (runs: Run[], texts: string[], book: FontBook): void => {
   });
 };
 
-/** Whether the last letter of `text` (marks and direction characters skipped) joins to what follows. */
-const joinsNext = (text: string): boolean => {
+/**
+ * Transparent to Arabic joining as the shaper sees it: a combining mark, or a character it never gets (a direction
+ * character, or one never drawn other than the zero-width joiner and non-joiner).
+ */
+const transparent = (ch: string): boolean =>
+  TRANSPARENT.test(ch) || DIRECTION_CHARACTER.test(ch) || (NEVER_DRAWN.has(ch.codePointAt(0) as number) && ch !== '\u200c' && ch !== '\u200d');
+
+/** The first or last character of `text` that takes part in joining, or undefined when all are transparent. */
+const joiningEnd = (text: string, end: 'first' | 'last'): string | undefined => {
   const chars = [...text];
-  for (let i = chars.length - 1; i >= 0; i -= 1) {
-    const ch = chars[i]!;
-    if (TRANSPARENT.test(ch) || DIRECTION_CHARACTER.test(ch)) continue;
-    return ch === '\u200d' || JOINS_NEXT.test(ch);
-  }
-  return false;
+  if (end === 'last') chars.reverse();
+  return chars.find((ch) => !transparent(ch));
 };
 
-/** Whether the first letter of `text` (marks and direction characters skipped) joins to what precedes it. */
-const joinsPrevious = (text: string): boolean => {
-  for (const ch of text) {
-    if (TRANSPARENT.test(ch) || DIRECTION_CHARACTER.test(ch)) continue;
-    return ch === '\u200d' || JOINS_PREVIOUS.test(ch);
-  }
-  return false;
-};
+/** Whether a character joins to the character after it: a dual-joining letter, tatweel (join-causing) or ZWJ. */
+const joinsNext = (ch: string): boolean => ch === '\u200d' || JOINS_NEXT.test(ch);
+
+/** Whether a character joins to the character before it: a dual- or right-joining letter, tatweel or ZWJ. ZWNJ joins nothing. */
+const joinsPrevious = (ch: string): boolean => ch === '\u200d' || JOINS_PREVIOUS.test(ch);

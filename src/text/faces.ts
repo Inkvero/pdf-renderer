@@ -172,6 +172,13 @@ export const JOINS_PREVIOUS: RegExp = /[\u0620\u0622-\u064a\u066e-\u066f\u0671-\
 export const MAX_BIDI_PARAGRAPH = 65_536;
 /** The most isolates and embeddings open at once, together: `details.limit` `maxBidiNesting`. */
 export const MAX_BIDI_NESTING = 16;
+/**
+ * The most isolates and embeddings one such text may open, together (LRE, RLE, LRI, RLI and FSI; a closing PDF or
+ * PDI opens nothing): `details.limit` `maxBidiInitiators`. The time the embedding levels take grows with the number
+ * of isolates; at this bound and `MAX_BIDI_PARAGRAPH` code units one computation stays as short as for text
+ * without them, and real text needs a few dozen at most.
+ */
+export const MAX_BIDI_INITIATORS = 1_024;
 
 /** A paragraph separator (Bidi_Class B): nothing stays open across it. */
 // oxlint-disable-next-line no-control-regex -- the paragraph separators are control characters
@@ -182,19 +189,20 @@ const HEBREW_AND_ARABIC_BLOCKS = /[\u0590-\u06ff\u0750-\u077f\u0870-\u08ff]/u;
 
 /**
  * Checks the text of a paragraph that takes the path for right-to-left text, before any other work on it: at
- * most `MAX_BIDI_PARAGRAPH` code units and isolates and embeddings nested at most `MAX_BIDI_NESTING` deep
- * (`LIMIT_EXCEEDED`, a fixed bound in `details.limit`); no override, presentation form or right-to-left
+ * most `MAX_BIDI_PARAGRAPH` code units, isolates and embeddings nested at most `MAX_BIDI_NESTING` deep and at
+ * most `MAX_BIDI_INITIATORS` of them opened (`LIMIT_EXCEEDED`, a fixed bound in `details.limit`); no override, presentation form or right-to-left
  * character outside the accepted Hebrew and Arabic of Unicode 13 (`refuseCharacter` of `errors.ts`). A closing PDF or PDI with nothing to
  * close is ignored, as the algorithm ignores it. `checkpoint` is called for every character.
  */
 export function checkRightToLeft(text: string, path: string, checkpoint: () => void = () => {}): void {
-  const limit = (name: 'maxBidiParagraphLength' | 'maxBidiNesting', value: number, message: string): RenderError =>
+  const limit = (name: 'maxBidiParagraphLength' | 'maxBidiNesting' | 'maxBidiInitiators', value: number, message: string): RenderError =>
     new RenderError('LIMIT_EXCEEDED', `${path}: ${message}`, { limit: name, value });
   if (text.length > MAX_BIDI_PARAGRAPH) {
     throw limit('maxBidiParagraphLength', MAX_BIDI_PARAGRAPH, `a paragraph with right-to-left text has more than ${MAX_BIDI_PARAGRAPH} UTF-16 code units`);
   }
   // What is open, innermost last: an isolate (true) or an embedding (false), as rules X1 to X8 keep it.
   const open: boolean[] = [];
+  let opened = 0;
   for (const ch of text) {
     checkpoint();
     const codePoint = ch.codePointAt(0) as number;
@@ -205,6 +213,10 @@ export function checkRightToLeft(text: string, path: string, checkpoint: () => v
     }
     if (PARAGRAPH_SEPARATOR.test(ch)) open.length = 0;
     else if (OPENS.test(ch)) {
+      opened += 1;
+      if (opened > MAX_BIDI_INITIATORS) {
+        throw limit('maxBidiInitiators', MAX_BIDI_INITIATORS, `more than ${MAX_BIDI_INITIATORS} isolates and embeddings are opened`);
+      }
       open.push(codePoint >= 0x2066);
       if (open.length > MAX_BIDI_NESTING) {
         throw limit('maxBidiNesting', MAX_BIDI_NESTING, `isolates and embeddings are nested more than ${MAX_BIDI_NESTING} deep`);

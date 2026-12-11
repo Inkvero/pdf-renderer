@@ -372,6 +372,45 @@ describe('what a paragraph with right-to-left text may hold', () => {
     expect(() => checkRightToLeft(`${'\u2067'.repeat(16)}\n${'\u2067'.repeat(16)}\u05d3`, 'content[0]')).not.toThrow();
   });
 
+  it('opens at most 1,024 isolates and embeddings in one text, refuses one more before the levels, and keeps the levels short at the bound', async () => {
+    // 1,024 isolates spread over 65,536 code units: the case whose levels take longest (they grow with the isolates).
+    const atBound = (n: number): string => {
+      const unit = '\u2068x\u2069';
+      const room = Math.floor(65_536 / n);
+      const filler = '\u05d0\u05d1\u05d2 def '.repeat(Math.ceil(room / 8));
+      let s = '';
+      for (let i = 0; i < n; i += 1) s += unit + filler.slice(0, room - unit.length);
+      return (s + filler).slice(0, 65_536);
+    };
+    const text1024 = atBound(1_024);
+    expect(text1024.length).toBe(65_536);
+    expect(() => checkRightToLeft(text1024, 'content[0]')).not.toThrow();
+    // The single computation of the levels, which holds no time check of its own: at most 100 ms, measured warm (one
+    // call first), over 10 runs. On the reference machine it takes about 9 ms (0.09 of the bound).
+    paragraphLevels().levels(text1024, () => {});
+    for (let run = 0; run < 10; run += 1) {
+      const started = performance.now();
+      paragraphLevels().levels(text1024, () => {});
+      expect(performance.now() - started).toBeLessThan(100);
+    }
+    let calls = 0;
+    const counting = { levels: (t: string, c: () => void) => ((calls += 1), paragraphLevels().levels(t, c)), mirror: paragraphLevels().mirror };
+    const before = useParagraphLevels(counting);
+    try {
+      const error = await errorOf([paragraph([`${'\u2066a\u2069'.repeat(1_025)} \u05d0`])]);
+      expect(error.code).toBe('LIMIT_EXCEEDED');
+      expect(error.details).toEqual({ limit: 'maxBidiInitiators', value: 1_024 });
+      expect(calls).toBe(0);
+      // Embeddings count too, and so do initiators nested inside each other.
+      expect(() => checkRightToLeft(`${'\u202ba\u202c'.repeat(1_025)}\u05d0`, 'content[0]')).toThrow(expect.objectContaining({ details: { limit: 'maxBidiInitiators', value: 1_024 } }));
+      expect(() => checkRightToLeft(`${'\u202ba\u202c'.repeat(512)}${'\u2066b\u2069'.repeat(512)}\u05d0`, 'content[0]')).not.toThrow();
+      // A closing character with nothing to close opens nothing.
+      expect(() => checkRightToLeft(`${'\u2069'.repeat(2_000)}${'\u202c'.repeat(2_000)}\u05d0`, 'content[0]')).not.toThrow();
+    } finally {
+      useParagraphLevels(before);
+    }
+  }, 60_000);
+
   it('refuses a paragraph with right-to-left text of more than 65,536 code units before any work on it', async () => {
     let calls = 0;
     const counting = { levels: (t: string, c: () => void) => ((calls += 1), sampleLevels.levels(t, c)), mirror: sampleLevels.mirror };
