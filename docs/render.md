@@ -23,8 +23,23 @@ const result = await render(document, { fonts });
 | `limits` | `Partial<Limits>`, optional | Changes to the default limits, for example `{ maxPages: 20 }`. See [limits.md](limits.md#limits). |
 | `timeoutMs` | number, optional | A time limit in milliseconds, a finite number greater than 0. Past it, the render rejects with `TIMEOUT`. It measures wall time: renders running at the same time share one thread, so each one's time limit also counts the turns the others take (see [limits.md](limits.md#time-limit-and-abort)). |
 | `signal` | `AbortSignal`, optional | Aborting it stops the render with `ABORTED`; an already aborted signal stops it before any work. |
+| `rememberFonts` | boolean, optional | Default `true`: the render may use fonts parsed by earlier renders in the same process and keep the fonts it parses for later ones. `false` parses every font from its bytes and keeps nothing. Anything but `true`, `false` or absent is `DOCUMENT_INVALID`. The result is the same bytes either way. See [Fonts kept across renders](#fonts-kept-across-renders). |
 
 The options, the fonts and the assets are read once, at the start of a render, and the bytes are copied; changing them afterwards has no effect on the render.
+
+## Fonts kept across renders
+
+Reading a font file costs more than setting a short document in it: on a one-page form, most of the time went to parsing the fonts. So a render keeps the fonts it parses, and later renders in the same process with the same font files skip that work (measured on an Apple M2 on a busy machine: a one-page form in about 35 to 60 ms instead of about 95 to 140 ms; a form of over 100 pages about as before, since there the time goes to setting the text).
+
+- A font is found again by its bytes: the SHA-256 of the file and its length, never its family or the array it came in. The same file passed in a new `Uint8Array` or a `Buffer` is found; two different files with the same family, weight and style are never taken for each other.
+- What is kept is the font file (the render's own copy of the bytes) and the tables parsed from it. Nothing of a document is kept: each render gets its own font objects on top of the shared tables, with the glyphs and layouts it makes for itself, so a result never depends on what was rendered before or at the same time.
+- The bound is on the font files: at most 64 files and 16,000,000 bytes of them, the fonts of two renders at the default `maxInputBytes`; past either bound, the font used least recently is forgotten, and a single file larger than the bound is not kept. The parsed tables come on top of the files. For ordinary text fonts they are small: five fonts of 2.3 MB of files held about 2 MB in all after a document of over 100 pages. Fonts with large layout tables hold more: 32 such fonts of 7.8 MB of files held about 32 MB in all, about three times the files in tables. So in the worst case measured the memory holds up to about 16 MB of files and about 50 MB of tables.
+- Only static TrueType and OpenType files are kept; other formats (WOFF, WOFF2) are parsed in every render.
+- A font is kept once it is accepted for a render. A file refused when it is read (not a font, a collection, a variable font) is read and refused again in every render with the same error. A file that is broken deeper, in a table that is read only when it is first used, is kept, and fails in every render exactly where it fails without the memory: a table that cannot be read is not kept. Limits count as without the memory: `maxShapedCharacters` counts the same characters in a later render as in the first.
+- A render that fails, times out or is aborted leaves the kept fonts as they were.
+- Pass `rememberFonts: false` to parse the fonts of that render alone and keep nothing; renders with and without it can run side by side.
+
+What a caller can notice: memory that stays after the render, within the bound above; and the time of a render, which is shorter when the same font files were used recently in the same process. So the time of a render shows whether a font file was used recently; a server that renders for several tenants and treats that as sensitive can pass `rememberFonts: false`. For the same reason a time limit (`timeoutMs`) can be met or missed depending on earlier renders. Each worker thread, and each copy of the package loaded in a process, has a memory of its own.
 
 ## Fallback fonts
 

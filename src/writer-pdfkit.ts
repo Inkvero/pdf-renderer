@@ -494,7 +494,8 @@ export class PdfkitWriter implements Writer {
       checkpoint();
       for (const item of page.items) if (item.kind === 'text') faces.set(item.face.key, item.face);
     }
-    for (const face of faces.values()) doc.registerFont(face.key, face.data);
+    // A face read once for the writer is drawn with that font, so pdfkit does not read the file again.
+    for (const face of faces.values()) doc.registerFont(face.key, face._draw ?? face.data);
 
     // The whole structure tree up front, so marked content on any page can join its element:
     // one element may collect pieces from several pages.

@@ -53,6 +53,8 @@ export interface OptionsSnapshot {
   /** The families of the fallback fonts, in order; none twice. */
   fallbackFonts: string[];
   assets: Record<string, AssetInput>;
+  /** Whether the render may use and add to the parsed fonts kept across renders. */
+  rememberFonts: boolean;
   /** The bytes of all fonts and assets, counted against `limits.maxInputBytes`. */
   inputBytes: number;
 }
@@ -81,7 +83,7 @@ const isPlain = (value: unknown): value is Record<string, unknown> => {
 };
 
 /** The fields of the options; any other key is refused, so that a misspelt one cannot drop a bound. */
-const OPTION_KEYS = ['fonts', 'fallbackFonts', 'assets', 'signal', 'timeoutMs', 'limits'];
+const OPTION_KEYS = ['fonts', 'fallbackFonts', 'assets', 'signal', 'timeoutMs', 'limits', 'rememberFonts'];
 
 const tooMany = (limit: 'maxFonts' | 'maxAssets', value: number): RenderError =>
   new RenderError('LIMIT_EXCEEDED', `more than ${value} ${limit === 'maxFonts' ? 'fonts' : 'assets'}`, { limit, value });
@@ -265,8 +267,8 @@ function readAssets(value: unknown, budget: ByteBudget): Record<string, AssetInp
 }
 
 /**
- * Refuses keys other than the six options, then reads the options once, in this order: the signal (an aborted one stops here with `ABORTED`), the time
- * limit, the limits, then the fonts, the fallback font families and the assets, whose counts are bounded before any entry is read and
+ * Refuses keys other than the seven options, then reads the options once, in this order: the signal (an aborted one stops here with `ABORTED`), the time
+ * limit, the limits, then the fonts, the fallback font families, the assets and `rememberFonts`, whose counts are bounded before any entry is read and
  * whose bytes are counted against `maxInputBytes` before they are copied. Nothing after this reads the
  * caller's objects again, except `signal.aborted`. Whatever cannot be read is `DOCUMENT_INVALID` with the
  * path of the field.
@@ -286,7 +288,10 @@ export function readOptions(options: unknown): OptionsSnapshot {
   const fonts = readFonts(read('options.fonts', () => o.fonts), budget);
   const fallbackFonts = readFallbackFonts(read('options.fallbackFonts', () => o.fallbackFonts));
   const assets = readAssets(read('options.assets', () => o.assets), budget);
-  return { signal, timeoutMs, limits, fonts, fallbackFonts, assets, inputBytes: budget.used };
+  const remember = read('options.rememberFonts', () => o.rememberFonts);
+  if (remember !== undefined && typeof remember !== 'boolean') throw invalid('options.rememberFonts', 'must be true or false');
+  const rememberFonts = remember ?? true;
+  return { signal, timeoutMs, limits, fonts, fallbackFonts, assets, rememberFonts, inputBytes: budget.used };
 }
 
 /** What `checkAsset` takes from its caller: the bytes, copied, and its three options. */
