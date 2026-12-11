@@ -64,20 +64,62 @@ jobs:
           name: hashes-node-${{ matrix.node }}
           path: hashes.txt
 
+  # Node.js builds that link the operating system's zlib (Alpine) or zlib-ng (Fedora) compress
+  # differently from the official builds; the PDF must not, since the library brings its own deflate.
+  # The package is built once with the official Node.js and rendered with each distribution's Node.js.
+  distro:
+    name: Hashes on ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: alpine
+            image: alpine:3.23
+            install: apk add --no-cache nodejs
+          - name: fedora
+            image: fedora:43
+            install: dnf -y -q install nodejs
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm run build
+
+      # bash (not the default `bash -e`) adds pipefail, so a crash of the script fails the step.
+      - name: Fixture hashes
+        shell: bash
+        run: |
+          docker run --rm -v "$PWD:/w:ro" -w /w ${{ matrix.image }} sh -c \
+            '${{ matrix.install }} >/dev/null && node scripts/system-zlib.mjs >&2 && node --no-warnings scripts/print-hashes.mjs' \
+            | tee hashes.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hashes-${{ matrix.name }}
+          path: hashes.txt
+
   hashes:
     name: Same bytes on every Node version
-    needs: test
+    needs: [test, distro]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v8
         with:
-          pattern: hashes-node-*
+          pattern: hashes-*
 
       # Each file must hold N `name sha256` lines plus one `count N` line, and the files must be equal.
       - name: Compare
         shell: bash
         run: |
-          for file in hashes-node-22/hashes.txt hashes-node-26/hashes.txt; do
+          files="hashes-node-22/hashes.txt hashes-node-26/hashes.txt hashes-alpine/hashes.txt hashes-fedora/hashes.txt"
+          for file in $files; do
             cat "$file"
             expected="$(sed -n 's/^count \([1-9][0-9]*\)$/\1/p' "$file")"
             hashes="$(grep -cE '^[a-z0-9-]+ [0-9a-f]{64}$' "$file" || true)"
@@ -87,7 +129,7 @@ jobs:
               exit 1
             fi
           done
-          diff hashes-node-22/hashes.txt hashes-node-26/hashes.txt
+          for file in $files; do diff hashes-node-26/hashes.txt "$file"; done
 
   # Shows what merging would release, and dry-runs the publish.
   release:

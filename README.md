@@ -75,7 +75,6 @@ Every node of the document tree is described in [docs/document-tree.md](docs/doc
 
 ## Known limits
 
-- **Bytes depend on the runtime's zlib.** The compressed parts of the PDF are compressed by the zlib of the Node.js build that runs the render. See Output below.
 - **Hard line breaks in the tag tree:** text read through the tag tree has a space where a line was broken at a space and reads a hyphenated word whole, but a newline (`\n`) in a text adds nothing there, so `Line one\nLine two` is read as `Line oneLine two`. Text extracted by position on the page is not affected.
 - **SVG from design tools** may carry metadata, editor elements, CDATA sections or style sheets beyond the fixed form the reader accepts (simple selectors only), which are refused by design. Run such a file through an SVG optimiser that removes metadata and inlines styles before you pass it. Masks are drawn; filters, live text and blend modes are refused, with `details.feature` set to `'filter'`, `'text'` or `'blend-mode'` so you can tell these apart.
 - **Long words** of more than 100 characters are cut at the line width, never hyphenated.
@@ -84,7 +83,7 @@ Every node of the document tree is described in [docs/document-tree.md](docs/doc
 ## Output
 
 - **PDF/A-2a.** Tagged, with every font embedded and subset and an sRGB output intent. The test suite validates the files it writes with [veraPDF](https://verapdf.org/).
-- **Deterministic.** The same input, the same library version and the same resolved dependencies give the same bytes on official Node.js builds, which bundle their own zlib: tested between Node 22 and 26 on Linux in the test suite, and observed identical on macOS (arm64) and Linux (x86-64 and arm64). Node.js builds that link the operating system's zlib (for example the Alpine and Fedora packages) compress differently and give different bytes, and a future Node.js release that changes its bundled zlib could do the same: the PDF content is the same, the bytes are not. Commit a lockfile so that the dependencies of the library stay the same; the library pins its own direct dependencies exactly. A hash you stored of a file you stored stays valid; what depends on the runtime is rendering again and comparing. The bytes are not promised to stay the same across library versions. [docs/limits.md](docs/limits.md#determinism) explains why.
+- **Deterministic.** The same input, the same library version and the same resolved dependencies give the same bytes on every Node.js build: the library compresses with its own pinned deflate ([pako](https://github.com/nodeca/pako) 3.0.3), never with the zlib of the runtime, so the official builds and the Alpine and Fedora packages (which link the system's zlib or zlib-ng) write the same file, and a Node.js upgrade that changes its zlib does not change it. Tested on Node 22 and 26 and on the Alpine and Fedora packages on Linux in CI, and observed identical on macOS (arm64) and Linux (x86-64 and arm64). Commit a lockfile so that the dependencies of the library stay the same; the library pins its own direct dependencies exactly. The bytes are not promised to stay the same across library versions. [docs/limits.md](docs/limits.md#determinism) explains why.
 - **Self-contained.** No clock (dates come from `meta.creationDate`), no network. Fonts and images are passed as bytes. The one file read is pdfkit's own sRGB colour profile, which pdfkit loads from its package directory once per process; if you bundle your application, keep pdfkit external or ship `pdfkit/js/data/sRGB_IEC61966_2_1.icc` next to it.
 - **No active content.** The library never writes the PDF names `/JavaScript`, `/JS`, `/Launch`, `/EmbeddedFile`, `/SubmitForm`, `/ImportData`, `/RichMedia` or `/XFA` as PDF objects. Compressed streams are binary and can hold any byte sequence by chance, the bytes of those names included, so a scanner that searches the raw file for them instead of parsing the PDF will now and then flag a valid file (about 1 in 280 for a short name such as `/JS` in a 60 KB file); the same input gives the same bytes on every retry.
 
@@ -149,6 +148,7 @@ The package bundles no fonts. Pass each face you use as bytes: `{ family, weight
 - [linebreak](https://github.com/devongovett/linebreaker) finds the places where a line may break.
 - [hyphen](https://github.com/ytiurin/hyphen) supplies the hyphenation patterns for German, English, Turkish and Croatian (used for Bosnian).
 - [qrcode](https://github.com/soldair/node-qrcode) builds the QR code matrix.
+- [pako](https://github.com/nodeca/pako) compresses the streams of the PDF, so that the bytes do not depend on the zlib of the Node.js build.
 
 ## Contributing
 
