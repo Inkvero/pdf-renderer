@@ -679,10 +679,14 @@ describe('the cost of choices', () => {
     style: { font: 'Inter', size: 9 },
     content,
   });
-  /** The processor time of a render, in milliseconds: less moved by other work on the machine than the clock. */
+  /**
+   * The processor time of a render, in milliseconds: less moved by other work on the machine than the clock.
+   * The fonts are parsed in every render, as they were when these bounds were set: a bound compares one whole
+   * render with another, and with the fonts remembered the small part that differs would be most of the time.
+   */
   const cost = async (document: DocumentNode): Promise<number> => {
     const started = process.cpuUsage();
-    await render(document, { fonts, limits: { maxPages: 2_000 } });
+    await render(document, { fonts, limits: { maxPages: 2_000 }, rememberFonts: false });
     const used = process.cpuUsage(started);
     return (used.user + used.system) / 1_000;
   };

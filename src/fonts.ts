@@ -4,6 +4,7 @@
 import * as fontkit from 'fontkit';
 import type { Font } from 'fontkit';
 import { refuseCharacter, RenderError } from './errors.ts';
+import { fontKey } from './font-key.ts';
 
 export interface FontInput {
   family: string;
@@ -23,6 +24,11 @@ export interface Face {
   descent(size: number): number;
   /** @internal The parsed font; opaque to callers. */
   readonly _font: unknown;
+  /**
+   * @internal A second parsed font of the same file, for the writer to draw with, so that it does not read
+   * the file again; without one the writer reads `data`. Opaque to callers.
+   */
+  readonly _draw?: unknown;
 }
 
 /**
@@ -98,7 +104,170 @@ const parse = (input: FontInput): Font => {
   return parsed;
 };
 
+/** The most font files a font memory keeps: as many as one render takes. */
+export const MAX_KEPT_FONTS = 64;
+/**
+ * The most bytes of font files a font memory keeps, in all: the fonts of two renders at the default
+ * `maxInputBytes`. The tables parsed from them come on top: up to about three times the files for fonts with
+ * large layout tables.
+ */
+export const MAX_KEPT_FONT_BYTES = 16_000_000;
+
+/** A font file parsed once: the font that holds its tables, and the properties every copy of it starts with. */
+interface Kept {
+  readonly font: Font;
+  readonly properties: PropertyDescriptorMap;
+  readonly bytes: number;
+}
+
+/** What fontkit keeps on a font object for the glyphs it has made: never shared between two copies. */
+const GLYPH_CACHES = ['_glyphs', '_glyphsByCharacters'];
+
+/**
+ * The own fields of a font fontkit 3.0.0 has just read from a TrueType or OpenType file, besides one getter
+ * for each table of the file. A font with any other own property (a cache a later fontkit adds, say) is not
+ * kept: a copy would share it.
+ * @internal
+ */
+export const KNOWN_FONT_FIELDS: readonly string[] = [
+  'type',
+  'defaultLanguage',
+  'stream',
+  'variationCoords',
+  '_directoryPos',
+  '_tables',
+  '_glyphs',
+  '_glyphsByCharacters',
+  'directory',
+];
+
+/**
+ * Whether a font from `parse` can be kept and copied: a plain TrueType or OpenType file (not WOFF or WOFF2,
+ * which read their tables in their own way) whose own properties are exactly `KNOWN_FONT_FIELDS`, holding no
+ * tables and no glyphs yet, plus a getter for some of its tables. Anything else is read again each time.
+ * @internal
+ */
+export const isKeepable = (font: Font): boolean => {
+  if ((font as unknown as { type?: unknown }).type !== 'TTF') return false;
+  if (Object.getOwnPropertySymbols(font).length > 0) return false;
+  const properties = Object.getOwnPropertyDescriptors(font) as PropertyDescriptorMap;
+  for (const name of KNOWN_FONT_FIELDS) if (!(name in properties) || !('value' in properties[name]!)) return false;
+  const tables = font.directory.tables;
+  for (const [name, property] of Object.entries(properties)) {
+    if (KNOWN_FONT_FIELDS.includes(name)) continue;
+    if (!Object.hasOwn(tables, name) || property.get === undefined || property.set !== undefined) return false;
+  }
+  for (const name of [...GLYPH_CACHES, '_tables']) {
+    const value: unknown = properties[name]!.value;
+    if (typeof value !== 'object' || value === null || Object.keys(value).length > 0) return false;
+  }
+  return true;
+};
+
+/** What `parse` gave, ready to be copied; `undefined` when it cannot be kept (see `isKeepable`). */
+const keep = (font: Font, bytes: number): Kept | undefined =>
+  isKeepable(font) ? { font, properties: Object.getOwnPropertyDescriptors(font) as PropertyDescriptorMap, bytes } : undefined;
+
+/**
+ * A new font object for one use, as fontkit itself makes one for a variation of a font: it shares the
+ * tables read so far, and reads the others through the kept font, so that they are shared too and hold no
+ * reference to a copy; everything else fontkit remembers (the glyphs made, the layout engine and its last
+ * run, the character map) starts empty, exactly as in a font read from the file for this use alone.
+ */
+const copyOf = (kept: Kept): Font => {
+  const copy = Object.create(Object.getPrototypeOf(kept.font) as object, kept.properties) as Font;
+  for (const name of GLYPH_CACHES) (copy as unknown as Record<string, unknown>)[name] = {};
+  return copy;
+};
+
+/**
+ * Font files parsed once and kept across renders, keyed by the SHA-256 of their bytes and their length,
+ * never by family or by the array they came in: the same bytes in another array are found again, and two
+ * different files of the same family, weight and style are never taken for each other. A font is kept once
+ * it is accepted for a render: a file refused when it is read (not a font, a collection, a variable font) is
+ * read and refused again each time. A file broken deeper, in a table read only when it is first used, is
+ * kept, and fails where it fails without the memory: a table that cannot be read is not kept, so it is read
+ * again, and fails again, the next time. At most `maxFonts` files and `maxBytes` bytes of files are kept;
+ * past either, the one used least recently is forgotten. What is kept is the bytes and fontkit's tables read
+ * from them, which do not depend on any document; each use gets its own copy (see `copyOf`), so a result
+ * never depends on what was rendered before or at the same time.
+ * @internal
+ */
+export class FontMemory {
+  /** Kept fonts by key, least recently used first. */
+  readonly #kept = new Map<string, Kept>();
+  #bytes = 0;
+  /** Files found and files read, for tests. */
+  hits = 0;
+  misses = 0;
+
+  readonly maxFonts: number;
+  readonly maxBytes: number;
+
+  constructor(maxFonts: number = MAX_KEPT_FONTS, maxBytes: number = MAX_KEPT_FONT_BYTES) {
+    this.maxFonts = maxFonts;
+    this.maxBytes = maxBytes;
+  }
+
+  /**
+   * Two parsed fonts of the file, one to lay out with and one to draw with, from the memory or read now.
+   * The second is `undefined` for a file the memory cannot keep. Throws as `parse` does.
+   */
+  open(input: FontInput): { font: Font; draw: Font | undefined } {
+    const key = fontKey(input.data);
+    let kept = this.#kept.get(key);
+    if (kept) {
+      this.hits += 1;
+      this.#kept.delete(key);
+      this.#kept.set(key, kept);
+      return { font: copyOf(kept), draw: copyOf(kept) };
+    }
+    this.misses += 1;
+    const font = parse(input);
+    kept = keep(font, input.data.length);
+    if (!kept) return { font, draw: undefined };
+    if (kept.bytes <= this.maxBytes && this.maxFonts > 0) {
+      this.#kept.set(key, kept);
+      this.#bytes += kept.bytes;
+      for (const [oldest, gone] of this.#kept) {
+        if (this.#kept.size <= this.maxFonts && this.#bytes <= this.maxBytes) break;
+        this.#kept.delete(oldest);
+        this.#bytes -= gone.bytes;
+      }
+    }
+    return { font: copyOf(kept), draw: copyOf(kept) };
+  }
+
+  /** Fonts kept. */
+  get size(): number {
+    return this.#kept.size;
+  }
+
+  /** Bytes of the font files kept. */
+  get bytes(): number {
+    return this.#bytes;
+  }
+
+  /** The fonts kept, least recently used first, for tests. */
+  kept(): Font[] {
+    return [...this.#kept.values()].map((kept) => kept.font);
+  }
+
+  /** Forgets every font, and starts counting again. */
+  clear(): void {
+    this.#kept.clear();
+    this.#bytes = 0;
+    this.hits = 0;
+    this.misses = 0;
+  }
+}
+
+/** The font memory that renders share, unless a render turns it off with `rememberFonts: false`. @internal */
+export const fontMemory: FontMemory = new FontMemory();
+
 export interface FontBookOptions {
+  /** Parsed fonts kept across renders; without it, every font is read from its bytes. */
+  memory?: FontMemory;
   checkpoint?: () => void;
   /**
    * The bound on remembered text, replaced for tests.
@@ -124,7 +293,7 @@ export const MAX_FALLBACK_FONTS = 8;
 /**
  * Registered faces, with measuring and glyph checks. Remembers the widths it has measured, so the same
  * text in the same style is shaped once; that memory is bounded and changes no result. Made once per
- * render, so renders share nothing.
+ * render, so renders share nothing but the parsed fonts of a `FontMemory`, which hold nothing of a render.
  */
 export class FontBook {
   readonly #faces = new Map<string, Face>();
@@ -161,7 +330,7 @@ export class FontBook {
           reason: 'duplicate face',
         });
       }
-      const font = parse(input);
+      const { font, draw } = options.memory ? options.memory.open(input) : { font: parse(input), draw: undefined };
       const upem = font.unitsPerEm;
       const face: Face = {
         key,
@@ -169,6 +338,7 @@ export class FontBook {
         ascent: (size) => (font.ascent / upem) * size,
         descent: (size) => (Math.abs(font.descent) / upem) * size,
         _font: font,
+        ...(draw ? { _draw: draw } : {}),
       };
       this.#faces.set(key, face);
       this.#names.set(face, { family: input.family, weight: input.weight, italic: input.style === 'italic' });

@@ -1,7 +1,7 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// The only module in src/ that imports a Node built-in.
+// With font-key.ts, the only modules in src/ that import a Node built-in.
 import { createHash } from 'node:crypto';
 
 /** SHA-256 of `bytes` as lower-case hex. */

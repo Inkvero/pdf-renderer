@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { RenderError } from './errors.ts';
-import { FontBook } from './fonts.ts';
+import { FontBook, fontMemory } from './fonts.ts';
 import type { FontInput } from './fonts.ts';
 import { createGuard, drive } from './guard.ts';
 import type { Guard } from './guard.ts';
@@ -104,6 +104,14 @@ export interface RenderOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
   limits?: Partial<Limits>;
+  /**
+   * Whether the render may use and keep fonts parsed by earlier renders. Default `true`: a font file is
+   * parsed once per process, found again by its bytes, and later renders with it skip reading it again. The
+   * result is the same bytes either way. At most 64 font files and 16,000,000 bytes of them are kept, with the
+   * tables parsed from them, the least recently used forgotten first. `false` reads every font from its bytes
+   * and keeps nothing.
+   */
+  rememberFonts?: boolean;
 }
 
 export interface RenderResult {
@@ -218,13 +226,18 @@ export async function render(document: DocumentNode, options: RenderOptions): Pr
 async function renderDocument(document: unknown, options: RenderOptions): Promise<RenderResult> {
   const started = performance.now();
   // The caller's objects are read here, once; everything after works on this copy (except `signal.aborted`).
-  const { signal, timeoutMs, limits, fonts, fallbackFonts, assets: assetInput, inputBytes } = readOptions(options);
+  const { signal, timeoutMs, limits, fonts, fallbackFonts, assets: assetInput, rememberFonts, inputBytes } = readOptions(options);
   const guard = createGuard({ signal, timeoutMs, started });
 
   // The size check bounds everything after it, so it runs before the tree is validated or anything is read.
   const input = readInput(document, inputBytes, limits.maxInputBytes, guard.checkpoint);
   const doc = checkTree(input.document, { checkpoint: guard.checkpoint });
-  const book = new FontBook(fonts, { checkpoint: guard.checkpoint, maxShapedCharacters: limits.maxShapedCharacters, fallbackFonts });
+  const book = new FontBook(fonts, {
+    checkpoint: guard.checkpoint,
+    maxShapedCharacters: limits.maxShapedCharacters,
+    fallbackFonts,
+    ...(rememberFonts ? { memory: fontMemory } : {}),
+  });
   const assets = await resolveAssets(assetInput, guard, limits);
   // Glyphs are checked as text is laid out, on exactly the text that is drawn.
   const ctx = createLayoutContext(doc, book, {
