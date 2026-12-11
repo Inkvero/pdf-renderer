@@ -440,7 +440,7 @@ describe('time of renders with kept fonts', () => {
     return (used.user + used.system) / 1_000;
   };
 
-  it('renders the one-page form again in at most 0.6 times its first render, and not so without the memory', { timeout: 120_000 }, async () => {
+  it('renders the one-page form again in at most 0.6 times its first render, and of a render without the memory', { timeout: 120_000 }, async () => {
     for (let i = 0; i < 3; i += 1) await cost(false, true);
     const first: number[] = [];
     const again: number[] = [];
@@ -456,6 +456,9 @@ describe('time of renders with kept fonts', () => {
     const [f, a, of, oa] = [first, again, offFirst, offAgain].map((times) => Math.min(...times)) as [number, number, number, number];
     console.log(`one-page form: first ${f.toFixed(1)} ms, again ${a.toFixed(1)} ms; without the memory ${of.toFixed(1)} and ${oa.toFixed(1)} ms of processor time`);
     expect(a).toBeLessThanOrEqual(f * 0.6);
-    expect(oa).toBeGreaterThan(of * 0.75);
+    // Without the memory a later render costs what a first one does, give or take the noise of the machine:
+    // it is compared with the later render that has the memory, which has none of that noise in common.
+    expect(a).toBeLessThanOrEqual(oa * 0.6);
+    expect(a).toBeLessThanOrEqual(of * 0.6);
   });
 });
