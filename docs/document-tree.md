@@ -27,7 +27,7 @@ Every number and every string that reaches the PDF has bounds, so that a tree th
 | --- | --- |
 | Page `width` and `height` | 3 to 14,400 points (the smallest and largest page side PDF/A allows) |
 | Page margins | 0 to 14,400 points each, leaving a page body wider and higher than 0 (otherwise the path is `page.margins`) |
-| Every other length: band `offset`; `inset` (a number, or each of its `x` and `y`), `gutter`, column `width` and `maxWidth`; box `stroke.width` and `radius`; line `width` and `thickness`; checkbox `size` and `gap`; choices `size`, `gap`, `spacing` and `rowGap`; image `maxWidth` and `maxHeight`; QR `size`; placed `width` and `height`; spacer `height`; `lineHeight` and `spaceAfter` in points | 0 to 14,400 points (`lineHeight` at least 0.1) |
+| Every other length: band `offset`; `inset` (a number, or each of its `x` and `y`), `gutter`, column `width` and `maxWidth`; box `stroke.width` and `radius`; line `width` and `thickness`; checkbox `size` and `gap`; grid `rowGap`; choices `size`, `gap`, `spacing` and `rowGap`; image `maxWidth` and `maxHeight`; QR `size`; placed `width` and `height`; spacer `height`; `lineHeight` and `spaceAfter` in points | 0 to 14,400 points (`lineHeight` at least 0.1) |
 | Placed `x` and `y` | -14,400 to 14,400 points |
 | Font `size` | 0.1 to 2,000 points |
 | `lineHeight` as `{ em }` | 0.1 to 100 |
@@ -300,13 +300,28 @@ const prices = table({
 
 ### grid
 
-`grid({ columns, cells, gutter? })`. Lays blocks out side by side, like a table without rules, padding, header or tags: the content of each cell is tagged as if it stood on its own. Columns work as for tables, and a grid needs at least one; `gutter` (default `0`, at most 14,400) is the space between columns. A row of `cells` may have fewer blocks than there are columns. Cells are aligned at the top, and there is no gap between rows: for space between rows, put a spacer into a cell's group, or use one grid per row (the space after a block then separates them). A grid never splits across pages; one taller than the page body is `LAYOUT_IMPOSSIBLE`. Cells may not hold tables, sections, page breaks or placed blocks.
+`grid({ columns, cells, gutter?, rowGap? })`. Lays blocks out side by side, like a table without rules, padding, header or tags: the content of each cell is tagged as if it stood on its own. Columns work as for tables, and a grid needs at least one; `gutter` (default `0`, at most 14,400) is the space between columns. A row of `cells` may have fewer blocks than there are columns. Cells are aligned at the top. `rowGap` (default `0`, at most 14,400) is the space between adjacent rows: none before the first row or after the last, and also between rows of height 0, as with `rowGap` on choices. The gaps count in the grid's height (a grid in a table cell makes its row taller by them, and a group kept together counts them) but not in its width. A grid never splits across pages, so a gap never meets a page break; a grid taller than the page body, gaps included, is `LAYOUT_IMPOSSIBLE`. A table has no `rowGap`: its rules run the height of each row, so space between rows would break them; its `inset` gives the rows room instead. Cells may not hold tables, sections, page breaks or placed blocks.
 
 ```ts
 const signatures = grid({
   columns: [{ fr: 1 }, { fr: 1 }],
   gutter: mm(15),
   cells: [[group([spacer(mm(12)), line(), paragraph(['Place, date'], { size: 8 })]), group([spacer(mm(12)), line(), paragraph(['Signature'], { size: 8 })])]],
+});
+```
+
+Several rows of fields with space between them, in one grid:
+
+```ts
+const field = (label: string) => group([spacer(mm(10)), line(), paragraph([label], { size: 8 })]);
+const witnesses = grid({
+  columns: [{ fr: 1 }, { fr: 1 }],
+  gutter: mm(15),
+  rowGap: mm(6),
+  cells: [
+    [field('Witness 1, name'), field('Witness 1, signature')],
+    [field('Witness 2, name'), field('Witness 2, signature')],
+  ],
 });
 ```
 
