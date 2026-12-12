@@ -140,8 +140,12 @@ describe("beside, one piece (the content is no taller than the side)", () => {
       heading(1, ["After"]),
     ]);
     const page = laid.pages[0]!;
-    expect(textOf(page, "After").baseline - textOf(page, "S5").baseline).toBe(
-      LINE,
+    // The heading is larger than the text, so its baseline is compared with the heading alone five lines down.
+    const reference = (
+      await lay([spacer(5 * LINE, { keep: true }), heading(1, ["After"])])
+    ).pages[0]!;
+    expect(textOf(page, "After").baseline).toBe(
+      textOf(reference, "After").baseline,
     );
     expect(textOf(page, "After").x).toBe(20);
   });
@@ -278,9 +282,13 @@ describe("beside, content taller than the side", () => {
       expect.arrayContaining(["T1", "T2", "T3", "S1", "S2"]),
     );
     expect(words(first)).not.toContain("T4");
-    expect(textOf(first, "S1").baseline).toBe(textOf(first, "T1").baseline);
+    // The table's default inset of 2 pt puts its text below the block top; the side stands at the top.
+    expect(textOf(first, "T1").baseline - textOf(first, "S1").baseline).toBe(
+      2,
+    );
     expect(words(laid.pages[1]!)[0]).toBe("T4");
-    for (const t of textsOf(laid.pages[1]!)) expect(t.x).toBe(20);
+    // the content's left edge plus the table's default inset of 2 pt
+    for (const t of textsOf(laid.pages[1]!)) expect(t.x).toBe(22);
   });
 });
 
@@ -344,7 +352,8 @@ describe("beside, a table with a header as the content", () => {
     expect(laid.pages.length).toBeGreaterThan(2);
     for (const page of laid.pages) {
       expect(words(page)).toContain("Name");
-      expect(textOf(page, "Name").x).toBe(20);
+      // the content's left edge plus the table's default inset of 2 pt
+      expect(textOf(page, "Name").x).toBe(22);
       // the right-aligned column ends at the content's right edge, 90 pt left of the body's: 190
       for (const t of textsOf(page).filter((i) =>
         /^V\d+$|^Value$/.test(i.text),
