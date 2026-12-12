@@ -1,6 +1,6 @@
 # The document tree
 
-A document is a plain object: the metadata, the page setup, a default style and a list of blocks. You can write the objects by hand or build them with the helper functions the package exports (`heading`, `paragraph`, `table`, ...); a helper only fills in the `type` field and returns a plain object. The TypeScript types are exported as well (`DocumentNode`, `Block`, `Inline`, `PageSetup`, `Band`, `ParagraphStyle`, `TextStyle`, `Column`, `Size`). How to call `render`, its options and its result are described in [render.md](render.md).
+A document is a plain object: the metadata, the page setup, a default style and a list of blocks. You can write the objects by hand or build them with the helper functions the package exports (`heading`, `paragraph`, `table`, ...); a helper only fills in the `type` field and returns a plain object. The TypeScript types are exported as well (`DocumentNode`, `Block`, `Inline`, `PageSetup`, `Band`, `ParagraphStyle`, `TextStyle`, `Column`, `Inset`, `Size`). How to call `render`, its options and its result are described in [render.md](render.md).
 
 The samples on this page import from the package:
 

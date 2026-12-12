@@ -15,6 +15,7 @@ export type {
   TableRules,
   DocumentNode,
   Inline,
+  Inset,
   PageSetup,
   ParagraphStyle,
   Size,
