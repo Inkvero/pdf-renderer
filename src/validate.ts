@@ -377,7 +377,7 @@ function blockFields(value: Obj, path: string, enclosing: Enclosing, inCell: boo
       return;
     }
     case 'grid': {
-      const o = object(value, path, ['type', 'columns', 'cells', 'gutter']);
+      const o = object(value, path, ['type', 'columns', 'cells', 'gutter', 'rowGap']);
       const cols = required(o, 'columns', path);
       columns(cols, join(path, 'columns'));
       const cellsPath = join(path, 'cells');
@@ -385,6 +385,7 @@ function blockFields(value: Obj, path: string, enclosing: Enclosing, inCell: boo
         rowOfCells(row, `${cellsPath}[${i}]`, enclosing, (cols as unknown[]).length, true);
       });
       optional(o, 'gutter', path, length);
+      optional(o, 'rowGap', path, length);
       return;
     }
     case 'box': {
