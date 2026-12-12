@@ -388,14 +388,16 @@ export function* flow(
     }
     // Nothing is added at the top of a page: the gap counts only after content.
     const y = last ? last.y + last.height + last.fragment.spaceAfter : 0;
-    if (y + fragment.height <= bodyHeight + EPSILON) {
+    // A fragment may need more room on the page than its own height (`reserve`); what follows it does not.
+    const needs = fragment.reserve === undefined ? fragment.height : Math.max(fragment.height, fragment.reserve);
+    if (y + needs <= bodyHeight + EPSILON) {
       put({ fragment, index: i, y, height: fragment.height });
       i += 1;
       continue;
     }
     // Too tall for any page: named by its own path, whatever it is kept with. A spacer is dropped at the top
     // of the next page instead. This also covers every fragment that does not fit on an empty page.
-    if (!fragment.discardable && !fragment.split && fragment.height > bodyHeight + EPSILON) {
+    if (!fragment.discardable && !fragment.split && needs > bodyHeight + EPSILON) {
       throw impossible('a part of the content is taller than the page body', fragment.path);
     }
     // A row that may be split is cut in the room left. One kept with what stands before it moves first, as

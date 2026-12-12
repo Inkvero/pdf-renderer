@@ -259,7 +259,8 @@ function columns(value: unknown, path: string): void {
 
 /**
  * Where a block stands: `noPlaced` names the container that refuses a `placed` block, and `noBreak` the one
- * (a box or a placed block, which never split) that refuses a page break or a section, when there is one.
+ * (a box or a placed block, which never split, or a beside block) that refuses a page break, a section or a
+ * beside block, when there is one.
  */
 interface Within {
   noPlaced?: string;
@@ -291,10 +292,17 @@ function textOnly(value: unknown, path: string, enclosing: Enclosing): void {
   block.content.forEach((child, i) => textOnly(child, `${join(path, 'content')}[${i}]`, enclosing));
 }
 
-/** Whether the last block of a group, through the groups and sections it ends with, is a table with `splitRows`. */
+/**
+ * Whether the last block of a group, through the groups, sections and the content of `beside` blocks it ends with,
+ * is a table with `splitRows`.
+ */
 function endsWithSplitTable(group: Obj): boolean {
   let block: unknown = group;
-  while (isObject(block) && (block.type === 'group' || block.type === 'section') && Array.isArray(block.content)) {
+  while (
+    isObject(block) &&
+    (block.type === 'group' || block.type === 'section' || block.type === 'beside') &&
+    Array.isArray(block.content)
+  ) {
     block = block.content[block.content.length - 1];
   }
   return isObject(block) && block.type === 'table' && block.splitRows === true;
@@ -485,6 +493,26 @@ function blockFields(value: Obj, path: string, enclosing: Enclosing, inCell: boo
       blocks(required(o, 'content', path), join(path, 'content'), enclosing, inCell, within);
       return;
     }
+    case 'beside': {
+      const o = object(value, path, ['type', 'side', 'width', 'gap', 'content']);
+      if (inCell) fail(path, 'a beside block may not appear inside a table or grid cell');
+      if (noBreak !== undefined) fail(path, `a beside block may not appear inside ${noBreak}`);
+      positive(required(o, 'width', path), join(path, 'width'), MAX_LENGTH);
+      optional(o, 'gap', path, length);
+      const sidePath = join(path, 'side');
+      const side = required(o, 'side', path);
+      if (isObject(side) && ['table', 'section', 'pageBreak', 'placed', 'beside'].includes(side.type as string)) {
+        fail(sidePath, 'must be a block a table or grid cell may hold, not a table, section, page break, placed block or beside block');
+      }
+      block_(side, sidePath, enclosing, true, { noPlaced: 'the side of a beside block', noBreak: 'the side of a beside block' });
+      // The content is paginated in the narrower width: anything that would start a page or leave the flow is refused.
+      blocks(required(o, 'content', path), join(path, 'content'), enclosing, false, {
+        ...within,
+        noPlaced: 'a beside block',
+        noBreak: 'a beside block',
+      });
+      return;
+    }
     case 'pageBreak':
       object(value, path, ['type']);
       if (inCell) fail(path, 'a page break may not appear inside a table or grid cell');
@@ -501,8 +529,8 @@ function blockFields(value: Obj, path: string, enclosing: Enclosing, inCell: boo
   }
 }
 
-/** Block types that only make sense in the page flow, never in a header or footer: a table may span pages. */
-const FLOW_ONLY = ['section', 'pageBreak', 'placed', 'table'];
+/** Block types that only make sense in the page flow, never in a header or footer: a table or a beside block may span pages. */
+const FLOW_ONLY = ['section', 'pageBreak', 'placed', 'table', 'beside'];
 
 /** Refuses flow-only blocks anywhere inside already validated band content. */
 function bandBlocks(list: unknown[], path: string): void {

@@ -24,6 +24,7 @@ export type {
 } from './tree.ts';
 export { validateDocument } from './validate.ts';
 export {
+  beside,
   box,
   checkbox,
   choices,

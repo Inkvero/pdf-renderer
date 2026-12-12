@@ -60,6 +60,14 @@ export function section(content: Block[], opts: Omit<Opts<'section'>, 'content'>
   return { type: 'section', content, ...opts };
 }
 
+/**
+ * Content beside one fixed block on the right: the content runs over as many pages as it needs in the width left
+ * of the side, the side stands at the top of its first page, and what follows starts below the taller of the two.
+ */
+export function beside(opts: Opts<'beside'>): Of<'beside'> {
+  return { type: 'beside', ...opts };
+}
+
 export function pageBreak(): Of<'pageBreak'> {
   return { type: 'pageBreak' };
 }
