@@ -122,6 +122,21 @@ describe('inset per axis, tables', () => {
     }
   });
 
+  it('caps an auto column at maxWidth by its x inset, not its y inset', () => {
+    const natural = width('ab cd');
+    const columns = [{ auto: true, maxWidth: natural + 10 }, { fr: 1 }] as const;
+    const rows = [[p('ab cd'), p('Rest')]];
+    // With 10 pt left and right the column wants natural + 20: it is capped at maxWidth and its text wraps.
+    const wide = lay([table({ columns: [...columns], inset: { x: 10, y: 0 }, rows })]).pages[0]!;
+    expect(find(wide, 'Rest').x).toBeCloseTo(20 + natural + 10 + 10, 9);
+    expect(find(wide, 'ab').x).toBe(30);
+    expect(find(wide, 'cd').x).toBe(30);
+    // With none left and right it wants its natural width, under maxWidth, however tall the y inset.
+    const tall = lay([table({ columns: [...columns], inset: { x: 0, y: 10 }, rows })]).pages[0]!;
+    expect(find(tall, 'Rest').x).toBeCloseTo(20 + natural, 9);
+    expect(find(tall, 'ab cd')).toMatchObject({ x: 20 });
+  });
+
   it('adds the y inset above and below the content of each row', () => {
     const [page] = lay([table({ columns: [{ fr: 1 }], inset: { x: 0, y: 6 }, rules: true, rows: [[p('Eins')], [p('Zwei')]] })]).pages;
     expect(find(page!, 'Eins')).toMatchObject({ x: 20 });
