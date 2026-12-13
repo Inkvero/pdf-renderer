@@ -258,6 +258,19 @@ describe('table, columns', () => {
     expect(error.code).toBe('LAYOUT_IMPOSSIBLE');
     expect(error.details).toMatchObject({ path: 'content[0].rows[0][1]' });
   });
+
+  it('cuts a word between characters down to one glyph a line, and refuses a column narrower than that glyph', () => {
+    const w = width('W');
+    const cellOf = (column: number): Block =>
+      table({ columns: [{ width: 260 - column }, { auto: true }], inset: 0, rows: [[p('a'), p('WWW')]] });
+    const cut = textsOf(lay([cellOf(w)]).pages[0]!).filter((t) => t.text.startsWith('W'));
+    expect(cut.map((t) => t.text)).toEqual(['W', 'W', 'W']);
+    for (const t of cut) expect(right(t)).toBeCloseTo(260 + 20, 6);
+    const error = layoutError(() => lay([cellOf(w - 0.01)]));
+    expect(error.code).toBe('LAYOUT_IMPOSSIBLE');
+    expect(error.message).toBe('the content of a cell is wider than its column');
+    expect(error.details).toMatchObject({ path: 'content[0].rows[0][1]' });
+  });
 });
 
 describe('table, pages', () => {

@@ -4,7 +4,7 @@
 import { RenderError } from '../errors.ts';
 import type { FontBook } from '../fonts.ts';
 import { pathBounds } from '../path.ts';
-import type { Block, Column, Inset, TableRules } from '../tree.ts';
+import type { AutoShrink, Block, Column, Inset, TableRules } from '../tree.ts';
 import { EPSILON } from '../units.ts';
 import { avoidBreak, insetAxes, layoutBlock, naturalWidth, onOnePage, stack } from './blocks.ts';
 import type { Fragment, LayoutContext, SplitFragment, TagParent } from './blocks.ts';
@@ -71,6 +71,31 @@ function ruleLines(rules: TableRules, geometry: Geometry, gutter: number, height
 const sum = (values: number[]): number => values.reduce((a, b) => a + b, 0);
 
 /**
+ * The widths of the `auto` columns (the other entries are 0) that want `wants` in all, in `room`, when they do
+ * not fit, by the fair rule: the share is the room divided by the columns still in the set; each column that
+ * wants at most the share keeps it and leaves the set, its width coming off the room; the rest each get the last
+ * share. Taken in ascending order, one column at a time, which gives the same widths as rounds that take all
+ * such columns at once, and the same whatever the order of the columns.
+ */
+function fairWidths(wants: number[], isAuto: boolean[], room: number, ctx: LayoutContext): number[] {
+  const order = wants.flatMap((_, c) => (isAuto[c] ? [c] : [])).sort((a, b) => wants[a]! - wants[b]! || a - b);
+  const widths = wants.map(() => 0);
+  let left = room;
+  let k = 0;
+  while (k < order.length && wants[order[k]!]! <= left / (order.length - k)) {
+    ctx.checkpoint();
+    widths[order[k]!] = wants[order[k]!]!;
+    left -= wants[order[k]!]!;
+    k += 1;
+  }
+  for (let j = k; j < order.length; j += 1) {
+    ctx.checkpoint();
+    widths[order[j]!] = left / (order.length - k);
+  }
+  return widths;
+}
+
+/**
  * Column widths within `width`: fixed columns take their width, `auto` columns the natural width of their
  * widest cell plus the x inset on both sides, or their `maxWidth` when that is less (all shrunk by one factor
  * when they do not fit next to the fixed columns), and `fr` columns share what is left in proportion. Without
@@ -84,6 +109,7 @@ export function columnGeometry(
   inset: Inset,
   gutter: number,
   ctx: LayoutContext,
+  autoShrink: AutoShrink = 'proportional',
 ): Geometry {
   const { x: insetX, y: insetY } = insetAxes(inset);
   const impossible = (message: string): RenderError => new RenderError('LAYOUT_IMPOSSIBLE', message, { path: ctx.path });
@@ -105,8 +131,11 @@ export function columnGeometry(
   const free = sum(wants.map((want, c) => (capped[c] ? 0 : want)));
   const fits = free <= width - held - gutters + EPSILON;
   const autoTotal = sum(wants);
-  const shrink = !fits && autoTotal > room + EPSILON ? room / autoTotal : 1;
-  const rest = fits ? Math.max(0, width - held - gutters - free) : Math.max(0, room - autoTotal * shrink);
+  const shrinks = !fits && autoTotal > room + EPSILON;
+  // 'fair': a column at most the equal share of what is left keeps what it wants; the others share the rest equally.
+  const share = shrinks && autoShrink === 'fair' ? fairWidths(wants, columns.map((col) => 'auto' in col), room, ctx) : undefined;
+  const shrink = shrinks && !share ? room / autoTotal : 1;
+  const rest = share ? 0 : fits ? Math.max(0, width - held - gutters - free) : Math.max(0, room - autoTotal * shrink);
   const frTotal = sum(columns.map((col) => ('fr' in col ? col.fr : 0)));
 
   const x: number[] = [];
@@ -117,14 +146,16 @@ export function columnGeometry(
     let w: number;
     if ('width' in col) w = col.width;
     else if ('fr' in col) w = (rest * col.fr) / frTotal;
-    else w = wants[c]! * shrink;
+    else w = share ? share[c]! : wants[c]! * shrink;
     if (w <= 2 * insetX + EPSILON && rows.some((row, r) => row[c] && naturalWidth(row[c], { ...ctx, path: `${rowPaths[r]}[${c}]` }) > 0)) {
       throw impossible(`column ${c + 1} has no room for its content`);
     }
     x.push(left);
     widths.push(w);
     // An unshrunk auto column holds its widest cell exactly, without rounding in between.
-    inner.push('auto' in col && !capped[c] && shrink === 1 ? natural[c]! : Math.max(0, w - 2 * insetX));
+    // A column that keeps what it wants under 'fair' holds its widest cell exactly as well.
+    const keeps = share ? w === wants[c] : shrink === 1;
+    inner.push('auto' in col && !capped[c] && keeps ? natural[c]! : Math.max(0, w - 2 * insetX));
     left += w + gutter;
   });
   const total = columns.length > 0 ? left - gutter : 0;
@@ -289,7 +320,7 @@ export function layoutTable(block: TableBlock, width: number, ctx: LayoutContext
   const inset = block.inset ?? DEFAULT_INSET;
   const rowPaths = [...header.map((_, r) => `${ctx.path}.header[${r}]`), ...block.rows.map((_, r) => `${ctx.path}.rows[${r}]`)];
   const gutter = block.gutter ?? 0;
-  const geometry = columnGeometry(block.columns, [...header, ...block.rows], rowPaths, width, inset, gutter, ctx);
+  const geometry = columnGeometry(block.columns, [...header, ...block.rows], rowPaths, width, inset, gutter, ctx, block.autoShrink);
   // `true` is a 0.3 pt black line under the rows; the object form sets the lines itself.
   const lined = typeof block.rules === 'object' ? block.rules : undefined;
   const table = ctx.artifact ? undefined : ctx.newTag('Table', ctx.parent.id());
@@ -468,7 +499,7 @@ export function layoutTable(block: TableBlock, width: number, ctx: LayoutContext
 export function layoutGrid(block: GridBlock, width: number, ctx: LayoutContext): Fragment[] {
   if (block.cells.length === 0) return [];
   const rowPaths = block.cells.map((_, r) => `${ctx.path}.cells[${r}]`);
-  const geometry = columnGeometry(block.columns, block.cells, rowPaths, width, 0, block.gutter ?? 0, ctx);
+  const geometry = columnGeometry(block.columns, block.cells, rowPaths, width, 0, block.gutter ?? 0, ctx, block.autoShrink);
   // The grid is one fragment: the whole of it must fit on a page.
   const inner = onOnePage(ctx, ctx.path);
   const rowGap = block.rowGap ?? 0;
