@@ -553,6 +553,7 @@ describe("beside, generated documents", () => {
       innerSpacer: 0,
       droppedSpacer: 0,
       modelled: 0,
+      headerMove: 0,
       modelledLines: 0,
     };
     const disagreements: string[] = [];
@@ -826,16 +827,15 @@ describe("beside, generated documents", () => {
         const sideTop = frame.r.y - (frameAlone.y - MARGIN) - MARGIN;
         const sideHeight = frameAlone.height;
         const { model, fragments } = modelOf(made, startY, sideHeight);
-        // Kinds of documents where the model and the library are known to differ (reported, open):
-        // "keepIntoCut": a row that may be cut is kept with what stands before it (through spacers): the flow moves
-        //   them to the next page first wherever something can move, also when the row would not fit whole there;
-        // "keepPastEnd": the content's last fragment that is not a spacer keeps with what follows the block;
-        // "droppedSpacer": the content holds an ordinary spacer taller than the body tied by a keep;
-        // "firstCut": the content's first fragment that is not a spacer is a row that may be cut.
-        const firstVisible = fragments.findIndex(
-          (f) => !f.discardable && !f.keptSpacer,
-        );
-        const keptIntoCut = fragments.some((f, k) => {
+        const differences: string[] = [];
+        const disagree = (what: string): void => {
+          differences.push(say(what));
+        };
+        // The released flow moves a row kept with the header rows whenever anything can move; the docs say only
+        // where moving helps. The flow does the same with a row that may be cut and is kept with a heading or a
+        // block kept with the next one. A document with such a row whose placement differs from the model's is
+        // compared with the content laid out alone (above), which it passes, but not with the model; it is counted.
+        const headerMove = fragments.some((f, k) => {
           if (f.split === undefined || k === 0) return false;
           let j = k;
           let avoided = false;
@@ -845,23 +845,6 @@ describe("beside, generated documents", () => {
           } while (j > 0 && fragments[j]!.discardable);
           return avoided || fragments[j]!.keepWithNext === true;
         });
-        const lastVisible = fragments.findLastIndex(
-          (f) => !f.discardable && !f.keptSpacer,
-        );
-        const kind = keptIntoCut
-          ? "keepIntoCut"
-          : lastVisible >= 0 && fragments[lastVisible]!.keepWithNext
-            ? "keepPastEnd"
-            : fragments.some(
-                  (f) => f.discardable && f.height > height - 2 * MARGIN,
-                )
-              ? "droppedSpacer"
-              : firstVisible >= 0 && fragments[firstVisible]!.split
-                ? "firstCut"
-                : "other";
-        const disagree = (what: string): void => {
-          disagreements.push(`${kind} ${say(what)}`);
-        };
         if (model.form === "impossible") {
           disagree(`model: impossible (${model.reason}), library laid it out`);
         } else {
@@ -917,6 +900,8 @@ describe("beside, generated documents", () => {
               );
           }
         }
+        if (headerMove && differences.length > 0) count.headerMove += 1;
+        else disagreements.push(...differences);
       }
       void variant;
     }
@@ -924,11 +909,8 @@ describe("beside, generated documents", () => {
     console.info(
       `beside, model disagreements: ${disagreements.length}\n${disagreements.join("\n")}`,
     );
-    // Every disagreement falls in a kind that is reported and open; none elsewhere.
-    expect(
-      disagreements.filter((d) => d.startsWith("other ")),
-      "disagreements with the model",
-    ).toEqual([]);
+    // The library places every part where the model of the rules does, wherever the model gives a value.
+    expect(disagreements, "disagreements with the model").toEqual([]);
     expect(count.checked).toBeGreaterThan(DOCUMENTS * 0.8);
     expect(count.continued).toBeGreaterThan(100);
     expect(count.moved).toBeGreaterThan(20);
