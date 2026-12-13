@@ -15,7 +15,7 @@
 //       pieces of line breaking and the drawn pieces) is recorded and must hold such a character, but for a
 //       single code point, which the library measures on its own for an estimate.
 // (b) The bytes, or the error, of every document pinned as one digest per batch of documents, as laid out
-//     by 0.9.0, and the fixture and the examples pinned one by one.
+//     by 0.9.0, and the fixture and the examples pinned one by one (see `PINNED_EXAMPLES`).
 
 import { createHash } from 'node:crypto';
 import { LineBreaker } from 'linebreak';
@@ -65,11 +65,14 @@ const PINNED: string[] = [
   '509ee8f7e0d695e85146d03bcb4b826ece01c1c2279ab497e24f1052b08c636d',
   '96385339e9538d9b42851fec1647270b61571a35a6105f373497d6f80838f4d7',
 ];
-/** The fixture and the three examples as 0.9.0 renders them. */
+/**
+ * The fixture and the three examples as 0.9.0 renders them, but for the invoice, whose amounts stand alone in table
+ * cells: pinned with a piece without letters shaped with the script of the text around it.
+ */
 const PINNED_EXAMPLES: string[] = [
   'ee25d77a92df54855078b66187e9ea394cf51d59c111381108e7739b714aa2f7',
   'b749df2c6ba589215fe363c7677d0c26d3f776001a22a25c71cd0dd982f7e680',
-  'a32e4ed5ce7176ea9771310e077682ac8a531fe572949c393a7d1846a872c4b8',
+  '013291023906071d617714b03238f7a909d7eb17b82576580b523807935b987d',
   '7790d19344a39161851856a6d1551c66fd63813082cfcf75942e8692f98fdabd',
 ];
 
@@ -489,7 +492,7 @@ describe('documents with a letter in every piece', () => {
     }
   });
 
-  it('render the fixture and the examples to the bytes of 0.9.0', { timeout: 120_000 }, async () => {
+  it('render the fixture and the examples to their pinned bytes', { timeout: 120_000 }, async () => {
     const basic = basicFixture();
     const got = [pinnedHash((await render(basic.document, { fonts: basic.fonts })).pdf)];
     const exampleFonts = loadFonts();

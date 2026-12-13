@@ -4,8 +4,9 @@
 // Private-use characters in drawn text are refused. The invariant, on generated documents (paragraphs,
 // headings, table cells in auto and fractional columns, check box and choices labels, a placed block,
 // headers and footers; hyphenation on and off; Inter alone and with a fallback font): a document without
-// them renders exactly the bytes it rendered on 0.5.0, or fails with the same error; the same document with
-// one private-use character put into one of its texts at a random place is refused, naming it.
+// them renders exactly the bytes it rendered on 0.5.0, but for a piece without letters shaped with the script of
+// the text around it, or fails with the same error; the same document with one private-use character put into one
+// of its texts at a random place is refused, naming it.
 
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
@@ -134,7 +135,7 @@ function texts(document: DocumentNode): Holder[] {
 const PRIVATE_USE = [0xe088, 0xe000, 0xf6c3, 0xf8ff, 0xf020, 0xf0000, 0xffffd, 0x100000, 0x10fffd, 0xe8e8];
 
 describe('private-use characters, the invariant', () => {
-  it('renders 150 generated documents as on 0.5.0, and refuses each with a private-use character put in', { timeout: 600_000 }, async () => {
+  it('renders 150 generated documents as pinned, and refuses each with a private-use character put in', { timeout: 600_000 }, async () => {
     const started = performance.now();
     const digest = createHash('sha256');
     let rendered = 0;
@@ -178,9 +179,10 @@ describe('private-use characters, the invariant', () => {
     console.info(
       `private-use characters, the invariant: ${rendered} rendered, ${refusedByRule} refused, ${failedBefore} failing without, ${JSON.stringify([...paths])} in ${Math.round((performance.now() - started) / 1000)} s`,
     );
-    // The outcomes of the 150 documents without private-use characters on 0.5.0: hashes and errors, joined.
-    // 139 of them render; 11 fail, as they did on 0.5.0.
-    expect(digest.digest('hex')).toBe('41731bb4f0857cad664a72819a6e1cdd97cff8694233654344b264c943e0a8e4');
+    // The outcomes of the 150 documents without private-use characters: hashes and errors, joined, as on 0.5.0
+    // but for a piece without letters shaped with the script of the text around it (18 move). 139 of them render;
+    // 11 fail, as on 0.5.0.
+    expect(digest.digest('hex')).toBe('9e6634e7ff925a96197dc5d681535612be5fe7d65d589d3c179d9e8fbd3e1155');
     expect(rendered).toBeGreaterThan(130);
     // Every place holds a share of the characters put in.
     for (const place of ['header', 'footer', 'placed', 'body', 'body table', 'body table checkbox', 'body checkbox', 'body choices']) {

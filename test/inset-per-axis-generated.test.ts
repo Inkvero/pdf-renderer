@@ -5,8 +5,8 @@
 // gutters, `auto` columns with and without `maxWidth`, boxes with strokes and radii in cells and on their own,
 // grids, page breaks, pages of several sizes):
 //
-// (a) the bytes of 0.8.0, or its error, pinned as one digest per run of 500 documents, and the fixture and the
-//     examples pinned one by one;
+// (a) the bytes of 0.8.0, or its error, but for a piece without letters shaped with the script of the text
+//     around it; pinned as one digest per run of 500 documents, and the fixture and the examples pinned one by one;
 // (b) with every `inset: n` written as `inset: { x: n, y: n }`: the bytes of (a).
 
 import { createHash } from 'node:crypto';
@@ -175,18 +175,18 @@ function perAxis(document: DocumentNode): { document: DocumentNode; count: numbe
 /** The outcome of each generated document, kept by the first test for the last one. */
 const outcomes = new Map<number, string>();
 
-/** The outcomes of 0.8.0 for each run of `RUN` generated documents, hashes and errors joined. */
+/** The outcomes for each run of `RUN` generated documents, hashes and errors joined (see (a)). */
 const PINNED = [
-  'b4a99580988af4b45bff1d95e8389a34cab0808eb92fabc38a99297e4cdf9c6f',
-  '9062ae1e65abb99fe29e7894c90d400bd205e74b68e7f7e8edf500062963e96a',
-  '904478edbe889114f50c5a4f8904219dba76a291d159d5293638007befe83f18',
-  '741598a7f75ac592778c357f2e9e1f78b9d6f6d8001d552f7b53159546d12f83',
-  'b7165c0850a0f956efd212a5b27e32cf25334c91a1fef806fe6139b17f7c9403',
-  'cf108b97fdfd1281472d5e9dc6c03f91f00b7b5a10184b4e19ad89ea3dba43fa',
+  'f608cec728c560a8bc510f2480a2c8c0de43337e1be23a44eea8bf4d9ea343b8',
+  '6cff9d52bc8d2d679ab3f2daf4d1c9c559d5bb118366dfa68ab44c0d9dfd0e4b',
+  'f0cec09c22d003d3102b879d9a6e635bd73132568008edc73ab04841fbb6879d',
+  'c46838c489bca2be7a2b3bbe8ef7f336cb9ac1a8814358727d51d7d3c1f93935',
+  'b8d0476aa5751d1969cdfb353d86d9519ee1907e1e4fa5a26b9f2f40b9b6ee03',
+  '9d45e2540dcb4e2e43feda8770e2f06d92293f3b38e18f1712ccbb875d0f3238',
 ];
 
 describe('number insets, generated', () => {
-  it('render the fixture and the examples to the bytes of 0.8.0', { timeout: 120_000 }, async () => {
+  it('render the fixture and the examples to their pinned bytes', { timeout: 120_000 }, async () => {
     const basic = basicFixture();
     const got = [pinnedHash((await render(basic.document, { fonts: basic.fonts })).pdf)];
     const exampleFonts = loadFonts();
@@ -197,12 +197,12 @@ describe('number insets, generated', () => {
     expect(got).toEqual([
       'ee25d77a92df54855078b66187e9ea394cf51d59c111381108e7739b714aa2f7',
       'b749df2c6ba589215fe363c7677d0c26d3f776001a22a25c71cd0dd982f7e680',
-      'a32e4ed5ce7176ea9771310e077682ac8a531fe572949c393a7d1846a872c4b8',
+      '013291023906071d617714b03238f7a909d7eb17b82576580b523807935b987d',
       '7790d19344a39161851856a6d1551c66fd63813082cfcf75942e8692f98fdabd',
     ]);
   });
 
-  it(`render ${DOCUMENTS} documents to the bytes of 0.8.0`, { timeout: 900_000 }, async () => {
+  it(`render ${DOCUMENTS} documents to their pinned bytes`, { timeout: 900_000 }, async () => {
     const started = performance.now();
     const digests: string[] = [];
     const count = { rendered: 0, failed: 0 };

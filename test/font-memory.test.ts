@@ -15,9 +15,12 @@ import { formDocument, formFonts, formOptions, formWords } from './support/form.
 import { random } from './support/generated-text.ts';
 import { pinnedHash } from './support/pinned.ts';
 
-/** The pinned bytes of the two forms, as 0.5.0 wrote them before fonts were kept. */
+/**
+ * The pinned bytes of the two forms, as 0.5.0 wrote them before fonts were kept; the long one with
+ * a piece without letters shaped with the script of the text around it.
+ */
 const ONE_PAGE = 'fe236d5d7dde64385f489e10ec4dfada2bc4ecc01c2f7a03d003d6c79a6848b7';
-const LONG = '94d0a82f60de2f095a364390006bad422362169f8ff94281047505b4823cf0f5';
+const LONG = 'bb85cbeb6bf11702581b571441fcb07f190d12a166d6d7fb1158deda012e4ac2';
 
 const run = async (document: DocumentNode, options: RenderOptions): Promise<string> => pinnedHash((await render(document, options)).pdf);
 
