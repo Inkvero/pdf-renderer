@@ -180,17 +180,16 @@ describe('splitByFace', () => {
     ]);
   });
 
-  it('keeps a space with the character before it: symbols separated by spaces are one piece', () => {
-    expect(split(`${BOX} ${TICKED} ${SPADE}`)).toEqual([[M, `${BOX} ${TICKED} ${SPADE}`]]);
+  it('draws a space in the face of the run, whatever stands beside it: symbols separated by spaces are a row of pieces', () => {
+    expect(split(`${BOX} ${TICKED} ${SPADE}`)).toEqual([[M, BOX], [I, ' '], [M, TICKED], [I, ' '], [M, SPADE]]);
     expect(split(`${BOX} offen ${TICKED}${SPADE} erledigt`)).toEqual([
-      [M, `${BOX} `],
-      [I, 'offen '],
-      [M, `${TICKED}${SPADE} `],
-      [I, 'erledigt'],
+      [M, BOX],
+      [I, ' offen '],
+      [M, `${TICKED}${SPADE}`],
+      [I, ' erledigt'],
     ]);
-    // A space that begins the text has no character before it.
-    expect(split(` ${BOX} a`)).toEqual([[I, ' '], [M, `${BOX} `], [I, 'a']]);
-    expect(split(`${BOX}${NBSP}${BOX}`)).toEqual([[M, `${BOX}${NBSP}${BOX}`]]);
+    expect(split(` ${BOX} a`)).toEqual([[I, ' '], [M, BOX], [I, ' a']]);
+    expect(split(`${BOX}${NBSP}${BOX}`)).toEqual([[M, BOX], [I, NBSP], [M, BOX]]);
   });
 
   it('keeps a character no face has in the face of the run', () => {
@@ -237,7 +236,7 @@ describe('splitByFace', () => {
     const monoFace = other.face(MONO, 400, false);
     const cut = (value: string): [string, string][] => splitByFace(other, monoFace, value).map((piece) => [piece.face.key, piece.text]);
     expect(other.has(monoFace, 0x1c6)).toBe(false);
-    expect(cut('Done \u01c6 and more.')).toEqual([[M, 'Done '], [I, '\u01c6 '], [M, 'and more.']]);
+    expect(cut('Done \u01c6 and more.')).toEqual([[M, 'Done '], [I, '\u01c6'], [M, ' and more.']]);
     const arabic = 'Done \u01c6 \u0628\u0627\u0628 is the Arabic word for door.';
     expect(cut(arabic)).toEqual([[M, arabic]]);
     const lao = 'Status: \u01c6 \u0e9a\u0eb3 means nothing here.';
@@ -317,13 +316,13 @@ describe('layout with fallback fonts', () => {
 
   it('draws each piece in its face, on one line, one after the other', () => {
     expect(pieces([paragraph([`${BOX} offen ${TICKED} erledigt`])], [MONO])).toEqual([
-      [M, `${BOX} `],
-      [I, 'offen '],
-      [M, `${TICKED} `],
-      [I, 'erledigt'],
+      [M, BOX],
+      [I, ' offen '],
+      [M, TICKED],
+      [I, ' erledigt'],
     ]);
-    // A row of symbols separated by spaces is one item, not one for each symbol and each space.
-    expect(pieces([paragraph([`${BOX} ${TICKED} ${BOX} ${TICKED}`])], [MONO])).toEqual([[M, `${BOX} ${TICKED} ${BOX} ${TICKED}`]]);
+    // A row of symbols separated by spaces is an item for each symbol and each space: the spaces are the font's own.
+    expect(pieces([paragraph([`${BOX} ${TICKED} ${BOX} ${TICKED}`])], [MONO])).toEqual([[M, BOX], [I, ' '], [M, TICKED], [I, ' '], [M, BOX], [I, ' '], [M, TICKED]]);
   });
 
   it('follows the weight of each run', () => {
@@ -475,7 +474,7 @@ describe('a symbol followed by a variation selector', () => {
       expect(read.blocks.map((block) => block.text)).toEqual([source.replace(SELECTORS, '')]);
     }
     // U+2611 and U+2714 come from the fallback font, U+26A0 from Inter.
-    expect(pieces([paragraph([PASTED.join(' ')])], [MONO])).toEqual([[M, '\u2611 '], [I, '\u26a0 '], [M, '\u2714']]);
+    expect(pieces([paragraph([PASTED.join(' ')])], [MONO])).toEqual([[M, '\u2611'], [I, ' \u26a0 '], [M, '\u2714']]);
   });
 
   it('fails on the symbol, not on the selector, when no font has the symbol', async () => {
@@ -524,8 +523,8 @@ describe('a symbol followed by a variation selector', () => {
       paragraph(['\u2610 offen \u2611 erledigt \u26a0 Achtung \u2714 fertig']),
       paragraph(['Be\u00adtriebs\u200bkosten Zähler\u200dstand Wort\u2060bindung und \u200c ohne Bindung ', text('\u2714 fett', { weight: 700 })], { hyphenate: true }),
     ];
-    // The bytes 0.4.0 wrote, without the version that wrote them.
-    expect(pinnedHash((await render(documentOf(content), { fonts, fallbackFonts: [MONO] })).pdf)).toBe('1f0efb14c239444c45a854c26c09d3558e85e91a36b5160d4b566898f139ab5c');
+    // The bytes 0.4.0 wrote, but for the spaces beside the symbols, which are drawn in the font of the text.
+    expect(pinnedHash((await render(documentOf(content), { fonts, fallbackFonts: [MONO] })).pdf)).toBe('5be5e631a68a834bf77e186d4140e6be1a2db852c17e3d015b38b76f96495c3e');
     const plain = [paragraph(['Be\u00adtriebs\u200bkosten Zähler\u200dstand Wort\u2060bindung \u26a0 Achtung'])];
     expect(pinnedHash((await render(documentOf(plain), { fonts: inter })).pdf)).toBe('415df68ce918b87cf91282d7ab7372d1f2515229e96d9b4df3875612c9139ba6');
   });
@@ -608,7 +607,7 @@ describe('a space next to a character drawn in a fallback font', () => {
   const spaceWidth = book.measure(face, ' ', 10);
   const widthOf = (value: string): number => {
     const runs = splitByFace(book, face, value).map((piece) => ({ ...piece, size: 10, color: '#000000', features: [], lang: 'de' }));
-    const { lines } = breakLinesTraced(runs, 10_000, { align: 'left', lineHeight: { em: 1.4 }, book, fallback: { face, size: 10 } });
+    const { lines } = breakLinesTraced(runs, 10_000, { align: 'left', lineHeight: { em: 1.4 }, hyphenate: false, book, fallback: { face, size: 10 } });
     expect(lines).toHaveLength(1);
     return lines[0]!.width;
   };

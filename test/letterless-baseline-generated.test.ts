@@ -29,9 +29,11 @@ import { box, checkbox, choices, grid, group, heading, line, pageBreak, paragrap
 import type { Block, Column, DocumentNode, FontInput, Inline, TableRules } from '../src/index.ts';
 import { FontBook } from '../src/fonts.ts';
 import { hyphenationPoints } from '../src/hyphenate.ts';
-import { splitByFace } from '../src/text/faces.ts';
+import { NEVER_DRAWN } from '../src/fonts.ts';
+import { fallbackMaySupply, splitByFace } from '../src/text/faces.ts';
 import { basicFixture, loadFont } from './support/fixtures.ts';
 import { pinnedHash } from './support/pinned.ts';
+import { structureText } from './support/struct.ts';
 
 const MONO = 'DejaVu Sans Mono';
 const HEBREW = 'Noto Sans Hebrew';
@@ -51,19 +53,43 @@ const FALLBACKS: readonly (readonly string[])[] = [[], [MONO], [MONO, HEBREW, AR
 const DOCUMENTS = 1600;
 const RUN = 200;
 
-/** The seeds in which 0.9.0 shapes a text without a letter after all (see the test); found by the check below, none by guess. */
-const EXCLUDED = new Set<number>([31, 178, 242, 247, 371, 508, 537, 587, 664, 718, 775, 924, 928, 1065, 1070, 1250, 1262, 1284, 1301, 1314]);
+/** The seeds in which 0.9.0 shapes a text without a letter after all (see the test); found by the check below, none by guess. (Seeds 1065 and 1250 were two more, because a text of spaces only was shaped there: such a text is no longer counted.) */
+const EXCLUDED = new Set<number>([31, 178, 242, 247, 371, 508, 537, 587, 664, 718, 775, 924, 928, 1070, 1262, 1284, 1301, 1314]);
 
-/** The outcomes of 0.9.0 for each batch of `RUN` generated documents, hashes and errors joined. */
+/** The outcomes of 0.9.0 for each batch of `RUN` generated documents without a space after a fallback character, hashes and errors joined. */
 const PINNED: string[] = [
-  '79131432c7f770d5bd4b01125918920a2824bb4bd86a3bd0f4d6994aeabb48c0',
-  'e778434eae3f92d91fc85a019838e385807f8790cb5c8f28ff3dff0d88b2935f',
-  '6883c40dc86ef716a9bf8ca3430e470ad03b8777f4eda6b4560cf03cd67de5bb',
-  '14ef1db3667838706f6ed6ae0476799a94070adf40aa5d1bb4d718460c9f5ea2',
-  'fde7387fbd17f6cc866339a21e447917b907d4990c76822641df2e54a86e0558',
-  '507d700581ac5bb3a2de1799db5771133952fd42decce30693f0257b85e7caa3',
-  '509ee8f7e0d695e85146d03bcb4b826ece01c1c2279ab497e24f1052b08c636d',
-  '96385339e9538d9b42851fec1647270b61571a35a6105f373497d6f80838f4d7',
+  '5926701b89e455f311b0897c068ba2b1ac87b68153f61f06a41b8135a4efb71f',
+  '11a87803585ed43d67d6bbc8f56b703011f64f8f10b8acad26ec528c3a6fcf6d',
+  '94d5fc265e25d210f9cd775a76f51077eb0d9a154b3f56267a19f856a9efefbc',
+  'db32c47d901a0c32ad89537792bfcbcae8f6775b2cd40828640f828f62a3d28a',
+  '2fb56ae9fcc6c1dc16a407c28365e6e356d219dbbfbb5bc1d9a094ce23a82826',
+  'fdbde184d213fada8c99e909adbe85a82a9876e3ee71b0209b24c0cc0a125bda',
+  'eeca1f66ddb8911c519ce39211fe1f2b0caf00d2f2dd40d1d8b64266973539fa',
+  '43787e23d3c3a85b8e8faf4bc1a8f236396d66a8f941803f97eba087f4c23e98',
+];
+
+/** The outcomes for the documents with a space after a character from a fallback font (`spaceAfterFallback`), as laid out once such a space takes the font of the text. */
+const PINNED_SPACE: string[] = [
+  '8ce916799ea251d42e2c6e2232f7e4730080c709262ef179a83795df383bd961',
+  'd57ace0f8dbba303341624e31ac587ae6a52f2096f0b2b35ccb5d75731816f07',
+  '3b23835d0931315c0f34a91a14e145b788000b2bb937d88dae06004fafa00481',
+  '6d28540b1615b771988a844843146631f27328ca463cfe219996f5c28328a249',
+  '60926db83b8c6e55f2cc4896133b22659d20b0eda1761df7da4c009c1c1aee7d',
+  '2ab483bd05185e9bd486be50506afec4f93af3b095a72ab3dbf35b29f68fa318',
+  '4af64efdd19536d8e68debf3a89f8875d60b39c52daef798064d2863943d0eb4',
+  '3f9baef66e9e7d13ba20e7f9a5996a87dde7635b07dd3981fe2de81388094da5',
+];
+
+/** The text read back through the tag tree (in NFC, soft hyphens removed) of the same documents: as 0.9.0 gave it. */
+const PINNED_SPACE_TEXT: string[] = [
+  'f24b1782ecd6fdf1029649c957b40146ae1426f051a09c3bb634bed22a27d9f9',
+  'b834f77aff34792a6d0616961eb864ef7d8f91fa0de1667acdd5aa0912cd04fe',
+  '162d7f0c80413239ac61311164d9504430583cff42fc1beeb0ba656d6ddf1755',
+  '2db056c6b0a0ed9bb1e3b982703eac234ddb6c8a938cf2fb443763071b879df6',
+  'b654fd8554dd3d839ab77cc29ef674759e76db8fe57531d079ce43a596c7d1c8',
+  'f7c437d11fce0fc20c0aa108522811371ec2203c8bb94807ba990d1606e1c4bf',
+  '9fff889269fa1b886b095fe77421cb7b1f7c4b0208b50d9bd5b7bed22addadb1',
+  'c5d15d8ba96bb5080d0f3ec793011b228f1879d8a719d2b7f5ebb265576a6429',
 ];
 /**
  * The fixture and the three examples as 0.9.0 renders them, but for the invoice, whose amounts stand alone in table
@@ -96,6 +122,8 @@ const random = (seed: number): (() => number) => {
  * Unknown (the test fontkit makes when it picks a script from a text; a text with none is shaped under the
  * font's default script).
  */
+/** A piece of spaces and no-break spaces only (a space that takes the font of the text, standing between two pieces of a fallback font): shaped as Latin, with no pair to adjust. */
+const ONLY_SPACES = /^[ \u00a0\u00ad]+$/u;
 const HAS_SCRIPT = /[^\p{Script=Common}\p{Script=Inherited}\p{Script=Unknown}]/u;
 
 /** One paragraph's runs as the checker sees them: the texts in order, with what decides the cuts. */
@@ -200,9 +228,41 @@ function letterlessParts(paragraph: Paragraph, book: FontBook): string[] {
   for (let i = 1; i < ordered.length; i += 1) {
     // A soft hyphen is not drawn and not shaped (the font book removes it before measuring): a part of it alone is no piece.
     const part = all.slice(ordered[i - 1]!, ordered[i]!);
-    if (part.replaceAll('\u00ad', '') !== '' && !HAS_SCRIPT.test(part)) bad.push(part);
+    if (part.replaceAll('\u00ad', '') !== '' && !HAS_SCRIPT.test(part) && !ONLY_SPACES.test(part)) bad.push(part);
   }
   return bad;
+}
+
+
+/**
+ * Whether a document holds a space or a no-break space after a character that a fallback font supplies (the
+ * mark of such a character, a soft hyphen or a line feed in between do not matter): in a paragraph without
+ * right-to-left text, such a space is drawn in the font of the text and not, as in 0.9.0, in the fallback
+ * font. A run with a character of a script of its own is not cut and has none. Spaces before such a
+ * character, at the start of a run and after text in the font of the text are as they were.
+ */
+function spaceAfterFallback(document: DocumentNode, book: FontBook): boolean {
+  const face = book.face('Inter', 400, false);
+  const chain = book.chain(face);
+  const noGlyph = (code: number): boolean => code === 0x0a || NEVER_DRAWN.has(code);
+  return paragraphsOf(document).some(
+    (paragraph) =>
+      !paragraph.rightToLeft &&
+      paragraph.runs.some((run) => {
+        if (![...run].every((ch) => noGlyph(ch.codePointAt(0) as number) || fallbackMaySupply(ch))) return false;
+        let inFallback = false;
+        for (const ch of run) {
+          const code = ch.codePointAt(0) as number;
+          if (noGlyph(code) || /\p{M}/u.test(ch)) continue;
+          if (code === 0x20 || code === 0xa0) {
+            if (inFallback) return true;
+            continue;
+          }
+          inFallback = !book.has(face, code) && chain.slice(1).some((other) => book.has(other, code));
+        }
+        return false;
+      }),
+  );
 }
 
 /** The texts shaped while a document renders, recorded when they hold no character of a script of its own. */
@@ -218,7 +278,7 @@ beforeAll(() => {
       shaped += 1;
       // A single code point is measured on its own for an estimate (`estimateEnd` in lines.ts: each distinct code
       // point once per render, to bound a search); it has no pair to adjust and is not a piece of a line.
-      if ([...text].length > 1 && !HAS_SCRIPT.test(text)) letterless.add(text);
+      if ([...text].length > 1 && !HAS_SCRIPT.test(text) && !ONLY_SPACES.test(text)) letterless.add(text);
       return original.call(this, face, text, ...rest);
     };
     restores.push(() => {
@@ -459,6 +519,91 @@ const bookFor = (fallbackFonts: string[]): FontBook => {
   return book;
 };
 
+/** The one pass over the generated documents that both tests read. */
+interface Generated {
+  started: number;
+  digests: string[];
+  spaceDigests: string[];
+  /** Null when `pdfinfo` is not available. */
+  textDigests: string[] | null;
+  unexpected: string[];
+  errors: Map<string, number>;
+  count: { rendered: number; failed: number; excluded: number; spaced: number; spacedExcluded: number; paragraphs: number; rightToLeft: number; withFallback: number; hyphenated: number; texts: number };
+}
+let generatedRun: Promise<Generated> | undefined;
+const generated = (): Promise<Generated> => (generatedRun ??= generate_all());
+
+async function generate_all(): Promise<Generated> {
+  const started = performance.now();
+  const digests: string[] = [];
+  const spaceDigests: string[] = [];
+  const textDigests: string[] = [];
+  let haveText = true;
+  const unexpected: string[] = [];
+  const errors = new Map<string, number>();
+  const count = { rendered: 0, failed: 0, excluded: 0, spaced: 0, spacedExcluded: 0, paragraphs: 0, rightToLeft: 0, withFallback: 0, hyphenated: 0, texts: 0 };
+  let digest = createHash('sha256');
+  let spaceDigest = createHash('sha256');
+  let textDigest = createHash('sha256');
+  for (let seed = 1; seed <= DOCUMENTS; seed += 1) {
+    const { document, fallbackFonts } = generate(seed);
+    const paragraphs = paragraphsOf(document);
+    const book = bookFor(fallbackFonts);
+    const bad = paragraphs.flatMap((paragraph) => letterlessParts(paragraph, book));
+    expect(bad, `seed ${seed}: parts without a letter`).toEqual([]);
+    count.paragraphs += paragraphs.length;
+    count.rightToLeft += paragraphs.filter((paragraph) => paragraph.rightToLeft).length;
+    count.hyphenated += paragraphs.filter((paragraph) => paragraph.hyphenate).length;
+    if (fallbackFonts.length > 0) count.withFallback += 1;
+    const spacedText = spaceAfterFallback(document, book);
+
+    letterless.clear();
+    const before = shaped;
+    const got = await outcome(document, fallbackFonts);
+    const spaced = spacedText;
+    count.texts += shaped - before;
+    if (letterless.size > 0 && EXCLUDED.has(seed)) {
+      // Where a line is close to the width it is given, line breaking measures trial parts of a word that can be
+      // letterless (a word cut before its punctuation). A document of 0.9.0 in which that happens is not one
+      // without a letterless piece, and is left out of the digest (its bytes may rightly change).
+      count.excluded += 1;
+      if (spaced) {
+        count.spacedExcluded += 1;
+        spaceDigest.update(`${seed} excluded\n`);
+        textDigest.update(`${seed} excluded\n`);
+      } else digest.update(`${seed} excluded\n`);
+    } else {
+      if (letterless.size > 0) unexpected.push(`seed ${seed}: ${JSON.stringify([...letterless])}`);
+      if (spaced) count.spaced += 1;
+      else if (/^[0-9a-f]{64}$/.test(got)) count.rendered += 1;
+      else {
+        count.failed += 1;
+        const code = got.slice(0, 90);
+        errors.set(code, (errors.get(code) ?? 0) + 1);
+      }
+      expect(got, `seed ${seed}`).not.toMatch(/^INTERNAL/);
+      if (spaced) {
+        spaceDigest.update(`${seed} ${got}\n`);
+        if (/^[0-9a-f]{64}$/.test(got) && haveText) {
+          const { pdf } = await render(document, { fonts: FONTS, fallbackFonts, limits: { maxPages: 50 } });
+          const read = await structureText(pdf);
+          if (read === null) haveText = false;
+          else textDigest.update(`${seed} ${read.blocks.map((block) => block.text.replace(/­/g, '')).join('\n').normalize('NFC')}\n`);
+        }
+      } else digest.update(`${seed} ${got}\n`);
+    }
+    if (seed % RUN === 0) {
+      digests.push(digest.digest('hex'));
+      spaceDigests.push(spaceDigest.digest('hex'));
+      textDigests.push(textDigest.digest('hex'));
+      digest = createHash('sha256');
+      spaceDigest = createHash('sha256');
+      textDigest = createHash('sha256');
+    }
+  }
+  return { started, digests, spaceDigests, textDigests: haveText ? textDigests : null, unexpected, errors, count };
+}
+
 describe('documents with a letter in every piece', () => {
   it('the checker finds the parts without a letter that the library can stand alone', () => {
     const book = bookFor([MONO]);
@@ -466,12 +611,14 @@ describe('documents with a letter in every piece', () => {
       letterlessParts({ runs, hyphenate: false, lang: 'en', rightToLeft: false, ...extra }, book);
     expect(check(['The date 17.11.2026 is set'])).toEqual(['17.11.2026 ']);
     expect(check(['due ', '17.11.2026'])).toEqual(['17.11.2026']);
-    expect(check(['due', ' 2026'])).toEqual([' ', '2026']);
+    expect(check(['due', ' 2026'])).toEqual(['2026']);
     expect(check(['ab-12'])).toEqual([]);
     expect(check(['ab-', '12'])).toEqual(['12']);
     expect(check(['ab → cd'])).toEqual(['→ ']);
     expect(check(['ɕɼ2'])).toEqual(['2']);
-    expect(check(['name amount', ' '])).toEqual([' ']);
+    // A piece of spaces only is no part without a letter: it is shaped as Latin and has no pair to adjust.
+    expect(check(['name amount', ' '])).toEqual([]);
+    expect(check(['ɕɼ \u00a0 ɕɼ'])).toEqual([]);
     expect(check(['a1,250.00 of the name ', 'value'])).toEqual([]);
     expect(check(['שלום 12'], { rightToLeft: true })).toEqual(['12']);
     expect(check(['שלום', ' abc'], { rightToLeft: true })).toHaveLength(1);
@@ -504,56 +651,26 @@ describe('documents with a letter in every piece', () => {
   });
 
   it(`render ${DOCUMENTS} documents, each piece with a letter, to the bytes of 0.9.0`, { timeout: 1_800_000 }, async () => {
-    const started = performance.now();
-    const digests: string[] = [];
-    const unexpected: string[] = [];
-    const errors = new Map<string, number>();
-    const count = { rendered: 0, failed: 0, excluded: 0, paragraphs: 0, rightToLeft: 0, withFallback: 0, hyphenated: 0, texts: 0 };
-    let digest = createHash('sha256');
-    for (let seed = 1; seed <= DOCUMENTS; seed += 1) {
-      const { document, fallbackFonts } = generate(seed);
-      const paragraphs = paragraphsOf(document);
-      const book = bookFor(fallbackFonts);
-      const bad = paragraphs.flatMap((paragraph) => letterlessParts(paragraph, book));
-      expect(bad, `seed ${seed}: parts without a letter`).toEqual([]);
-      count.paragraphs += paragraphs.length;
-      count.rightToLeft += paragraphs.filter((paragraph) => paragraph.rightToLeft).length;
-      count.hyphenated += paragraphs.filter((paragraph) => paragraph.hyphenate).length;
-      if (fallbackFonts.length > 0) count.withFallback += 1;
-
-      letterless.clear();
-      const before = shaped;
-      const got = await outcome(document, fallbackFonts);
-      count.texts += shaped - before;
-      if (letterless.size > 0 && EXCLUDED.has(seed)) {
-        // Where a line is close to the width it is given, line breaking measures trial parts of a word that can be
-        // letterless (a word cut before its punctuation). A document of 0.9.0 in which that happens is not one
-        // without a letterless piece, and is left out of the digest (its bytes may rightly change).
-        count.excluded += 1;
-        digest.update(`${seed} excluded\n`);
-      } else {
-        if (letterless.size > 0) unexpected.push(`seed ${seed}: ${JSON.stringify([...letterless])}`);
-        if (/^[0-9a-f]{64}$/.test(got)) count.rendered += 1;
-        else {
-          count.failed += 1;
-          const code = got.slice(0, 90);
-          errors.set(code, (errors.get(code) ?? 0) + 1);
-        }
-        expect(got, `seed ${seed}`).not.toMatch(/^INTERNAL/);
-        digest.update(`${seed} ${got}\n`);
-      }
-      if (seed % RUN === 0) {
-        digests.push(digest.digest('hex'));
-        digest = createHash('sha256');
-      }
-    }
+    const { digests, count, errors, unexpected, started } = await generated();
     console.info(`letters in every piece, generated: ${JSON.stringify(count)} in ${Math.round((performance.now() - started) / 1000)} s`);
     console.info(`errors: ${JSON.stringify([...errors].map(([code, n]) => [code.slice(0, 30), n]))}`);
     expect(unexpected, 'documents in which a text without a letter is shaped').toEqual([]);
-    expect(count.rendered + count.failed).toBeGreaterThanOrEqual(1500);
-    expect(count.rendered).toBeGreaterThanOrEqual(1000);
+    expect(count.rendered + count.failed + count.spaced).toBeGreaterThanOrEqual(1500);
+    expect(count.rendered + count.spaced).toBeGreaterThanOrEqual(1000);
     expect(count.rightToLeft).toBeGreaterThan(50);
     expect(count.withFallback).toBeGreaterThan(DOCUMENTS / 2);
+    // The documents with a space after a fallback character are the other test's; all the others are as in 0.9.0.
+    expect(count.spaced).toBeGreaterThan(500);
+    expect(count.rendered + count.failed + count.excluded + count.spaced).toBe(DOCUMENTS);
     expect(digests).toEqual(PINNED);
+  });
+
+  it(`documents with a space after a character from a fallback font: bytes pinned after spaces take the font of the text, text read back unchanged; lines and pages may move with the narrower space`, { timeout: 1_800_000 }, async (ctx) => {
+    const { spaceDigests, textDigests, count } = await generated();
+    expect(count.spaced).toBeGreaterThan(500);
+    expect(spaceDigests).toEqual(PINNED_SPACE);
+    // The text of each of these documents, read through the tag tree, is what 0.9.0 gave: the digests are those of 0.9.0.
+    if (textDigests === null) return ctx.skip();
+    expect(textDigests).toEqual(PINNED_SPACE_TEXT);
   });
 });

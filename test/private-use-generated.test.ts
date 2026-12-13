@@ -180,9 +180,9 @@ describe('private-use characters, the invariant', () => {
       `private-use characters, the invariant: ${rendered} rendered, ${refusedByRule} refused, ${failedBefore} failing without, ${JSON.stringify([...paths])} in ${Math.round((performance.now() - started) / 1000)} s`,
     );
     // The outcomes of the 150 documents without private-use characters: hashes and errors, joined, as on 0.5.0
-    // but for a piece without letters shaped with the script of the text around it (18 move). 139 of them render;
-    // 11 fail, as on 0.5.0.
-    expect(digest.digest('hex')).toBe('9e6634e7ff925a96197dc5d681535612be5fe7d65d589d3c179d9e8fbd3e1155');
+    // but for a piece without letters shaped with the script of the text around it and for a space after a
+    // character from a fallback font drawn in the font of the text. 139 of them render; 11 fail, as on 0.5.0.
+    expect(digest.digest('hex')).toBe('4cb96f32eefacd50635c9e7ab71ebaef1d5c49cfda23209cd2868a76729207cc');
     expect(rendered).toBeGreaterThan(130);
     // Every place holds a share of the characters put in.
     for (const place of ['header', 'footer', 'placed', 'body', 'body table', 'body table checkbox', 'body checkbox', 'body choices']) {
