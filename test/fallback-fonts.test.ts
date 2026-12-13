@@ -600,3 +600,52 @@ describe('a hyphen added at a line break', () => {
     expect(got.texts[0]).toBe('Zähler-');
   });
 });
+
+describe('a space next to a character drawn in a fallback font', () => {
+  const book = new FontBook(fonts, { fallbackFonts: [MONO] });
+  const face = book.face('Inter', 400, false);
+  const monoFace = book.face(MONO, 400, false);
+  const spaceWidth = book.measure(face, ' ', 10);
+  const widthOf = (value: string): number => {
+    const runs = splitByFace(book, face, value).map((piece) => ({ ...piece, size: 10, color: '#000000', features: [], lang: 'de' }));
+    const { lines } = breakLinesTraced(runs, 10_000, { align: 'left', lineHeight: { em: 1.4 }, book, fallback: { face, size: 10 } });
+    expect(lines).toHaveLength(1);
+    return lines[0]!.width;
+  };
+  const cases: [string, string][] = [
+    ['a X b', `a ${BOX} b`],
+    ['aX b', `a${BOX} b`],
+    ['a Xb', `a ${BOX}b`],
+    ['a X Y b', `a ${BOX} ${TICKED} b`],
+    ['X X', `${BOX} ${BOX}`],
+    ['X Y Z', `${BOX} ${TICKED} ${SPADE}`],
+    ['X b', `${BOX} b`],
+    ['a X', `a ${BOX}`],
+  ];
+
+  it('is the width of the characters and of the spaces of the body font, to 0.01 pt', () => {
+    expect(spaceWidth).not.toBeCloseTo(book.measure(monoFace, ' ', 10), 1);
+    const wrong: string[] = [];
+    for (const [name, source] of cases) {
+      let want = 0;
+      for (const ch of source) want += ch === ' ' ? spaceWidth : book.measure(book.has(face, ch.codePointAt(0) as number) ? face : monoFace, ch, 10);
+      const got = widthOf(source);
+      if (Math.abs(got - want) >= 0.01) wrong.push(`${name}: ${got.toFixed(2)} pt, not ${want.toFixed(2)} pt`);
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  it('takes the body face, whatever stands beside it', () => {
+    expect(splitByFace(book, face, `a ${BOX} b`).map((p) => [p.face.key, p.text])).toEqual([[face.key, 'a '], [monoFace.key, BOX], [face.key, ' b']]);
+    expect(splitByFace(book, face, `${BOX} ${BOX}`).map((p) => [p.face.key, p.text])).toEqual([[monoFace.key, BOX], [face.key, ' '], [monoFace.key, BOX]]);
+    expect(splitByFace(book, face, `${BOX}${NBSP}${TICKED}`).map((p) => p.text)).toEqual([BOX, NBSP, TICKED]);
+  });
+
+  it('is read back as exactly one space', async (ctx) => {
+    const source = `a ${BOX} b ${BOX} ${TICKED} c${BOX} d ${BOX}e`;
+    const { pdf } = await render(documentOf([paragraph([source])]), { fonts, fallbackFonts: [MONO] });
+    const read = await structureText(pdf);
+    if (read === null) return ctx.skip();
+    expect(read.blocks.map((block) => block.text)).toEqual([source]);
+  });
+});
