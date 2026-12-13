@@ -783,6 +783,8 @@ function layoutBeside(block: Extract<Block, { type: 'beside' }>, width: number, 
   }
   // The content first and then the side: that is the reading order.
   const { fragments: laidOut } = layoutStacked(block.content, narrow, ctx, false, false);
+  // Where the side stands: on the first fragment that is not a spacer. The spacers before it stay in front of the
+  // block, so a spacer at the start of the content moves the whole block, side included.
   let lead = 0;
   while (lead < laidOut.length && (laidOut[lead]!.discardable || laidOut[lead]!.keptSpacer)) lead += 1;
   const leading = laidOut.slice(0, lead);

@@ -785,3 +785,121 @@ describe("beside, spacers in the content", () => {
     );
   });
 });
+
+describe("beside, spacers around the side's first block", () => {
+  const filler = (n: number): Block[] =>
+    names(n, "B").map((name) => p(name));
+
+  it("drops a leading spacer that falls at the top of a page, the block starting there", async () => {
+    // 11 lines fill the first page: the spacer would start the second one and is dropped.
+    const laid = await lay([
+      ...filler(11),
+      withBeside(cell(2, "S"), [spacer(30), cell(3, "C")]),
+    ]);
+    expect(words(laid.pages[0]!)).toEqual(names(11, "B"));
+    const page = laid.pages[1]!;
+    expect(textOf(page, "C1").baseline).toBe(
+      textOf(laid.pages[0]!, "B1").baseline,
+    );
+    expect(textOf(page, "S1").baseline).toBe(textOf(page, "C1").baseline);
+  });
+
+  it("leaves the side with its first block when a spacer after that block falls at the page break", async () => {
+    // 7 lines before: the side (28 pt) and C1 fit, the spacer fits, D (two lines at least) does not.
+    const content = [p("C1"), spacer(30), cell(3, "D")];
+    const laid = await lay([...filler(7), withBeside(cell(2, "S"), content)]);
+    const theirs = await alone([...filler(7), ...content]);
+    expect(laid.pages.map(words)).toEqual([
+      [...names(7, "B"), "C1", "S1", "S2"],
+      names(3, "D"),
+    ]);
+    expect(theirs.pages.map(words)).toEqual([
+      [...names(7, "B"), "C1"],
+      names(3, "D"),
+    ]);
+    expect(textOf(laid.pages[0]!, "S1").baseline).toBe(
+      textOf(laid.pages[0]!, "C1").baseline,
+    );
+    expect(textOf(laid.pages[1]!, "D1").baseline).toBe(
+      textOf(theirs.pages[1]!, "D1").baseline,
+    );
+  });
+
+  it("moves the whole block down by a spacer at the start of the content, the side too", async () => {
+    for (const content of [cell(1, "C"), cell(5, "C")]) {
+      const without = await lay([...filler(2), withBeside(cell(2, "S"), [content])]);
+      const withSpacer = await lay([
+        ...filler(2),
+        withBeside(cell(2, "S"), [spacer(20), content]),
+      ]);
+      const [a, b] = [without.pages[0]!, withSpacer.pages[0]!];
+      expect(textOf(b, "C1").baseline - textOf(a, "C1").baseline).toBe(20);
+      expect(textOf(b, "S1").baseline - textOf(a, "S1").baseline).toBe(20);
+    }
+  });
+});
+
+describe("beside, the rules of the flow under the block", () => {
+  it("cuts a row over several pages after its first piece as it does alone", async () => {
+    const content = [
+      table({
+        columns: [{ fr: 1 }],
+        rows: [[p(names(30, "T").join("\n"))], [p("Next")]],
+        splitRows: true,
+      }),
+    ];
+    const laid = await lay([cell(8, "B"), withBeside(cell(2, "S"), content)]);
+    const theirs = await alone([cell(8, "B"), ...content]);
+    expect(laid.pages.length).toBeGreaterThan(2);
+    expect(laid.pages.length).toBe(theirs.pages.length);
+    laid.pages.forEach((page, index) => {
+      const mine = textsOf(page).filter((t) => !/^S\d$/.test(t.text));
+      expect(mine.map((t) => [t.text, t.x, t.baseline])).toEqual(
+        textsOf(theirs.pages[index]!).map((t) => [t.text, t.x, t.baseline]),
+      );
+    });
+  });
+
+  it("gives up a keep-with-next run too tall for a page as it does alone", async () => {
+    // Kept only when it fits: the run of 14 lines fits on no page of 11, so the keeps are given up.
+    const content = [
+      group([cell(7, "A")], { keepTogether: "ifFits", keepWithNext: true }),
+      group([cell(7, "D")], { keepTogether: "ifFits" }),
+    ];
+    const laid = await lay([withBeside(cell(2, "S"), content), p("After")]);
+    const theirs = await alone([...content, p("After")]);
+    expect(laid.pages.length).toBe(theirs.pages.length);
+    laid.pages.forEach((page, index) => {
+      const mine = textsOf(page).filter((t) => !/^S\d$/.test(t.text));
+      expect(mine.map((t) => [t.text, t.baseline])).toEqual(
+        textsOf(theirs.pages[index]!).map((t) => [t.text, t.baseline]),
+      );
+    });
+  });
+
+  it("refuses a keep-with-next run kept together and too tall for a page as it does alone", async () => {
+    const content = [
+      group([cell(7, "A")], { keepTogether: true, keepWithNext: true }),
+      group([cell(7, "D")], { keepTogether: true }),
+    ];
+    const mine = await failure(() => lay([withBeside(cell(2, "S"), content)]));
+    const theirs = await failure(() => alone(content));
+    expect(mine.code).toBe("LAYOUT_IMPOSSIBLE");
+    expect(mine.message).toBe(theirs.message);
+    expect(String(mine.details.path)).toBe(
+      String(theirs.details.path).replace(/^content\[/, "content[0].content["),
+    );
+  });
+
+  it("refuses content kept together that is taller than the page body, naming the group", async () => {
+    const error = await failure(() =>
+      lay([
+        withBeside(cell(2, "S"), [
+          group([cell(12, "K")], { keepTogether: true }),
+        ]),
+      ]),
+    );
+    expect(error.code).toBe("LAYOUT_IMPOSSIBLE");
+    expect(String(error.details.path)).toMatch(/^content\[0\]\.content\[0\]/);
+  });
+});
