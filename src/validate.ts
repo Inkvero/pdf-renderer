@@ -178,6 +178,19 @@ function size(min: number): (value: unknown, path: string) => void {
   };
 }
 
+/** A length for all four sides, or `{ x, y }` with one for the left and right and one for the top and bottom. */
+function inset(value: unknown, path: string): void {
+  if (typeof value === 'number') {
+    length(value, path);
+  } else if (isObject(value)) {
+    const o = object(value, path, ['x', 'y']);
+    length(required(o, 'x', path), join(path, 'x'));
+    length(required(o, 'y', path), join(path, 'y'));
+  } else {
+    fail(path, 'must be a finite number or { x, y }');
+  }
+}
+
 /** Validates each optional field present on `o` with the given checker. */
 function optional(o: Obj, key: string, path: string, check: (value: unknown, path: string) => void): void {
   reading = join(path, key);
@@ -350,7 +363,7 @@ function blockFields(value: Obj, path: string, enclosing: Enclosing, inCell: boo
         optional(r, 'vertical', p, bool);
         optional(r, 'frame', p, bool);
       });
-      optional(o, 'inset', path, length);
+      optional(o, 'inset', path, inset);
       optional(o, 'gutter', path, length);
       optional(o, 'keepLastRows', path, (v, p) => wholeNumber(v, p, MAX_KEEP_LAST_ROWS));
       optional(o, 'splitRows', path, bool);
@@ -383,7 +396,7 @@ function blockFields(value: Obj, path: string, enclosing: Enclosing, inCell: boo
         color(required(s, 'color', p), join(p, 'color'));
       });
       optional(o, 'radius', path, length);
-      optional(o, 'inset', path, length);
+      optional(o, 'inset', path, inset);
       return;
     }
     case 'line': {

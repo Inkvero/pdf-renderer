@@ -10,7 +10,7 @@ import { checkRightToLeft, needsBidi, splitByFace } from '../text/faces.ts';
 import { breakLines, MAX_LINE } from '../text/lines.ts';
 import type { TextBound } from '../text/lines.ts';
 import type { Run } from '../text/lines.ts';
-import type { Block, DocumentNode, Inline } from '../tree.ts';
+import type { Block, DocumentNode, Inline, Inset } from '../tree.ts';
 import { EPSILON, mm } from '../units.ts';
 import { countItems, translate } from './items.ts';
 import type { Item, ResolvedAssets, Shape, TagNode, TagRef, TagType, TokenLine } from './items.ts';
@@ -282,7 +282,7 @@ export function naturalWidth(block: Block, ctx: LayoutContext, forColumn = false
     case 'grid':
       return gridNaturalWidth(block, ctx, forColumn);
     case 'box':
-      return Math.max(0, ...children(block.content)) + 2 * (block.inset ?? 0);
+      return Math.max(0, ...children(block.content)) + 2 * insetAxes(block.inset ?? 0).x;
     case 'line':
       return block.width ?? 0;
     case 'checkbox': {
@@ -737,12 +737,15 @@ export function stack(fragments: Fragment[]): { items: Item[]; height: number } 
   return { items, height: y };
 }
 
+/** An inset as the padding on each axis: a number is the same on both. */
+export const insetAxes = (inset: Inset): { x: number; y: number } => (typeof inset === 'number' ? { x: inset, y: inset } : inset);
+
 /** One unbreakable fragment: an optional frame, then the content inside the inset. */
 function layoutBox(block: Extract<Block, { type: 'box' }>, width: number, ctx: LayoutContext): Fragment[] {
-  const inset = block.inset ?? 0;
-  const inner = layoutBlocks(block.content, Math.max(0, width - 2 * inset), onOnePage(ctx, ctx.path), `${ctx.path}.content`);
+  const inset = insetAxes(block.inset ?? 0);
+  const inner = layoutBlocks(block.content, Math.max(0, width - 2 * inset.x), onOnePage(ctx, ctx.path), `${ctx.path}.content`);
   const content = stack(inner);
-  const height = content.height + 2 * inset;
+  const height = content.height + 2 * inset.y;
   const items: Item[] = [];
   if (block.stroke) {
     ctx.charge(1);
@@ -757,7 +760,7 @@ function layoutBox(block: Extract<Block, { type: 'box' }>, width: number, ctx: L
       ...artifactOf(ctx),
     });
   }
-  for (const item of content.items) items.push(translate(item, inset, inset));
+  for (const item of content.items) items.push(translate(item, inset.x, inset.y));
   return [{ height, items, breakBefore: 'allowed', spaceAfter: spaceAfterOf(ctx.style), path: ctx.path }];
 }
 

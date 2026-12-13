@@ -4,6 +4,12 @@
 /** Points (at most 14,400), or relative to the font size (`em` at most 100). */
 export type Size = number | { em: number };
 
+/**
+ * Padding in points, each from 0 to 14,400: one number for all four sides, or `x` for the left and right and `y`
+ * for the top and bottom.
+ */
+export type Inset = number | { x: number; y: number };
+
 export interface TextStyle {
   font?: string;
   /** In points, from 0.1 to 2,000. */
@@ -48,7 +54,7 @@ export type Block =
       header?: Block[][];
       rows: Block[][];
       rules?: boolean | TableRules;
-      inset?: number;
+      inset?: Inset;
       gutter?: number;
       keepLastRows?: number;
       /**
@@ -58,7 +64,7 @@ export type Block =
       splitRows?: boolean;
     }
   | { type: 'grid'; columns: Column[]; cells: Block[][]; gutter?: number }
-  | { type: 'box'; content: Block[]; stroke?: { width: number; color: string }; radius?: number; inset?: number }
+  | { type: 'box'; content: Block[]; stroke?: { width: number; color: string }; radius?: number; inset?: Inset }
   | { type: 'line'; width?: number; thickness?: number; color?: string }
   | {
       type: 'checkbox';

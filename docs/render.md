@@ -155,4 +155,4 @@ try {
 - `A4` and `mm(n)` are the A4 page size in points and a conversion from millimetres to points.
 - The builders (`heading`, `paragraph`, `table`, ...) and the types of the document tree are described in [document-tree.md](document-tree.md).
 
-The exported types are `RenderOptions`, `RenderResult`, `Limits`, `FontInput`, `RenderErrorCode`, `RefusedFeature` (the values of `details.feature`), `CharacterRefusal` (the values of `details.reason` of a `MISSING_GLYPH`) and, for the document tree, `DocumentNode`, `Block`, `Inline`, `PageSetup`, `Band`, `ParagraphStyle`, `TextStyle`, `Column` and `Size`.
+The exported types are `RenderOptions`, `RenderResult`, `Limits`, `FontInput`, `RenderErrorCode`, `RefusedFeature` (the values of `details.feature`), `CharacterRefusal` (the values of `details.reason` of a `MISSING_GLYPH`) and, for the document tree, `DocumentNode`, `Block`, `Inline`, `PageSetup`, `Band`, `ParagraphStyle`, `TextStyle`, `Column`, `Inset` and `Size`.

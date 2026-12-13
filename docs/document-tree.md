@@ -1,6 +1,6 @@
 # The document tree
 
-A document is a plain object: the metadata, the page setup, a default style and a list of blocks. You can write the objects by hand or build them with the helper functions the package exports (`heading`, `paragraph`, `table`, ...); a helper only fills in the `type` field and returns a plain object. The TypeScript types are exported as well (`DocumentNode`, `Block`, `Inline`, `PageSetup`, `Band`, `ParagraphStyle`, `TextStyle`, `Column`, `Size`). How to call `render`, its options and its result are described in [render.md](render.md).
+A document is a plain object: the metadata, the page setup, a default style and a list of blocks. You can write the objects by hand or build them with the helper functions the package exports (`heading`, `paragraph`, `table`, ...); a helper only fills in the `type` field and returns a plain object. The TypeScript types are exported as well (`DocumentNode`, `Block`, `Inline`, `PageSetup`, `Band`, `ParagraphStyle`, `TextStyle`, `Column`, `Inset`, `Size`). How to call `render`, its options and its result are described in [render.md](render.md).
 
 The samples on this page import from the package:
 
@@ -17,6 +17,8 @@ All lengths are in points (1/72 inch). `mm(n)` converts millimetres to points, a
 
 Some style lengths (`lineHeight`, `spaceAfter`) take a `Size`: a number of points, or `{ em: n }`, a multiple of the font size.
 
+The `inset` of a table or a box takes a number of points for all four sides, or `{ x, y }` with `x` for the left and right and `y` for the top and bottom.
+
 ## Bounds
 
 Every number and every string that reaches the PDF has bounds, so that a tree the check accepts always gives a valid PDF/A-2a file. A value outside them is `DOCUMENT_INVALID` with its path.
@@ -25,7 +27,7 @@ Every number and every string that reaches the PDF has bounds, so that a tree th
 | --- | --- |
 | Page `width` and `height` | 3 to 14,400 points (the smallest and largest page side PDF/A allows) |
 | Page margins | 0 to 14,400 points each, leaving a page body wider and higher than 0 (otherwise the path is `page.margins`) |
-| Every other length: band `offset`; `inset`, `gutter`, column `width` and `maxWidth`; box `stroke.width` and `radius`; line `width` and `thickness`; checkbox `size` and `gap`; choices `size`, `gap`, `spacing` and `rowGap`; image `maxWidth` and `maxHeight`; QR `size`; placed `width` and `height`; spacer `height`; `lineHeight` and `spaceAfter` in points | 0 to 14,400 points (`lineHeight` at least 0.1) |
+| Every other length: band `offset`; `inset` (a number, or each of its `x` and `y`), `gutter`, column `width` and `maxWidth`; box `stroke.width` and `radius`; line `width` and `thickness`; checkbox `size` and `gap`; choices `size`, `gap`, `spacing` and `rowGap`; image `maxWidth` and `maxHeight`; QR `size`; placed `width` and `height`; spacer `height`; `lineHeight` and `spaceAfter` in points | 0 to 14,400 points (`lineHeight` at least 0.1) |
 | Placed `x` and `y` | -14,400 to 14,400 points |
 | Font `size` | 0.1 to 2,000 points |
 | `lineHeight` as `{ em }` | 0.1 to 100 |
@@ -161,6 +163,7 @@ Hebrew and Arabic may appear inside paragraphs, headings and table cells: names,
 - **Length.** A paragraph with right-to-left text has at most 65,536 UTF-16 code units; a longer one is `LIMIT_EXCEEDED` with `details` `{ limit: 'maxBidiParagraphLength', value: 65536 }`, before any other work on it.
 - **Numbers next to right-to-left text.** The algorithm attaches digits, signs and spaces to the text around them, which is not always what a reader of left-to-right text expects. In a left-to-right paragraph, `المبلغ 1.234,56 €` shows the amount left of the Arabic word and the euro sign at the far right, and in `هاتف: +43 1 234 56 78` the groups of the phone number come out in reverse order. Where you insert a value into such text, wrap the value in an isolate, FSI (U+2068) before it and PDI (U+2069) after it: `'المبلغ \u20681.234,56 €\u2069'` (as a JavaScript string) shows the Arabic word, then `1.234,56 €`. Where you insert a right-to-left name before digits that belong to the left-to-right text (`Zimmer 3B, קומה 2`, where the `2` would otherwise be shown left of the Hebrew word), wrap the name instead.
 - **Reading back.** In the tag tree each line of such a paragraph is a `Span` with the line as it was typed in `/ActualText`, so a screen reader or a tool that reads by structure gets the typed text. Tools that read the glyphs on the page in the order they are drawn get the right-to-left parts in the order they are shown; `pdftotext` applies its own reordering and does not give the typed text for lines that mix both directions. A soft hyphen, zero-width space or word joiner at the end of a line or paragraph is not in the text read back, in any paragraph. In a paragraph with right-to-left text every other character that draws nothing is read back, also at the end of a line or paragraph; in other paragraphs a zero-width joiner or non-joiner there is not.
+- **Text read from the file.** With some fonts (Noto Sans Arabic, for one), Arabic letters that the font draws from one shared shape can be read back from the file as another letter of that shape, for example noon as beh, when you copy, search or extract the text, although the page itself is drawn correctly; some readers also show stray characters where the font draws dots as separate shapes.
 
 ### Where shaping differs from HarfBuzz
 
@@ -210,14 +213,14 @@ const note = paragraph(['Payment is due within 14 days.'], { size: 9, align: 'ri
 | `header` | rows of blocks | none | Header rows, tagged with `TH` cells. Each row has exactly one block per column. |
 | `rows` | rows of blocks | (required) | Body rows, tagged with `TD` cells. Each row has exactly one block per column. |
 | `rules` | boolean or `{ width, color, vertical?, frame? }` | `false` | The lines of the table, see below. `true` is a 0.3 pt black line under every row (and under the last header row). |
-| `inset` | number, 0 to 14,400 | `2` | Padding inside each cell, on all four sides. |
+| `inset` | number or `{ x, y }`, each 0 to 14,400 | `2` | Padding inside each cell: a number on all four sides, or `x` left and right and `y` above and below, see below. |
 | `gutter` | number, 0 to 14,400 | `0` | Space between columns. |
 | `keepLastRows` | whole number, 0 to 1,000 | `0` | The last *n* rows go on one page together. |
 | `splitRows` | boolean | `false` | A row that does not fit the space left on a page continues on the next one, see below. |
 
 A column is one of `{ width: points }` (fixed, 0 to 14,400), `{ auto: true }` (as wide as its widest content), `{ auto: true, maxWidth: points }` (as wide as its widest content, but at most `maxWidth`, 0 to 14,400) or `{ fr: n }` (a share of the width that is left, `n` greater than 0 and at most 1,000), with an optional `align` (`left`, `right`, `center`) that becomes the default alignment of the text in its cells. `maxWidth` on a `width` or `fr` column is `DOCUMENT_INVALID` at `columns[i].maxWidth`; `{ maxWidth }` alone is refused at `columns[i]` (it needs exactly one of `width`, `fr` or `auto`), and `{ auto: false, maxWidth }` at `columns[i].auto`.
 
-Like `width`, `maxWidth` is the whole width of the column, the inset on both sides included. A column with `maxWidth` wants the natural width of its widest cell plus the inset on both sides, or `maxWidth` when that is less (compared exactly), and is otherwise an `auto` column like any other (see the steps below). So a maximum at or above the natural width of the column changes nothing: the document has the same bytes as without it. A maximum below it makes the column that wide where the auto columns fit beside the others; there the column is laid out exactly as the fixed column `{ width: maxWidth }` (its text wraps inside it, a word wider than a line is cut), with the same bytes. Where they do not fit, it shrinks with the other auto columns. A column with `maxWidth` is never wider than `maxWidth`.
+Like `width`, `maxWidth` is the whole width of the column, the x inset on both sides included. A column with `maxWidth` wants the natural width of its widest cell plus the x inset on both sides, or `maxWidth` when that is less (compared exactly), and is otherwise an `auto` column like any other (see the steps below). So a maximum at or above the natural width of the column changes nothing: the document has the same bytes as without it. A maximum below it makes the column that wide where the auto columns fit beside the others; there the column is laid out exactly as the fixed column `{ width: maxWidth }` (its text wraps inside it, a word wider than a line is cut), with the same bytes. Where they do not fit, it shrinks with the other auto columns. A column with `maxWidth` is never wider than `maxWidth`.
 
 Where the space available to a table or grid does not depend on its content, three more statements hold: for a table or grid in the page body, and for a grid in a cell of a fixed or `fr` column of such a table or grid. There, to within a millionth of a point, a column with `maxWidth` is never wider than it is without its maximum; no other column of its table or grid is narrower for that maximum (where several columns have one, each leaves more room to the others); and the maximum does not make the fixed columns and gutters of its table or grid too wide. A maximum changes the widths of the columns of its table or grid, the bounded column narrower and others possibly wider, so their content is laid out anew, as with any change of column widths: text wraps onto more or fewer lines, an image in a column that became wider is drawn larger, and the document may need more room than before. The cells are measured as for any `auto` column, so a line of more than 20,000 UTF-16 code units is refused there too.
 
@@ -242,7 +245,7 @@ A table whose rows all fit where they stand is laid out exactly as without the o
 
 `rules` as an object sets the lines: `width` in points (greater than 0, at most 10) and `color` (`#rrggbb`), both required. It draws a line under every row, header rows included. `vertical: true` adds a line between each two columns, in the middle of the gutter when there is one, and `frame: true` adds a line at the top and at both sides, so that with both every cell is closed on all four sides. A table that continues on another page is closed on each page: the line under its last row there, and with `frame` a top line above the repeated header rows, or above the first row when the table has no header. Where `splitRows` cuts a row, the lines between columns and the side lines run along every piece; the line under the row is drawn under its last piece, and with `frame` a line also closes the piece at the cut, so the table is closed at the bottom of the page. `rules: true` draws its line under the last piece only.
 
-The lines are drawn inside the table, over the padding of the cells: they never change the width of a column, the height of a row or where a page breaks. A line wider than the `inset` reaches into the content of the cells, so keep the inset at least as large as the width. A row lower than the width of the lines (an empty row without inset, for example) cannot hold them: its lines are drawn where the row is and reach beyond it. Lines are artifacts and add nothing to the tag tree. Each line of each row counts against `maxItems` (see [limits.md](limits.md#limits)).
+The lines are drawn inside the table, over the padding of the cells: they never change the width of a column, the height of a row or where a page breaks. The line under a row and the top line of the frame lie in the padding above and below (the y inset); the lines between columns and the side lines of the frame lie in the padding left and right (the x inset, and half the gutter between columns). A line wider than that padding reaches into the content of the cells, so keep the y inset at least as large as the width for lines under rows, and the x inset for lines between columns and frames: with `inset: { x: 0, y: 4 }`, a line between columns or a frame lies over the text. A row lower than the width of the lines (an empty row without y inset, for example) cannot hold them: its lines are drawn where the row is and reach beyond it. Lines are artifacts and add nothing to the tag tree. Each line of each row counts against `maxItems` (see [limits.md](limits.md#limits)).
 
 ```ts
 const rooms = table({
@@ -254,10 +257,26 @@ const rooms = table({
 });
 ```
 
+`inset` as `{ x, y }` sets the padding per axis; both keys are required. The x inset counts wherever the width of a column does (an `auto` column's natural width, the width a cell's content is laid out in and where it starts; `width` and `maxWidth` include it on both sides), the y inset wherever the height of a row does (the height of each row, where its content starts, and with `splitRows` the padding above and below each piece of a cut row). `{ x: n, y: n }` lays a table out exactly as `inset: n`, with the same bytes. A table of labels and values with no padding at the sides and a little above and below:
+
+```ts
+const details = table({
+  columns: [{ auto: true }, { fr: 1 }],
+  rows: [
+    [paragraph(['Reader number']), paragraph(['0042-1187'])],
+    [paragraph(['Due date']), paragraph(['2026-12-31'])],
+  ],
+  inset: { x: 0, y: 3 },
+  gutter: mm(4),
+});
+```
+
+A number is checked as before ("must be a finite number", "must be from 0 to 14400"); any other value that is not an object is refused with "must be a finite number or { x, y }". In the object form an unknown key is refused at its path (`content[0].inset.top: unknown key`), a missing key as `content[0].inset.y: is required`, and each value as a number.
+
 Column widths are worked out in this order:
 
 1. Fixed columns take their width. If they and the gutters are wider than the space available, the table is `LAYOUT_IMPOSSIBLE`.
-2. `auto` columns take the natural width of their widest cell (the longest line of its text, unbroken) plus the inset on both sides, or their `maxWidth` when that is less. If the fixed and auto columns together need more than the space available, all auto columns shrink by the same factor, those with `maxWidth` included: each gets the width above times the space left by the fixed columns and gutters, divided by the sum of these widths.
+2. `auto` columns take the natural width of their widest cell (the longest line of its text, unbroken) plus the x inset on both sides, or their `maxWidth` when that is less. If the fixed and auto columns together need more than the space available, all auto columns shrink by the same factor, those with `maxWidth` included: each gets the width above times the space left by the fixed columns and gutters, divided by the sum of these widths.
 3. `fr` columns share what is left in proportion to their `fr`. Without an `fr` column the table is only as wide as its columns.
 
 The natural width of a grid (in a cell of an `auto` column) counts a column with `maxWidth` at the smaller of its widest cell and `maxWidth`.
@@ -306,7 +325,7 @@ const head = grid({
 
 ### box
 
-`box(content, { stroke?, radius?, inset? })`. A frame around blocks. `stroke` is `{ width, color }` (no frame without it), `radius` rounds the corners, `inset` (default `0`) is the space between the frame and the content; all three lengths are 0 to 14,400 points. A box never splits across pages; one taller than the page body is `LAYOUT_IMPOSSIBLE`. It adds no tag of its own, and may not contain a placed block.
+`box(content, { stroke?, radius?, inset? })`. A frame around blocks. `stroke` is `{ width, color }` (no frame without it), `radius` rounds the corners, `inset` (default `0`) is the space between the frame and the content: a number on all four sides, or `{ x, y }` with `x` left and right and `y` above and below, as for a table. The x inset counts in the width of the box's content and in its natural width (in a cell of an `auto` column), the y inset in its height. All these lengths are 0 to 14,400 points. A box never splits across pages; one taller than the page body is `LAYOUT_IMPOSSIBLE`. It adds no tag of its own, and may not contain a placed block.
 
 ```ts
 const notice = box([paragraph(['For office use only'], { weight: 600 })], { stroke: { width: 0.75, color: '#555555' }, radius: 4, inset: mm(4) });

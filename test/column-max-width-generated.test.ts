@@ -23,6 +23,7 @@ import { describe, expect, it } from 'vitest';
 import { FontBook } from '../src/fonts.ts';
 import { grid, group, paragraph, render, RenderError, table } from '../src/index.ts';
 import type { Block, Column, DocumentNode, FontInput } from '../src/index.ts';
+import type { Inset } from '../src/tree.ts';
 import { createLayoutContext, naturalWidth } from '../src/layout/blocks.ts';
 import { columnGeometry } from '../src/layout/table.ts';
 import { validateDocument } from '../src/validate.ts';
@@ -198,7 +199,7 @@ function columnsIn(
 ): { widths: number[]; inner: number[] } | undefined {
   let rows: Block[][];
   let paths: string[];
-  let inset = 0;
+  let inset: Inset = 0;
   if (block.type === 'table') {
     const header = block.header ?? [];
     rows = [...header, ...block.rows];

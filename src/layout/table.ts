@@ -4,9 +4,9 @@
 import { RenderError } from '../errors.ts';
 import type { FontBook } from '../fonts.ts';
 import { pathBounds } from '../path.ts';
-import type { Block, Column, TableRules } from '../tree.ts';
+import type { Block, Column, Inset, TableRules } from '../tree.ts';
 import { EPSILON } from '../units.ts';
-import { avoidBreak, layoutBlock, naturalWidth, onOnePage, stack } from './blocks.ts';
+import { avoidBreak, insetAxes, layoutBlock, naturalWidth, onOnePage, stack } from './blocks.ts';
 import type { Fragment, LayoutContext, SplitFragment, TagParent } from './blocks.ts';
 import { asLayoutArtifact, countItems, translate } from './items.ts';
 import type { Item, Shape } from './items.ts';
@@ -24,13 +24,16 @@ interface Geometry {
   columns: Column[];
   /** Left edge of each column. */
   x: number[];
-  /** Width each cell's content is laid out in: the column width less the inset on both sides. */
+  /** Width each cell's content is laid out in: the column width less the x inset on both sides. */
   inner: number[];
   /** Width of each column. */
   widths: number[];
   /** From the left edge of the first column to the right edge of the last. */
   total: number;
-  inset: number;
+  /** The padding inside each cell left and right. */
+  insetX: number;
+  /** The padding inside each cell above and below. */
+  insetY: number;
 }
 
 /**
@@ -69,7 +72,7 @@ const sum = (values: number[]): number => values.reduce((a, b) => a + b, 0);
 
 /**
  * Column widths within `width`: fixed columns take their width, `auto` columns the natural width of their
- * widest cell plus the inset on both sides, or their `maxWidth` when that is less (all shrunk by one factor
+ * widest cell plus the x inset on both sides, or their `maxWidth` when that is less (all shrunk by one factor
  * when they do not fit next to the fixed columns), and `fr` columns share what is left in proportion. Without
  * an `fr` column the table is only as wide as its columns. Never wider than `width` by more than `EPSILON`.
  */
@@ -78,10 +81,11 @@ export function columnGeometry(
   rows: Block[][],
   rowPaths: string[],
   width: number,
-  inset: number,
+  inset: Inset,
   gutter: number,
   ctx: LayoutContext,
 ): Geometry {
+  const { x: insetX, y: insetY } = insetAxes(inset);
   const impossible = (message: string): RenderError => new RenderError('LAYOUT_IMPOSSIBLE', message, { path: ctx.path });
   const widestCell = (c: number): number =>
     Math.max(0, ...rows.map((row, r) => (row[c] ? naturalWidth(row[c], { ...ctx, path: `${rowPaths[r]}[${c}]` }, true) : 0)));
@@ -93,9 +97,9 @@ export function columnGeometry(
   }
   const room = width - fixed - gutters;
   const natural = columns.map((col, c) => ('auto' in col ? widestCell(c) : 0));
-  // An auto column wants its widest cell and insets, or its `maxWidth` when that is less (`capped`).
-  const capped = columns.map((col, c) => 'auto' in col && col.maxWidth !== undefined && natural[c]! + 2 * inset > col.maxWidth);
-  const wants = columns.map((col, c) => ('auto' in col ? (capped[c] ? col.maxWidth! : natural[c]! + 2 * inset) : 0));
+  // An auto column wants its widest cell and its x inset on both sides, or its `maxWidth` when that is less (`capped`).
+  const capped = columns.map((col, c) => 'auto' in col && col.maxWidth !== undefined && natural[c]! + 2 * insetX > col.maxWidth);
+  const wants = columns.map((col, c) => ('auto' in col ? (capped[c] ? col.maxWidth! : natural[c]! + 2 * insetX) : 0));
   // Where the auto columns fit, worked out as for a fixed column of the maximum in place of a capped one.
   const held = sum(columns.map((col, c) => ('width' in col ? col.width : capped[c] ? wants[c]! : 0)));
   const free = sum(wants.map((want, c) => (capped[c] ? 0 : want)));
@@ -114,17 +118,17 @@ export function columnGeometry(
     if ('width' in col) w = col.width;
     else if ('fr' in col) w = (rest * col.fr) / frTotal;
     else w = wants[c]! * shrink;
-    if (w <= 2 * inset + EPSILON && rows.some((row, r) => row[c] && naturalWidth(row[c], { ...ctx, path: `${rowPaths[r]}[${c}]` }) > 0)) {
+    if (w <= 2 * insetX + EPSILON && rows.some((row, r) => row[c] && naturalWidth(row[c], { ...ctx, path: `${rowPaths[r]}[${c}]` }) > 0)) {
       throw impossible(`column ${c + 1} has no room for its content`);
     }
     x.push(left);
     widths.push(w);
     // An unshrunk auto column holds its widest cell exactly, without rounding in between.
-    inner.push('auto' in col && !capped[c] && shrink === 1 ? natural[c]! : Math.max(0, w - 2 * inset));
+    inner.push('auto' in col && !capped[c] && shrink === 1 ? natural[c]! : Math.max(0, w - 2 * insetX));
     left += w + gutter;
   });
   const total = columns.length > 0 ? left - gutter : 0;
-  return { columns, x, inner, widths, total, inset };
+  return { columns, x, inner, widths, total, insetX, insetY };
 }
 
 /** The right edge of what an item draws. */
@@ -169,7 +173,7 @@ function layoutCell(block: Block, inner: number, ctx: LayoutContext): { items: I
 }
 
 /**
- * One row: each cell laid out in its column, top-aligned below the inset, with the column's `align` as the
+ * One row: each cell laid out in its column, top-aligned below the y inset, with the column's `align` as the
  * default for its text. `parentOf` gives the structure element each cell's content goes under, in order.
  */
 function layoutRow(
@@ -179,7 +183,7 @@ function layoutRow(
   path: string,
   parentOf: () => TagParent,
 ): { items: Item[]; height: number } {
-  const { columns, x, inner, inset } = geometry;
+  const { columns, x, inner, insetX, insetY } = geometry;
   const items: Item[] = [];
   let height = 0;
   cells.forEach((block, c) => {
@@ -190,10 +194,10 @@ function layoutRow(
       style: align !== undefined ? { ...ctx.style, align } : ctx.style,
       parent: parentOf(),
     });
-    for (const item of cell.items) items.push(translate(item, x[c]! + inset, inset));
+    for (const item of cell.items) items.push(translate(item, x[c]! + insetX, insetY));
     height = Math.max(height, cell.height);
   });
-  return { items, height: height + 2 * inset };
+  return { items, height: height + 2 * insetY };
 }
 
 /** A cell of a row that may be split: its fragments, and the top of each when all are stacked. */
@@ -213,7 +217,7 @@ const stackedHeight = ({ fragments, top }: CellParts, from: number, to: number):
  * can be cut between them.
  */
 function layoutRowParts(cells: Block[], geometry: Geometry, ctx: LayoutContext, path: string, parentOf: () => TagParent): CellParts[] {
-  const { columns, x, inner, inset } = geometry;
+  const { columns, x, inner, insetX } = geometry;
   return cells.map((block, c): CellParts => {
     const align = columns[c]!.align;
     const cellCtx: LayoutContext = {
@@ -250,19 +254,19 @@ function layoutRowParts(cells: Block[], geometry: Geometry, ctx: LayoutContext, 
         }
       }
     });
-    return { fragments, top, x: x[c]! + inset };
+    return { fragments, top, x: x[c]! + insetX };
   });
 }
 
 /** The items of the fragments `from[c]` to `to[c]` of each cell, placed as in a row that starts with them. */
-function pieceItems(parts: CellParts[], from: number[], to: number[], inset: number): Item[] {
+function pieceItems(parts: CellParts[], from: number[], to: number[], insetY: number): Item[] {
   const items: Item[] = [];
   parts.forEach(({ fragments, top, x }, c) => {
     const start = from[c]!;
     for (let k = start; k < to[c]!; k += 1) {
       const y = top[k]! - top[start]!;
       // In two steps, as a cell stacked first and then placed in its row.
-      for (const item of fragments[k]!.items) items.push(translate(translate(item, 0, y), x, inset));
+      for (const item of fragments[k]!.items) items.push(translate(translate(item, 0, y), x, insetY));
     }
   });
   return items;
@@ -328,7 +332,7 @@ export function layoutTable(block: TableBlock, width: number, ctx: LayoutContext
     const parts = layoutRowParts(cells, geometry, ctx, path, parentOf);
     const ends = parts.map((part) => part.fragments.length);
     const heightOf = (from: number[], to: number[]): number =>
-      Math.max(0, ...parts.map((part, c) => stackedHeight(part, from[c]!, to[c]!))) + 2 * inset;
+      Math.max(0, ...parts.map((part, c) => stackedHeight(part, from[c]!, to[c]!))) + 2 * geometry.insetY;
     /** The lines of a piece: `first` and `last` say whether it starts and ends the row. */
     const lineCount = (first: boolean, last: boolean): number =>
       (rule && last ? 1 : 0) + (lined ? ruleCount(lined, geometry.x.length, top && first) - (last || lined.frame ? 0 : 1) : 0);
@@ -343,7 +347,7 @@ export function layoutTable(block: TableBlock, width: number, ctx: LayoutContext
       return items;
     };
     const itemsOf = (from: number[], to: number[], height: number, first: boolean, last: boolean): Item[] => [
-      ...pieceItems(parts, from, to, inset),
+      ...pieceItems(parts, from, to, geometry.insetY),
       ...linesOf(height, first, last),
     ];
 
@@ -351,7 +355,7 @@ export function layoutTable(block: TableBlock, width: number, ctx: LayoutContext
      * Where each cell is cut for a piece at most `room` high: the piece ends and the rest starts there.
      */
     const cutAt = (from: number[], room: number, force: boolean): number[] | undefined => {
-      const content = room - 2 * inset;
+      const content = room - 2 * geometry.insetY;
       const to: number[] = [];
       let rest = false;
       for (const [c, part] of parts.entries()) {
