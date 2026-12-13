@@ -508,13 +508,15 @@ function flow(input: BesideInput, first: number): BesidePlaced | BesideImpossibl
       const q = prevNonSpacer(i);
       const byHeader = k < i && q >= 0 && content[q]!.headerRow === true;
       if (byHeader && movable(k) && stackHeight(k, i) <= bodyHeight) {
-        // 7a: moving helps, the run fits whole from the top of the next page.
+        // 7a: the row is kept with the header rows before it; the documented rule (tables, `Header rows are never cut`)
+        // moves them to the next page, here only where the run fits whole there (the released flow moves them
+        // whenever anything stands before them; see the named exception in beside-generated.test.ts).
         moveRun(k);
         i = k;
         continue;
       }
       if (at + f.minFirstPiece <= bodyHeight) {
-        // 7a, 7b: cut here; for the first fragment the side fits, so the block starts here.
+        // 7a, 7b: not kept with anything that can move, so cut here (see the rule for kept rows in the docs); for the first fragment the side fits, so the block starts here.
         if (isFirst) s.side = { page: s.page, y: at };
         placed[i] = { page: s.page, y: at };
         open.push(isFirst ? OPEN_CUT_FIRST : OPEN_CUT_START);

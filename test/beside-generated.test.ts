@@ -831,8 +831,10 @@ describe("beside, generated documents", () => {
         const disagree = (what: string): void => {
           differences.push(say(what));
         };
-        // The released flow moves a row kept with the header rows whenever anything can move; the docs say only
-        // where moving helps. The flow does the same with a row that may be cut and is kept with a heading or a
+        // The documented rule (docs/document-tree.md, tables and `beside`) is that a row kept with the header rows,
+        // a heading or a block kept with the next one moves whenever anything stands before it on the page. The
+        // model's rules 7a and 7b still apply the narrower form (only where the run fits whole on the next page),
+        // so the flow does the documented thing and the model differs. The flow does the same with a row that may be cut and is kept with a heading or a
         // block kept with the next one. A document with such a row whose placement differs from the model's is
         // compared with the content laid out alone (above), which it passes, but not with the model; it is counted.
         const headerMove = fragments.some((f, k) => {
