@@ -13,6 +13,7 @@ import { box, checkbox, grid, paragraph, RenderError, table, text } from '../src
 import { createLayoutContext } from '../src/layout/blocks.ts';
 import type { Item, LaidOut } from '../src/layout/items.ts';
 import { paginate } from '../src/layout/paginate.ts';
+import { columnGeometry } from '../src/layout/table.ts';
 import type { Block, Column, DocumentNode, Inset, PageSetup } from '../src/tree.ts';
 import { validateDocument } from '../src/validate.ts';
 import { basicFixture } from './support/fixtures.ts';
@@ -257,5 +258,28 @@ describe('autoShrink: validation', () => {
       rejected(tableWith(value), 'content[0]');
       rejected(gridWith(value), 'content[0]');
     }
+  });
+});
+
+describe('autoShrink: "fair", cost', () => {
+  it('works out the widths of 1,000 auto columns that do not fit in under 50 ms', () => {
+    const count = 1000;
+    const wants = Array.from({ length: count }, (_, c) => 10 + ((c * 37) % 90));
+    const row = wants.map((n) => sized(n));
+    const doc = validateDocument(documentOf([table({ columns: autos(count), rows: [row] })], 5000));
+    const ctx = createLayoutContext(doc, book);
+    const widths = (): number[] => columnGeometry(autos(count), [row], ['content[0].rows[0]'], 5000, { x: 0, y: 2 }, 0, ctx, 'fair').widths;
+    const first = widths();
+    // The room is shared in full, and no column is wider than it wants.
+    expect(first.reduce((a, b) => a + b, 0)).toBeCloseTo(5000, 6);
+    first.forEach((w, c) => expect(w).toBeLessThanOrEqual(wants[c]! + 1e-9));
+    let best = Infinity;
+    for (let i = 0; i < 5; i += 1) {
+      const started = performance.now();
+      widths();
+      best = Math.min(best, performance.now() - started);
+    }
+    console.info(`1,000 auto columns, 'fair': ${best.toFixed(2)} ms (best of 5)`);
+    expect(best).toBeLessThan(50);
   });
 });
