@@ -9,7 +9,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { FontBook } from '../src/fonts.ts';
-import { box, checkbox, grid, paragraph, RenderError, table, text } from '../src/index.ts';
+import { box, checkbox, grid, line, paragraph, RenderError, table, text } from '../src/index.ts';
 import { createLayoutContext } from '../src/layout/blocks.ts';
 import type { Item, LaidOut } from '../src/layout/items.ts';
 import { paginate } from '../src/layout/paginate.ts';
@@ -58,13 +58,17 @@ interface Spec {
   gutter?: number;
   autoShrink?: string;
   grid?: boolean;
+  /** Columns whose cell is a `line({ width })` of the natural width inside a box with a stroke, in place of an empty box (a line wider than its column is refused, so only columns that keep their width). */
+  lines?: number[];
 }
 
 /** An empty box `n` wide by its natural width, drawing a rectangle with a stroke of `strokeWidth` as wide as its column. */
 const sized = (n: number, strokeWidth = 1): Block => box([], { inset: { x: n / 2, y: 0 }, stroke: { width: strokeWidth, color: '#000000' } });
 
+const lined = (n: number): Block => box([line({ width: n })], { stroke: { width: 1, color: '#000000' } });
+
 const build = (spec: Spec): Block => {
-  const first = spec.columns.map((_, c) => sized(spec.naturals[c] ?? 0));
+  const first = spec.columns.map((_, c) => (spec.lines?.includes(c) ? lined(spec.naturals[c] ?? 0) : sized(spec.naturals[c] ?? 0)));
   const option = spec.autoShrink === undefined ? {} : { autoShrink: spec.autoShrink };
   if (spec.grid) return { ...grid({ columns: spec.columns, cells: [first], gutter: spec.gutter }), ...option } as Block;
   return { ...table({ columns: spec.columns, rows: [first], inset: spec.inset ?? { x: 0, y: 2 }, gutter: spec.gutter }), ...option } as Block;
@@ -113,6 +117,20 @@ describe('autoShrink: "fair", the rows of the rule', () => {
         expect(widthsOf({ ...spec, autoShrink: 'proportional' }, body)).toEqual(today);
       });
     }
+
+    for (const [name, naturals, body, want, extra] of rows) {
+      it(`${name}, with line cells, in a ${asGrid ? 'grid' : 'table'}: ${want.join(' / ')}`, () => {
+        const spec: Spec = { columns: autos(naturals.length), naturals, grid: asGrid, lines: want.flatMap((w, i) => (Math.abs(w - naturals[i]!) < 0.005 ? [i] : [])), ...extra };
+        close(widthsOf({ ...spec, autoShrink: 'fair' }, body), want);
+        // Today's rule shrinks the line's column below the line, which is refused.
+        if (spec.lines!.length > 0) expect(() => widthsOf(spec, body)).toThrow('a line is wider than the space available');
+      });
+    }
+
+    it(`line cell beside a fixed column of 60, in a ${asGrid ? 'grid' : 'table'}: 100 / 140 / 60`, () => {
+      const spec: Spec = { columns: [A, A, { width: 60 }], naturals: [100, 250, undefined], grid: asGrid, lines: [0], autoShrink: 'fair' };
+      close(widthsOf(spec), [100, 140, 60]);
+    });
 
     it(`100 / 250 beside a fixed column of 60, in a ${asGrid ? 'grid' : 'table'}: 100 / 140 / 60`, () => {
       const spec: Spec = { columns: [A, A, { width: 60 }], naturals: [100, 250, undefined], grid: asGrid, autoShrink: 'fair' };
