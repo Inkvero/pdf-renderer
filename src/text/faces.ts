@@ -20,12 +20,10 @@ export interface PieceLimit {
   fail: () => Error;
 }
 
-/**
- * A combining mark, a space or a no-break space: it stays with the character before it. For a mark that is
- * where it belongs; for a space it keeps symbols separated by spaces (a row of check boxes) in one stretch
- * of the fallback face, where each space would otherwise be a stretch of its own.
- */
-const FOLLOWER = /\p{M}|[ \u00a0]/u;
+/** A combining mark: it stays with the character before it, where it belongs. */
+const MARK = /\p{M}/u;
+/** A space or a no-break space: it is drawn in the face of the run, whatever stands beside it. */
+const SPACE = /[ \u00a0]/u;
 /**
  * Drawn as nothing (`NEVER_DRAWN`, the characters the font book removes before drawing), or a newline (a
  * line break, which is not drawn either but is not removed): no glyph to look for.
@@ -64,8 +62,10 @@ export const fallbackMaySupply = (ch: string): boolean => SUPPLIED_SCRIPT.test(c
 
 /**
  * Cuts `text` into pieces by the face each character is drawn in: the first face of the chain of `face`
- * (the face itself, then the fallback fonts in their order) that has the character. A mark, a space or a
- * no-break space stays in the face of the character before it when that face has it. A character that is not drawn (a soft hyphen, a
+ * (the face itself, then the fallback fonts in their order) that has the character. A mark stays in the
+ * face of the character before it when that face has it. A space or a no-break space is drawn in `face`
+ * whatever stands beside it, so the spacing of a text is that of its own font; only when `face` has no
+ * such space does it stay in the face of the character before it. A character that is not drawn (a soft hyphen, a
  * zero-width character, a newline) stays where the character before it is. A character no face has stays
  * in `face`, where the glyph check reports it. Nothing is added, removed or reordered: the pieces joined
  * are `text`. Without fallback fonts the text is one piece.
@@ -118,7 +118,9 @@ export function splitByFace(book: FontBook, face: Face, text: string, checkpoint
     let next = current;
     if (noGlyph(codePoint)) {
       // Stays where it is.
-    } else if (!(FOLLOWER.test(ch) && at > 0 && book.has(current, codePoint))) {
+    } else if (SPACE.test(ch) && book.has(face, codePoint)) {
+      next = face;
+    } else if (!((MARK.test(ch) || SPACE.test(ch)) && at > 0 && book.has(current, codePoint))) {
       next = face;
       for (const candidate of chain) {
         if (book.has(candidate, codePoint)) {
