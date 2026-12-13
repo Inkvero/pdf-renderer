@@ -1,5 +1,12 @@
 # @inkvero/pdf-renderer
 
+## 0.9.0
+
+### Minor Changes
+
+- 520907e: New grid option `rowGap`: the space between adjacent rows of a grid, from 0 to 14,400 points, `0` by default. There is no gap before the first row or after the last, and there is one between rows of height 0 too, as with `rowGap` on choices. The gaps count in the grid's height (a grid in a table cell makes its row taller by them, a group kept together counts them, and a grid taller than the page body with them is `LAYOUT_IMPOSSIBLE`, as any grid taller than it) but not in its natural width. Rows of fields, such as signatures, now need one grid instead of one grid per row with a spacer. `rowGap` is validated as `gutter` is (`DOCUMENT_INVALID` with its path); on a table it is an unknown key, as before, since a table's rules run the height of each row. Documents without the option, and with `rowGap: 0`, render to the same bytes as before. See `docs/document-tree.md`.
+- b849ee4: `inset` on `table` and `box` now also takes `{ x, y }`: `x` is the padding left and right, `y` above and below, each 0 to 14,400 points, both required. A table of labels and values can drop the padding at the sides and keep a few points above and below without a grid. The x inset counts wherever the width of a column does (an `auto` column's natural width, `width` and `maxWidth`, which include it on both sides, the width a cell's content is laid out in and where it starts), the y inset wherever the height of a row does (row heights, where content starts, and the padding of each piece of a row cut by `splitRows`); a box takes the x inset in its content and natural width and the y inset in its height. Rules and tags are unchanged: lines under rows lie in the y padding, lines between columns and frames in the x padding. A number inset renders to the same bytes as before, and `{ x: n, y: n }` to the same bytes as `inset: n`. A number keeps its error messages; any other value that is not an object is now refused with "must be a finite number or { x, y }" (it was "must be a finite number"), and the object form names an unknown or missing key, or the key whose value is out of range. See `docs/document-tree.md`. Code that reads `inset` from the tree now gets `number | { x, y }`; the exported type `Inset` names it.
+
 ## 0.8.0
 
 ### Minor Changes
