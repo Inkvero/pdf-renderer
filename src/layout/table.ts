@@ -464,17 +464,20 @@ export function layoutTable(block: TableBlock, width: number, ctx: LayoutContext
   return fragments;
 }
 
-/** One unbreakable fragment with the cells row by row; their content is tagged under the current parent. */
+/** One unbreakable fragment with the cells row by row, `rowGap` between them; their content is tagged under the current parent. */
 export function layoutGrid(block: GridBlock, width: number, ctx: LayoutContext): Fragment[] {
   if (block.cells.length === 0) return [];
   const rowPaths = block.cells.map((_, r) => `${ctx.path}.cells[${r}]`);
   const geometry = columnGeometry(block.columns, block.cells, rowPaths, width, 0, block.gutter ?? 0, ctx);
   // The grid is one fragment: the whole of it must fit on a page.
   const inner = onOnePage(ctx, ctx.path);
+  const rowGap = block.rowGap ?? 0;
   const items: Item[] = [];
   let y = 0;
   block.cells.forEach((cells, r) => {
     ctx.checkpoint();
+    // Between adjacent rows only; adding 0 would leave every position as it was.
+    if (r > 0 && rowGap > 0) y += rowGap;
     const row = layoutRow(cells, geometry, inner, `${ctx.path}.cells[${r}]`, () => ctx.parent);
     for (const item of row.items) items.push(translate(item, 0, y));
     y += row.height;

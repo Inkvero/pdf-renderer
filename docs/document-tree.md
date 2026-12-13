@@ -27,7 +27,7 @@ Every number and every string that reaches the PDF has bounds, so that a tree th
 | --- | --- |
 | Page `width` and `height` | 3 to 14,400 points (the smallest and largest page side PDF/A allows) |
 | Page margins | 0 to 14,400 points each, leaving a page body wider and higher than 0 (otherwise the path is `page.margins`) |
-| Every other length: band `offset`; `inset` (a number, or each of its `x` and `y`), `gutter`, column `width` and `maxWidth`; box `stroke.width` and `radius`; line `width` and `thickness`; checkbox `size` and `gap`; choices `size`, `gap`, `spacing` and `rowGap`; image `maxWidth` and `maxHeight`; QR `size`; placed `width` and `height`; spacer `height`; `lineHeight` and `spaceAfter` in points | 0 to 14,400 points (`lineHeight` at least 0.1) |
+| Every other length: band `offset`; `inset` (a number, or each of its `x` and `y`), `gutter`, column `width` and `maxWidth`; box `stroke.width` and `radius`; line `width` and `thickness`; checkbox `size` and `gap`; grid `rowGap`; choices `size`, `gap`, `spacing` and `rowGap`; image `maxWidth` and `maxHeight`; QR `size`; placed `width` and `height`; spacer `height`; `lineHeight` and `spaceAfter` in points | 0 to 14,400 points (`lineHeight` at least 0.1) |
 | Placed `x` and `y` | -14,400 to 14,400 points |
 | Font `size` | 0.1 to 2,000 points |
 | `lineHeight` as `{ em }` | 0.1 to 100 |
@@ -245,7 +245,7 @@ A table whose rows all fit where they stand is laid out exactly as without the o
 
 `rules` as an object sets the lines: `width` in points (greater than 0, at most 10) and `color` (`#rrggbb`), both required. It draws a line under every row, header rows included. `vertical: true` adds a line between each two columns, in the middle of the gutter when there is one, and `frame: true` adds a line at the top and at both sides, so that with both every cell is closed on all four sides. A table that continues on another page is closed on each page: the line under its last row there, and with `frame` a top line above the repeated header rows, or above the first row when the table has no header. Where `splitRows` cuts a row, the lines between columns and the side lines run along every piece; the line under the row is drawn under its last piece, and with `frame` a line also closes the piece at the cut, so the table is closed at the bottom of the page. `rules: true` draws its line under the last piece only.
 
-The lines are drawn inside the table, over the padding of the cells: they never change the width of a column, the height of a row or where a page breaks. The line under a row and the top line of the frame lie in the padding above and below (the y inset); the lines between columns and the side lines of the frame lie in the padding left and right (the x inset, and half the gutter between columns). A line wider than that padding reaches into the content of the cells, so keep the y inset at least as large as the width for lines under rows, and the x inset for lines between columns and frames: with `inset: { x: 0, y: 4 }`, a line between columns or a frame lies over the text. A row lower than the width of the lines (an empty row without y inset, for example) cannot hold them: its lines are drawn where the row is and reach beyond it. Lines are artifacts and add nothing to the tag tree. Each line of each row counts against `maxItems` (see [limits.md](limits.md#limits)).
+The lines are drawn inside the table, over the padding of the cells: they never change the width of a column, the height of a row or where a page breaks. The line under a row and the top line of the frame lie in the padding above and below (the y inset); the lines between columns and the side lines of the frame lie in the padding left and right (the x inset, and half the gutter between columns). A line wider than that padding reaches into the content of the cells, so keep the y inset at least as large as the width for lines under rows, and the x inset for lines between columns and frames: with `inset: { x: 0, y: 4 }`, a frame lies over the text, and so does a line between columns when there is no gutter to hold it (with a gutter wider than the line, the line sits in the gutter). A row lower than the width of the lines (an empty row without y inset, for example) cannot hold them: its lines are drawn where the row is and reach beyond it. Lines are artifacts and add nothing to the tag tree. Each line of each row counts against `maxItems` (see [limits.md](limits.md#limits)).
 
 ```ts
 const rooms = table({
@@ -300,13 +300,28 @@ const prices = table({
 
 ### grid
 
-`grid({ columns, cells, gutter? })`. Lays blocks out side by side, like a table without rules, padding, header or tags: the content of each cell is tagged as if it stood on its own. Columns work as for tables, and a grid needs at least one; `gutter` (default `0`, at most 14,400) is the space between columns. A row of `cells` may have fewer blocks than there are columns. Cells are aligned at the top, and there is no gap between rows: for space between rows, put a spacer into a cell's group, or use one grid per row (the space after a block then separates them). A grid never splits across pages; one taller than the page body is `LAYOUT_IMPOSSIBLE`. Cells may not hold tables, sections, page breaks or placed blocks.
+`grid({ columns, cells, gutter?, rowGap? })`. Lays blocks out side by side, like a table without rules, padding, header or tags: the content of each cell is tagged as if it stood on its own. Columns work as for tables, and a grid needs at least one; `gutter` (default `0`, at most 14,400) is the space between columns. A row of `cells` may have fewer blocks than there are columns. Cells are aligned at the top. `rowGap` (default `0`, at most 14,400) is the space between adjacent rows: none before the first row or after the last, and also between rows of height 0, as with `rowGap` on choices. The gaps count in the grid's height (a grid in a table cell makes its row taller by them, and a group kept together counts them) but not in its width. A grid never splits across pages, so a gap never meets a page break; a grid taller than the page body, gaps included, is `LAYOUT_IMPOSSIBLE`. A table has no `rowGap`: its rules run the height of each row, so space between rows would break them; its `inset` gives the rows room instead. Cells may not hold tables, sections, page breaks or placed blocks.
 
 ```ts
 const signatures = grid({
   columns: [{ fr: 1 }, { fr: 1 }],
   gutter: mm(15),
   cells: [[group([spacer(mm(12)), line(), paragraph(['Place, date'], { size: 8 })]), group([spacer(mm(12)), line(), paragraph(['Signature'], { size: 8 })])]],
+});
+```
+
+Several rows of fields with space between them, in one grid:
+
+```ts
+const field = (label: string) => group([spacer(mm(10)), line(), paragraph([label], { size: 8 })]);
+const witnesses = grid({
+  columns: [{ fr: 1 }, { fr: 1 }],
+  gutter: mm(15),
+  rowGap: mm(6),
+  cells: [
+    [field('Witness 1, name'), field('Witness 1, signature')],
+    [field('Witness 2, name'), field('Witness 2, signature')],
+  ],
 });
 ```
 

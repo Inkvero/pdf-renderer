@@ -63,7 +63,14 @@ export type Block =
        */
       splitRows?: boolean;
     }
-  | { type: 'grid'; columns: Column[]; cells: Block[][]; gutter?: number }
+  | {
+      type: 'grid';
+      columns: Column[];
+      cells: Block[][];
+      gutter?: number;
+      /** Between adjacent rows, in points; none before the first row or after the last. Default `0`. */
+      rowGap?: number;
+    }
   | { type: 'box'; content: Block[]; stroke?: { width: number; color: string }; radius?: number; inset?: Inset }
   | { type: 'line'; width?: number; thickness?: number; color?: string }
   | {
