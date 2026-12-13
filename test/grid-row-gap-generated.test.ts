@@ -4,7 +4,8 @@
 // Generated documents with grids: rows and columns of several kinds, gutters, grids in the cells of tables and
 // of other grids, boxes, paragraphs that push grids across page breaks, and groups kept together.
 //
-// (a) as generated, without `rowGap`: the bytes of 0.8.0, or its error (pinned as one digest);
+// (a) as generated, without `rowGap`: the bytes of 0.8.0, or its error (pinned as one digest), but for
+//     a piece without letters shaped with the script of the text around it;
 // (b) with `rowGap: 0` on every grid: the bytes of (a).
 
 import { createHash } from 'node:crypto';
@@ -141,7 +142,7 @@ const withRowGap = (generated: Generated, rowGap: number): DocumentNode => {
 const rendered = (value: string): boolean => /^[0-9a-f]{64}$/.test(value);
 
 describe('grids, generated', () => {
-  it(`render ${DOCUMENTS} documents as 0.8.0 without rowGap, and the same with rowGap 0`, { timeout: 1_800_000 }, async () => {
+  it(`render ${DOCUMENTS} documents as pinned without rowGap, and the same with rowGap 0`, { timeout: 1_800_000 }, async () => {
     const started = performance.now();
     const digest = createHash('sha256');
     const count = { rendered: 0, refused: 0, grids: 0 };
@@ -160,8 +161,10 @@ describe('grids, generated', () => {
       expect(await outcome(withRowGap(generated, 0)), `seed ${seed}: rowGap 0`).toBe(plain);
     }
     console.info(`grids, generated: ${JSON.stringify(count)}, refused: ${JSON.stringify([...refusals])} in ${Math.round((performance.now() - started) / 1000)} s`);
-    // The outcomes on 0.8.0, hashes and errors joined: 2,002 render, 998 fail.
-    expect(digest.digest('hex')).toBe('b4d4aea142d6f9fe7862003923b37cc81dae42ed744d7cb5b9dfc0a71f67b238');
+    // The outcomes, hashes and errors joined: 2,000 render, 1,000 fail. On 0.8.0 2,002 rendered; with a piece
+    // without letters shaped with the script of the text around it, two (seeds 664 and 2532) no longer fit a page
+    // body.
+    expect(digest.digest('hex')).toBe('35d9c35723030ee53eace2a650c94bcf42cd5a02557cb61e8f46defd6e076276');
     expect(count.rendered).toBeGreaterThan(DOCUMENTS / 2);
   });
 });

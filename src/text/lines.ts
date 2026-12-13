@@ -8,6 +8,8 @@ import type { Size } from '../tree.ts';
 import { EPSILON } from '../units.ts';
 import { visualOrder } from './bidi.ts';
 import { RIGHT_TO_LEFT } from './faces.ts';
+import { hasNoScript, NeutralScripts } from './neutral-script.ts';
+import type { NeutralScript } from './neutral-script.ts';
 
 /** A piece of text in one style. */
 export interface Run {
@@ -27,6 +29,12 @@ export interface Run {
    */
   shaping?: Shaping;
   source?: string;
+  /**
+   * Set on a run of a laid-out line whose text has no character of a script of its own (a date or an amount alone
+   * on a line or in a style of its own), outside a paragraph with right-to-left text: the script it is measured
+   * and drawn with, that of the text around it (see `NeutralScripts`). There a run's `shaping` carries it.
+   */
+  script?: NeutralScript;
 }
 
 /** One laid-out line. `text` of each run is drawn verbatim and is exactly `width` wide. */
@@ -132,6 +140,8 @@ interface Piece {
   width: number;
   /** The shaping of this part of the run's text, when the run has one. */
   shaping?: Shaping;
+  /** See `Run.script`. */
+  script?: NeutralScript;
 }
 
 /**
@@ -260,10 +270,13 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
     breaks.push({ position: b.position, required: b.required });
   }
 
+  // A piece without a script of its own is shaped with that of the text around it, not the font's default.
+  const neutral = new NeutralScripts(all, checkpoint);
+
   /** The runs of a line covering [start, end), with a hyphen appended when `hyphen` is set. */
   const place = (start: number, end: number, hyphen: boolean): { pieces: Piece[]; width: number } => {
     const stop = contentEnd(start, end);
-    const texts: { run: Run; text: string; shaping?: Shaping }[] = [];
+    const texts: { run: Run; text: string; shaping?: Shaping; from: number; to: number }[] = [];
     for (let i = spanAfter(start); i < spans.length && spans[i]!.start < stop; i += 1) {
       const span = spans[i]!;
       const from = Math.max(start, span.start);
@@ -272,19 +285,23 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
       const { shaping } = span.run;
       if (shaping) {
         const text = book.drawnText(all.slice(from, to), shaping);
-        if (text !== '') texts.push({ run: span.run, text, shaping });
+        if (text !== '') texts.push({ run: span.run, text, shaping, from, to });
       } else {
         const text = book.visibleText(all.slice(from, to));
-        if (text !== '') texts.push({ run: span.run, text });
+        if (text !== '') texts.push({ run: span.run, text, from, to });
       }
     }
     const last = texts[texts.length - 1];
     if (hyphen && last) last.text += '-';
     let width = 0;
-    const pieces = texts.map(({ run, text, shaping }): Piece => {
-      const w = book.measure(run.face, text, run.size, run.features, shaping);
+    const pieces = texts.map(({ run, text, shaping: given, from, to }): Piece => {
+      // A Hebrew or Arabic piece keeps its script; any other without one of its own takes its neighbours'.
+      const script = given?.script === undefined && hasNoScript(text) ? neutral.at(from, to, run.lang) : undefined;
+      const shaping = given && script ? { ...given, script } : given;
+      const w = book.measure(run.face, text, run.size, run.features, shaping, shaping ? undefined : script);
       width += w;
-      return shaping ? { run, text, width: w, shaping } : { run, text, width: w };
+      if (shaping) return { run, text, width: w, shaping };
+      return script ? { run, text, width: w, script } : { run, text, width: w };
     });
     return { pieces, width };
   };
@@ -644,8 +661,8 @@ const makeLine = (
   // A line of a paragraph with right-to-left text: its pieces in the order they are shown (rule L2 on their
   // levels; the trailing white space of rule L1 is not drawn).
   const shown = pieces.some((piece) => piece.shaping) ? visualOrder(pieces.map((piece) => piece.shaping?.level ?? 0), opts.checkpoint).map((i) => pieces[i]!) : pieces;
-  const placed = shown.map(({ run, text, width: w, shaping }) => {
-    const out = shaping ? { ...run, text, x, width: w, shaping } : { ...run, text, x, width: w };
+  const placed = shown.map(({ run, text, width: w, shaping, script }) => {
+    const out = shaping ? { ...run, text, x, width: w, shaping } : script ? { ...run, text, x, width: w, script } : { ...run, text, x, width: w };
     x += w;
     return out;
   });

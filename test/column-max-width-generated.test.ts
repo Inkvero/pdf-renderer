@@ -4,7 +4,8 @@
 // Generated grids and tables with `auto` columns (headers, `splitRows`, rules, insets, gutters, `align`, nested
 // grids, columns beside fixed and `fr` ones, pages of several widths), rendered without and with `maxWidth`:
 //
-// (a) as generated, without `maxWidth`: the bytes of 0.6.0, or its error (pinned as one digest);
+// (a) as generated, without `maxWidth`: the bytes of 0.6.0, or its error (pinned as one digest), but for
+//     a piece without letters shaped with the script of the text around it;
 // (b) with `maxWidth: 14400` on every `auto` column: the bytes of (a);
 // (c) with `maxWidth` on one `auto` column (nested ones too) at its natural width (its widest cell plus the inset
 //     on both sides), and that plus 1e-6 and 1e-3 points: the bytes of (a);
@@ -389,7 +390,7 @@ async function bounds(generated: Generated, maxima: Map<AutoColumn, number>, nat
 }
 
 describe('auto columns with maxWidth, generated', () => {
-  it(`render ${DOCUMENTS} documents as 0.6.0 without the option, and with it as the stated rule says`, { timeout: 900_000 }, async () => {
+  it(`render ${DOCUMENTS} documents as pinned without the option, and with it as the stated rule says`, { timeout: 900_000 }, async () => {
     const started = performance.now();
     const digest = createHash('sha256');
     const tally = newTally();
@@ -450,8 +451,9 @@ describe('auto columns with maxWidth, generated', () => {
     console.info(
       `auto columns with maxWidth, generated: ${JSON.stringify({ ...count, ...tally.count })}, failing only with the maximum: ${JSON.stringify([...tally.failures])} in ${Math.round((performance.now() - started) / 1000)} s`,
     );
-    // The outcomes of the documents without the option on 0.6.0, hashes and errors joined: 150 render, 90 fail.
-    expect(digest.digest('hex')).toBe('bb37e76c7b48ec22fc79589fe143ded42cc0744a16df5f1216a767ace876d5c9');
+    // The outcomes of the documents without the option, hashes and errors joined, as on 0.6.0 but for
+    // a piece without letters shaped with the script of the text around it: 150 render, 90 fail.
+    expect(digest.digest('hex')).toBe('d0f1bbf0bfe57f568f90ba252a7759a262327235e63b1d9934a9c0a3d94607a3');
     // Enough of each kind for the comparison to mean something.
     expect(count.rendered).toBeGreaterThan(DOCUMENTS / 2);
     expect(tally.count.dFit! - tally.count.dFitRefused!).toBeGreaterThan(DOCUMENTS / 3);

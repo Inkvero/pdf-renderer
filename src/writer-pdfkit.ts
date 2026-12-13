@@ -13,6 +13,7 @@ import type { GroupShape, Item, LaidOut, Paint, PathShape, Shape, TagRef } from 
 import { parsePath } from './path.ts';
 import type { PathCommand } from './path.ts';
 import { DeflatingDocument } from './pdfkit-document.ts';
+import type { NeutralScript } from './text/neutral-script.ts';
 import { shapeRun } from './text/shape.ts';
 import { Transparency } from './transparency.ts';
 import type { Writer, WriterMeta } from './writer.ts';
@@ -250,8 +251,10 @@ interface LayoutFont {
  * It is also the one way a run of a paragraph with right-to-left text reaches fontkit when it is drawn:
  * `install(doc, shaping)` makes the next text drawn in that font be shaped by `shapeRun` with that shaping,
  * as it was measured. Where that cannot be arranged, `install` throws an internal error, so such a run is
- * never drawn with the shaping pdfkit would choose by itself. `remember: false` switches the memory off for
- * other text (for tests); shaped runs go through it either way.
+ * never drawn with the shaping pdfkit would choose by itself. In the same way `install(doc, undefined, script)`
+ * makes the next text be laid out with that script: a run without a script of its own, drawn with the script of
+ * the text around it as it was measured. `remember: false` switches the memory off for other text (for tests);
+ * shaped runs and runs with a script go through it either way.
  * @internal
  */
 export class LayoutMemory {
@@ -262,7 +265,9 @@ export class LayoutMemory {
   private readonly remember: boolean;
   /** How the next text drawn is shaped, set by `install`; absent, as pdfkit lays it out. */
   private next: Shaping | undefined;
-  /** The glyph ids and the advance (in thousandths of the font size) of the last run shaped with a shaping. */
+  /** The script the next text drawn is laid out with, set by `install`; absent, as pdfkit lays it out. */
+  private nextScript: NeutralScript | undefined;
+  /** The glyph ids and the advance (in thousandths of the font size) of the last run shaped with a shaping or a script. */
   last: { glyphs: number[]; advance: number } | undefined;
 
   constructor(options: { remember?: boolean } = {}) {
@@ -271,21 +276,23 @@ export class LayoutMemory {
 
   /**
    * Gives the current font of `doc` its memory, once per font. With `shaping`, the next text drawn is shaped
-   * with that script and direction; when that cannot be arranged, an internal error: such text is never drawn
-   * with the shaping pdfkit would choose.
+   * with that script and direction; with `script`, it is laid out with that script. When that cannot be arranged,
+   * an internal error: such text is never drawn with the shaping pdfkit would choose.
    */
-  install(doc: PDFDocument, shaping?: Shaping): void {
+  install(doc: PDFDocument, shaping?: Shaping, script?: NeutralScript): void {
     const font = (doc as unknown as { _font?: unknown })._font as Partial<LayoutFont> | null | undefined;
     if (typeof font === 'object' && font !== null && !this.installed.has(font)) this.wrap(font);
-    if (shaping && (typeof font !== 'object' || font === null || !this.wrapped.has(font))) {
-      throw new Error('internal error: a run with right-to-left text cannot be shaped as it was measured');
+    if ((shaping || script) && (typeof font !== 'object' || font === null || !this.wrapped.has(font))) {
+      throw new Error(`internal error: a run ${shaping ? 'with right-to-left text' : 'with a script'} cannot be shaped as it was measured`);
     }
     this.next = shaping;
+    this.nextScript = shaping ? undefined : script;
   }
 
   /** Lays out what is drawn next as pdfkit would. */
   plain(): void {
     this.next = undefined;
+    this.nextScript = undefined;
   }
 
   private wrap(font: Partial<LayoutFont>): void {
@@ -300,14 +307,15 @@ export class LayoutMemory {
     let working = true;
     font.layoutRun = (text: string, features?: string[]): unknown => {
       const shaping = this.next;
-      if (shaping) {
+      const script = this.nextScript;
+      if (shaping || script) {
         // The run shaped as it was measured, scaled as pdfkit scales its own layouts.
-        const key = JSON.stringify([text, features ?? [], shaping]);
+        const key = JSON.stringify([text, features ?? [], shaping ?? script]);
         if (lastShaped?.key === key) {
           this.last = { glyphs: lastShaped.glyphs, advance: lastShaped.advance };
           return lastShaped.run;
         }
-        const run = shapeRun(font.font!, text, features ?? [], shaping);
+        const run = shaping ? shapeRun(font.font!, text, features ?? [], shaping) : font.font!.layout(text, features, script);
         const scale = font.scale!;
         const positions = run.positions as unknown as Record<string, number>[];
         let advance = 0;
@@ -410,17 +418,17 @@ const draw = (doc: PDFDocument, shared: Shared, item: Item | Shape): void => {
       if (item.text === '') return;
       // With the alphabetic baseline pdfkit puts the baseline exactly at y; no ascent conversion needed.
       doc.font(item.face.key).fontSize(item.size).fillColor(item.color);
-      if (item.shaping) {
-        shared.layouts.install(doc, item.shaping);
+      if (item.shaping || item.script) {
+        shared.layouts.install(doc, item.shaping, item.script);
         shared.layouts.last = undefined;
       } else if (shared.remember) shared.layouts.install(doc);
       doc.text(item.text, item.x, item.baseline, { lineBreak: false, features: item.features, baseline: 'alphabetic' });
       // The shaped run must have come through the wrapper: pdfkit laying the text out by another way would draw
       // other glyphs than were measured.
-      if (item.shaping && shared.layouts.last === undefined) {
-        throw new Error('internal error: a run with right-to-left text was not shaped as it was measured');
+      if ((item.shaping || item.script) && shared.layouts.last === undefined) {
+        throw new Error(`internal error: a run ${item.shaping ? 'with right-to-left text' : 'with a script'} was not shaped as it was measured`);
       }
-      if (item.shaping && shared.observe) {
+      if ((item.shaping || item.script) && shared.observe) {
         const { glyphs, advance } = shared.layouts.last!;
         shared.observe(item.text, glyphs, (advance * item.size) / 1000);
       }

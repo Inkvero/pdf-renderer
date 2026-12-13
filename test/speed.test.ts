@@ -18,7 +18,7 @@ import { breakLines, breakLinesTraced } from '../src/text/lines.ts';
 import type { BreakOptions, Line, LineTrace, Run } from '../src/text/lines.ts';
 import type { Block, DocumentNode } from '../src/tree.ts';
 import { loadFont } from './support/fixtures.ts';
-import { measureDirect, referenceBreakLines } from './support/lines-reference.ts';
+import { measureDirect, referenceBreakLines, withoutScript } from './support/lines-reference.ts';
 
 const book = new FontBook([
   { family: 'Inter', weight: 400, style: 'normal', data: loadFont('Inter-Regular.ttf') },
@@ -153,7 +153,9 @@ const violation = (trace: LineTrace, maxWidth: number): string | undefined => {
     /** For each code unit of `joined`, the index of its run when that run is a page token, or -1. */
     const token: number[] = [];
     for (const [r, run] of line.runs.entries()) {
-      if (run.width !== measureDirect(book, run.face, run.text, run.size, run.features)) return `line ${i}: run ${r} width`;
+      // A run without a script of its own carries one; a run with one carries none.
+      if ((run.script !== undefined) !== withoutScript(run.text)) return `line ${i}: run ${r} script`;
+      if (run.width !== measureDirect(book, run.face, run.text, run.size, run.features, run.script)) return `line ${i}: run ${r} width`;
       if (run.x !== sum + (line.runs[0]!.x)) return `line ${i}: run ${r} offset`;
       sum += run.width;
       joined += run.text;

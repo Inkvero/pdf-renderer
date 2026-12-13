@@ -6,6 +6,7 @@
 
 import type { Face, Shaping } from '../fonts.ts';
 import type { LineEnd } from '../text/lines.ts';
+import type { NeutralScript } from '../text/neutral-script.ts';
 
 export type TagType = 'Document' | 'Sect' | 'H1' | 'H2' | 'P' | 'Table' | 'TR' | 'TH' | 'TD' | 'Figure';
 
@@ -48,6 +49,8 @@ export type Item =
       end?: LineEnd;
       /** Set on every run of a paragraph with right-to-left text: how it is shaped (see `Shaping`). */
       shaping?: Shaping;
+      /** Set on a run without a script of its own: the script it is measured and drawn with (see `Run.script`). */
+      script?: NeutralScript;
       /**
        * Shared by the runs of one line of a paragraph with right-to-left text: the line's text as it was typed,
        * which the writer gives the line as its `/ActualText`. The runs are in the order they are shown.

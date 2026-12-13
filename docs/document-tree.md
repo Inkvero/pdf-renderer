@@ -113,7 +113,7 @@ const setup: PageSetup = { ...A4, margins: { top: mm(25), right: mm(20), bottom:
 | `color` | `#rrggbb` | `#000000` | Text colour. |
 | `lineHeight` | `Size`: 0.1 to 14,400 points, or `{ em }` from 0.1 to 100 | `{ em: 1.4 }` | Height of each line; `{ em }` is relative to the largest font size on the line. Not allowed on a text run. |
 | `features` | string[] | `[]` | Extra OpenType features, for example `['tnum']` for tabular figures. Kerning and standard ligatures are always on. |
-| `lang` | language tag | `meta.lang` | Language of the text, used for hyphenation. On a paragraph or heading it is also written into the tag tree when it differs from the language around it. |
+| `lang` | language tag | `meta.lang` | Language of the text, used for hyphenation. It also gives the script (Greek for `el`, Cyrillic for `ru`, `uk`, `be`, `bg` and `mk`, else Latin) in which a piece of text without letters, such as a date or an amount, is shaped when no Latin, Greek or Cyrillic letter stands before or after it in the paragraph. On a paragraph or heading it is also written into the tag tree when it differs from the language around it. |
 | `align` | `left`, `right` or `center` | `left` | Alignment of the lines. |
 | `spaceAfter` | `Size`: 0 to 14,400 points, or `{ em }` from 0 to 100 | `{ em: 1 }` | Space below the block; `{ em }` is relative to the block's font size. Dropped at the bottom of a page. |
 | `hyphenate` | boolean | `false` | Hyphenates words that do not fit, for the languages listed below. |

@@ -40,7 +40,7 @@ const lay = (content: Block[], page: Partial<PageSetup> = {}, style: object = ST
 const p = (text: string, style: object = {}): Block => paragraph([text], style);
 const textsOf = (page: Page): TextItem[] => page.items.filter((i): i is TextItem => i.kind === 'text');
 const linesOfPage = (page: Page): LineItem[] => page.items.filter((i): i is LineItem => i.kind === 'line');
-const right = (t: TextItem): number => t.x + book.measure(t.face, t.text, t.size, t.features);
+const right = (t: TextItem): number => t.x + book.measure(t.face, t.text, t.size, t.features, t.shaping, t.script);
 const find = (page: Page, text: string): TextItem => {
   const found = textsOf(page).find((t) => t.text === text);
   if (!found) throw new Error(`no text item ${JSON.stringify(text)} on the page`);

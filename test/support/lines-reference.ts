@@ -2,23 +2,25 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // The previous line breaking of `src/text/lines.ts`: first fit by measuring every longer start of a line,
-// kept unchanged apart from measuring every string with fontkit directly. Test-only: the differential test
-// in `test/speed.test.ts` compares `breakLines` with it.
+// kept unchanged apart from measuring every string with fontkit directly, and from shaping a piece without a script
+// of its own with the script of the text around it (found here by a plain scan, apart from the library's). Test-only:
+// the differential test in `test/speed.test.ts` compares `breakLines` with it.
 
 import { LineBreaker } from 'linebreak';
 import type { Font } from 'fontkit';
 import type { Face, FontBook } from '../../src/fonts.ts';
 import { hyphenationPoints } from '../../src/hyphenate.ts';
 import type { Line, Run } from '../../src/text/lines.ts';
+import type { NeutralScript } from '../../src/text/neutral-script.ts';
 import type { Size } from '../../src/tree.ts';
 import { EPSILON } from '../../src/units.ts';
 
 /** `FontBook.measure` as it was: every call shapes the visible text with fontkit, nothing remembered. */
-export const measureDirect = (book: FontBook, face: Face, text: string, size: number, features: string[] = []): number => {
+export const measureDirect = (book: FontBook, face: Face, text: string, size: number, features: string[] = [], script?: string): number => {
   const visible = book.visibleText(text);
   if (visible === '') return 0;
   const font = face._font as Font;
-  const run = font.layout(visible, features.length > 0 ? features : undefined);
+  const run = script ? font.layout(visible, features.length > 0 ? features : undefined, script) : font.layout(visible, features.length > 0 ? features : undefined);
   let units = 0;
   for (const position of run.positions) units += position.xAdvance;
   return (units / font.unitsPerEm) * size;
@@ -52,7 +54,43 @@ interface Piece {
   run: Run;
   text: string;
   width: number;
+  script?: NeutralScript;
 }
+
+/** A character of a script other than Common, Inherited and Unknown. */
+const SCRIPTED = /[^\p{Script=Common}\p{Script=Inherited}\p{Script=Unknown}]/u;
+/** The script tags of Latin, Greek and Cyrillic characters. */
+const TAGS: [RegExp, NeutralScript][] = [
+  [/\p{Script=Latin}/u, 'latn'],
+  [/\p{Script=Greek}/u, 'grek'],
+  [/\p{Script=Cyrillic}/u, 'cyrl'],
+];
+const tagOf = (ch: string): NeutralScript | undefined => TAGS.find(([pattern]) => pattern.test(ch))?.[1];
+/** The script of a language, by its primary subtag. */
+const LANGUAGE_TAGS: Record<string, NeutralScript> = { el: 'grek', ru: 'cyrl', uk: 'cyrl', be: 'cyrl', bg: 'cyrl', mk: 'cyrl' };
+
+/**
+ * The script for a piece without one at [from, to) of `all`: the nearest Latin, Greek or Cyrillic character before,
+ * else after, else that of `lang`, else latn. Scans from the piece outwards each time.
+ */
+export const scriptAround = (all: string, from: number, to: number, lang: string): NeutralScript => {
+  // A low surrogate is read with its high one, one code unit before.
+  const tagAt = (i: number): NeutralScript | undefined => {
+    const codePoint = all.codePointAt(i) as number;
+    return codePoint >= 0xdc00 && codePoint <= 0xdfff ? undefined : tagOf(String.fromCodePoint(codePoint));
+  };
+  for (let i = from - 1; i >= 0; i -= 1) {
+    const tag = tagAt(i);
+    if (tag) return tag;
+  }
+  for (let i = to; i < all.length; i += 1) {
+    const tag = tagAt(i);
+    if (tag) return tag;
+  }
+  return LANGUAGE_TAGS[lang.split('-')[0]!.toLowerCase()] ?? 'latn';
+};
+/** Whether a text has no character of a script of its own. */
+export const withoutScript = (text: string): boolean => !SCRIPTED.test(text);
 
 /** First-fit line breaking of styled runs into lines no wider than `maxWidth` where at all possible. */
 export function referenceBreakLines(runs: Run[], maxWidth: number, opts: BreakOptions): Line[] {
@@ -93,21 +131,22 @@ export function referenceBreakLines(runs: Run[], maxWidth: number, opts: BreakOp
   /** The runs of a line covering [start, end), with a hyphen appended when `hyphen` is set. */
   const place = (start: number, end: number, hyphen: boolean): { pieces: Piece[]; width: number } => {
     const stop = contentEnd(start, end);
-    const texts: { run: Run; text: string }[] = [];
+    const texts: { run: Run; text: string; from: number; to: number }[] = [];
     for (const span of spans) {
       const from = Math.max(start, span.start);
       const to = Math.min(stop, span.end);
       if (from >= to) continue;
       const text = book.visibleText(all.slice(from, to));
-      if (text !== '') texts.push({ run: span.run, text });
+      if (text !== '') texts.push({ run: span.run, text, from, to });
     }
     const last = texts[texts.length - 1];
     if (hyphen && last) last.text += '-';
     let width = 0;
-    const pieces = texts.map(({ run, text }) => {
-      const w = measureDirect(book, run.face, text, run.size, run.features);
+    const pieces = texts.map(({ run, text, from, to }): Piece => {
+      const script = withoutScript(text) ? scriptAround(all, from, to, run.lang) : undefined;
+      const w = measureDirect(book, run.face, text, run.size, run.features, script);
       width += w;
-      return { run, text, width: w };
+      return script ? { run, text, width: w, script } : { run, text, width: w };
     });
     return { pieces, width };
   };
@@ -210,8 +249,8 @@ const makeLine = (
   const height = typeof opts.lineHeight === 'number' ? opts.lineHeight : opts.lineHeight.em * size;
   let x =
     opts.align === 'right' ? maxWidth - width : opts.align === 'center' ? (maxWidth - width) / 2 : 0;
-  const placed = pieces.map(({ run, text, width: w }) => {
-    const out = { ...run, text, x, width: w };
+  const placed = pieces.map(({ run, text, width: w, script }) => {
+    const out = script ? { ...run, text, x, width: w, script } : { ...run, text, x, width: w };
     x += w;
     return out;
   });
