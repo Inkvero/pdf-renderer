@@ -498,6 +498,54 @@ const total = paragraph(['Total: 45.00'], { weight: 700 });
 const summary = section([heading(2, ['Zusammenfassung']), paragraph(['Die wichtigsten Punkte in Kürze.'])], { lang: 'de' });
 ```
 
+### beside
+
+`beside({ side, width, gap?, content })`. Content that flows beside one fixed block. `side` is a block laid out whole in a column `width` points wide at the right edge of the page body (0 to 14,400, greater than 0); `gap` (default `0`) is the space between the content and the side; `content` is an array of blocks, laid out in the width that is left (the body width less `width` and `gap`) and paginated like the body: its paragraphs, headings, groups, spacers and tables break across pages as they do anywhere else, with the same keeps, widow and orphan control and repeated table headers, only at the narrower width. The content is the part that runs over pages; the side stands once.
+
+The side stands at the top of the block, on the page where the content starts, and **its column stays reserved for the whole flow**: on every page after the first, the content is still laid out in the narrow width, so its lines do not change width and nothing else is placed in the side's column; it is empty there. What follows the block starts below the taller of the side and the content.
+
+- **Where the block starts.** The side is never split. When it does not fit in what is left of the current page, the whole block starts on the next page, with the first piece of the content: a row of a table with `splitRows` is never cut so that a piece of it stands on a page without the side. When the side fits, the block starts there, and a first row that does not fit entirely is cut at the first place its rules allow below the side's top, up to the bottom of the page.
+- **Short content.** When the content is no taller than the side, the two are one piece, as tall as the taller of them, and stay together.
+- **A side taller than the body** of a page is `LAYOUT_IMPOSSIBLE`. So is a width and gap that leave no room for the content.
+- **The side** may be any block a table or grid cell may hold, except a table (so a box with an image and text, a group, a paragraph, an image). The content may hold any block the body holds except a page break, a section, a placed block or another `beside` block.
+- **Where it may stand.** In the main flow only: in `content`, in a group, in a section. It is refused with `DOCUMENT_INVALID`, naming the path, inside a table or grid cell, a box, a placed block, a header or a footer.
+- **Tags.** The content's tags are those it has laid out alone; the side's follow them, in reading order.
+
+A list of labelled values beside a framed block. The value is a paragraph and the note below it a smaller one, in a group in the value cell; the value's `spaceAfter` sets the distance from the value to the note. A spacer is refused in a cell that is cut across pages, and the note has no space before it, so use `spaceAfter` there. A row can be cut between the value and the note, or inside the note where its widow and orphan rule allows; the distance from one line of a paragraph to the next is the paragraph's line height.
+
+```ts
+const details = beside({
+  width: mm(55),
+  gap: mm(8),
+  side: box(
+    [
+      image({ asset: 'badge', maxWidth: mm(30), align: 'center', alt: 'Badge' }),
+      paragraph(['Membership'], { weight: 700, align: 'center' }),
+      spacer(mm(1)),
+      paragraph(['Valid until 2027-12-31'], { align: 'center' }),
+    ],
+    { stroke: { width: 0.6, color: '#333333' }, radius: 4, inset: mm(3) },
+  ),
+  content: [
+    table({
+      columns: [{ width: mm(30) }, { fr: 1 }],
+      splitRows: true,
+      gutter: mm(4),
+      inset: { x: 0, y: 2 },
+      rows: values.map(({ label, value, note }) => [
+        paragraph([label], { weight: 600 }),
+        group([
+          paragraph([value], { lineHeight: 6.5, spaceAfter: 0.36 }),
+          paragraph([{ text: note, color: '#666666' }], { size: 9, lineHeight: 6.5 }),
+        ]),
+      ]),
+    }),
+  ],
+});
+```
+
+With Inter at 10 pt and a 9 pt note, `spaceAfter: 0.36` makes the baseline of the note 6.5 pt below the value's. The offset depends on the font: the 9 pt line sits higher in its line box than the 10 pt one by half the difference of ascent less descent (0.364 pt for Inter), and the value's `spaceAfter` is where it is folded in.
+
 ### pageBreak
 
 `pageBreak()`. The content after it starts on a new page. A page break never makes an empty page: at the top of a page it does nothing. Not allowed inside a table or grid cell, a box, a placed block, a header or a footer: none of these is ever split over pages.
@@ -559,4 +607,5 @@ Blocks may be nested at most 64 levels deep, and a block may not contain itself.
 | `table` | table or grid cells, headers and footers |
 | `section` | table or grid cells, boxes, placed blocks, headers and footers |
 | `pageBreak` | table or grid cells, boxes, placed blocks, headers and footers |
-| `placed` | table or grid cells, boxes, placed blocks, headers and footers |
+| `placed` | table or grid cells, boxes, placed blocks, headers and footers; the content of a `beside` block |
+| `beside` | table or grid cells, boxes, placed blocks, headers and footers; the content of another `beside` block |
