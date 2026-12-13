@@ -32,7 +32,11 @@ import {
   spacer,
   table,
 } from "../src/index.ts";
-import { createLayoutContext, layoutBlock } from "../src/layout/blocks.ts";
+import {
+  createLayoutContext,
+  layoutBlock,
+  layoutBlocks,
+} from "../src/layout/blocks.ts";
 import type { Fragment } from "../src/layout/blocks.ts";
 import { EPSILON } from "../src/units.ts";
 import type { Item, LaidOut, Page } from "../src/layout/items.ts";
@@ -43,6 +47,11 @@ import type { Block, Column, DocumentNode } from "../src/tree.ts";
 import { validateDocument } from "../src/validate.ts";
 import { basicFixture } from "./support/fixtures.ts";
 import { encodePng } from "./support/png.ts";
+import { besideModel } from "./support/beside-model.ts";
+import type {
+  BesideModel,
+  Fragment as ModelFragment,
+} from "./support/beside-model.ts";
 
 type TextItem = Extract<Item, { kind: "text" }>;
 type RectItem = Extract<Item, { kind: "rect" }>;
@@ -116,6 +125,8 @@ interface Made {
   measure: DocumentNode;
   /** The offset of the baseline of what follows from its top. */
   afterOffset: number;
+  /** The height of what follows. */
+  afterHeight: number;
   /** Where the block stands in the content of the document. */
   besideIndex: number;
 }
@@ -324,6 +335,7 @@ function generate(seed: number): Made {
       14000,
     ),
     afterOffset: sample === "short" ? HEADING_OFFSET : OFFSET,
+    afterHeight: sample === "short" ? HEADING_HEIGHT : LINE,
     sideX,
     sideWidth,
     sample,
@@ -340,6 +352,50 @@ const fragmentsOf = (made: Made): Fragment[] => {
   const block = doc.content[made.besideIndex]!;
   if (block.type !== "beside") throw new Error("not a beside block");
   return layoutBlock(block, doc.page.width - 2 * MARGIN, { ...ctx, path: "b" });
+};
+
+/**
+ * What the model of the block's rules says for the document: its input is the content laid out alone at the narrow
+ * width (the fragments the flow places whole), the side's height, the body's height and where the block starts. A
+ * fragment kept with the next one is one that has `keepWithNext` or whose next fragment avoids a break before it
+ * (a group's keep, widow and orphan control).
+ */
+const modelOf = (
+  made: Made,
+  startY: number,
+  sideHeight: number,
+): { model: BesideModel; fragments: Fragment[] } => {
+  const doc = validateDocument(made.document);
+  const ctx = {
+    ...createLayoutContext(doc, book, { assets }),
+    pageBody: doc.page.height - 2 * MARGIN,
+  };
+  const block = doc.content[made.besideIndex]!;
+  if (block.type !== "beside") throw new Error("not a beside block");
+  const narrow = doc.page.width - 2 * MARGIN - block.width - (block.gap ?? 0);
+  const fragments = layoutBlocks(
+    block.content,
+    narrow,
+    { ...ctx, path: "c" },
+    "c",
+  );
+  const content: ModelFragment[] = fragments.map((f, k) => ({
+    height: f.height,
+    spaceAfter: k === fragments.length - 1 ? 0 : f.spaceAfter,
+    discardable: f.discardable === true,
+    keepWithNext:
+      f.keepWithNext === true || fragments[k + 1]?.breakBefore === "avoid",
+    splittable: f.split !== undefined,
+  }));
+  return {
+    model: besideModel({
+      content,
+      sideHeight,
+      bodyHeight: doc.page.height - 2 * MARGIN,
+      startY,
+    }),
+    fragments,
+  };
 };
 
 /** The blocks of the block's content. */
@@ -417,6 +473,23 @@ const offsetOf = (block: Block): number => {
 };
 const OFFSET = offsetOf(paragraph(["AFTER"]));
 const HEADING_OFFSET = offsetOf(heading(2, ["AFTER"]));
+/** A line of a paragraph. */
+const LINE = 14;
+/** The height of a one-line heading, from the top of the line after it. */
+const HEADING_HEIGHT = ((): number => {
+  const laid = lay({
+    meta: { title: "x", author: "x", lang: "en", creationDate: "2026-12-12" },
+    page: {
+      width: 300,
+      height: 200,
+      margins: { top: MARGIN, right: MARGIN, bottom: MARGIN, left: MARGIN },
+    },
+    style: STYLE as DocumentNode["style"],
+    content: [heading(2, ["AFTER"]), paragraph(["X"])],
+  });
+  const x = textsOf(laid.pages[0]!).find((t) => t.text === "X")!;
+  return x.baseline - OFFSET - MARGIN;
+})();
 
 describe("beside, generated documents", () => {
   it(`checks ${DOCUMENTS} documents`, { timeout: 900_000 }, () => {
@@ -432,7 +505,10 @@ describe("beside, generated documents", () => {
       flowing: 0,
       leadingSpacer: 0,
       innerSpacer: 0,
+      modelled: 0,
+      modelledLines: 0,
     };
+    const disagreements: string[] = [];
     for (let seed = 1; seed <= DOCUMENTS; seed += 1) {
       const made = generate(seed);
       const say = (what: string): string => `seed ${seed}: ${what}`;
@@ -684,9 +760,119 @@ describe("beside, generated documents", () => {
       // The content (not the side) does not stand over the side's frame on its page, whatever its x.
       for (const t of of(pages[first]!, "content"))
         expect(t.x < made.sideX, say("content left of the side")).toBe(true);
+      // The model of the rules: the form, the side's page and top, each content fragment's page and y (by its first
+      // line), and where what follows starts. Values the model leaves open are not compared.
+      {
+        const before = pages.flatMap((page, index) =>
+          of(page, "before").map((t) => ({ index, t })),
+        );
+        const lastBefore = before.at(-1);
+        const blockPage = lastBefore?.index ?? 0;
+        const startY =
+          lastBefore === undefined
+            ? 0
+            : lastBefore.t.baseline - OFFSET + LINE - MARGIN;
+        const sideTop = frame.r.y - (frameAlone.y - MARGIN) - MARGIN;
+        const sideHeight = frameAlone.height;
+        const { model, fragments } = modelOf(made, startY, sideHeight);
+        // Kinds of documents where the model and the library are known to differ (reported, open):
+        // "keptLead": the content's first fragment that is not an ordinary spacer is a kept spacer;
+        // "keepIntoCut": a row that may be cut is kept with what stands before it (through spacers);
+        // "firstCut": the content's first fragment is a row that may be cut.
+        const firstVisible = fragments.findIndex((f) => !f.discardable);
+        const keptIntoCut = fragments.some((f, k) => {
+          if (f.split === undefined || k === 0) return false;
+          let j = k;
+          let avoided = false;
+          do {
+            avoided ||= fragments[j]!.breakBefore === "avoid";
+            j -= 1;
+          } while (j > 0 && fragments[j]!.discardable);
+          return avoided || fragments[j]!.keepWithNext === true;
+        });
+        const kind =
+          firstVisible >= 0 && fragments[firstVisible]!.keptSpacer
+            ? "keptLead"
+            : keptIntoCut
+              ? "keepIntoCut"
+              : firstVisible >= 0 && fragments[firstVisible]!.split
+                ? "firstCut"
+                : "other";
+        const disagree = (what: string): void => {
+          disagreements.push(`${kind} ${say(what)}`);
+        };
+        if (model.form === "impossible") {
+          disagree(`model: impossible (${model.reason}), library laid it out`);
+        } else {
+          count.modelled += 1;
+          if ((model.form === "onePiece") !== onePiece)
+            disagree(
+              `form: model ${model.form}, library ${onePiece ? "onePiece" : "flow"}`,
+            );
+          const atPage = (p: number | "unspecified"): number | undefined =>
+            p === "unspecified" ? undefined : blockPage + p;
+          if (atPage(model.side.page) !== undefined) {
+            if (atPage(model.side.page) !== frame.page)
+              disagree(
+                `side page: model ${atPage(model.side.page)}, library ${frame.page}`,
+              );
+            else if (
+              model.side.y !== "unspecified" &&
+              !near(model.side.y, sideTop)
+            )
+              disagree(`side y: model ${model.side.y}, library ${sideTop}`);
+          }
+          const headerTable = contentOf(made).some(
+            (b) => b.type === "table" && b.header !== undefined,
+          );
+          model.content.forEach((at, k) => {
+            if (at === "unspecified" || at === "dropped") return;
+            const page = atPage(at.page);
+            const y = at.y;
+            if (page === undefined || y === "unspecified") return;
+            // A header repeated on a later page is not part of the model's input.
+            if (headerTable && page > frame.page) return;
+            const line = fragments[k]!.items.find(
+              (i): i is TextItem => i.kind === "text",
+            );
+            if (!line) return;
+            count.modelledLines += 1;
+            const found = (pages[page] ? textsOf(pages[page]) : []).some(
+              (t) =>
+                t.text === line.text &&
+                near(t.x, MARGIN + line.x) &&
+                near(t.baseline, MARGIN + y + line.baseline),
+            );
+            if (!found)
+              disagree(
+                `fragment ${k} (${line.text}): model page ${page} y ${y}, not found there`,
+              );
+          });
+          const afterModel = atPage(model.after.page);
+          if (afterModel !== undefined && model.after.y !== "unspecified") {
+            const fits =
+              model.after.y + made.afterHeight <= height - 2 * MARGIN + EPSILON;
+            const expected = fits
+              ? { page: afterModel, y: MARGIN + model.after.y }
+              : { page: afterModel + 1, y: MARGIN };
+            if (afterPage !== expected.page || !near(afterTop, expected.y))
+              disagree(
+                `after: model page ${expected.page} y ${expected.y}, library page ${afterPage} y ${afterTop}`,
+              );
+          }
+        }
+      }
       void variant;
     }
     console.info(`beside, generated: ${JSON.stringify(count)}`);
+    console.info(
+      `beside, model disagreements: ${disagreements.length}\n${disagreements.join("\n")}`,
+    );
+    // Every disagreement falls in a kind that is reported and open; none elsewhere.
+    expect(
+      disagreements.filter((d) => d.startsWith("other ")),
+      "disagreements with the model",
+    ).toEqual([]);
     expect(count.checked).toBeGreaterThan(DOCUMENTS * 0.8);
     expect(count.continued).toBeGreaterThan(100);
     expect(count.moved).toBeGreaterThan(20);
