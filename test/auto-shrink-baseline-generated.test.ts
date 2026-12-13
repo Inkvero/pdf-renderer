@@ -27,7 +27,7 @@ const { fonts } = basicFixture();
 const EXAMPLES: string[] = [
   'ee25d77a92df54855078b66187e9ea394cf51d59c111381108e7739b714aa2f7',
   'b749df2c6ba589215fe363c7677d0c26d3f776001a22a25c71cd0dd982f7e680',
-  'a32e4ed5ce7176ea9771310e077682ac8a531fe572949c393a7d1846a872c4b8',
+  '013291023906071d617714b03238f7a909d7eb17b82576580b523807935b987d',
   '7790d19344a39161851856a6d1551c66fd63813082cfcf75942e8692f98fdabd',
 ];
 
@@ -218,14 +218,14 @@ async function optionExists(): Promise<boolean> {
 /** The outcome of each generated document, kept by the first test for the last one. */
 const outcomes = new Map<number, string>();
 
-/** The outcomes of the base (0.8.0 plus number-or-per-axis insets and grid `rowGap`) for each run of `RUN` documents. */
+/** The outcomes of the base (0.9.0, with a piece without letters shaped with the script of the text around it: the amounts and dates that stand alone in a cell move) for each run of `RUN` documents. */
 const PINNED: string[] = [
-  'ea7a1c51dc7971a242663db51609ed86da7e8c7b2baecf6e386f940f1ecdc822',
-  '4daf424261325f5ca3ac4de099f1c49f7c4de74fbeba01093fbb26422edb6329',
-  'f27711e302a36fc348296b7e1743708d11a495380e920d2b5cf8bc36df72ce13',
-  'f29d2dc44ea149eb44cdfba3ff75d02fdf11b1e5e6029eca25c98646e58c6ceb',
-  '3d129e1959306cc21f649577eea8c669a279143bb307c07b67de9bf5380dce63',
-  '449074689ecfff1e17e08412f286db8447f9624fce8021f599c65c336ec2b323',
+  '822ef1678a4af427f02197b34789189bfc09f9d5f6d2c266d2da2eee93dd8bc7',
+  '33d6c9df46f2ac50f8d7a5fa8042641c3f170bd96b34c1aa8b8d2dd3b6334c6d',
+  '94b5238b3431b34f80ee204de0fe10d0c73e50facfa6c79e4f8d5699cf1c6842',
+  '00fc938115b6661aeab8325a7f4b8e959cc1ce72369aad7d59cf78df844842ed',
+  '673b4aa0e4328f8b6097bf06a9be6d40da8567de68b5760bee60415247b8a2db',
+  '6d33a8666b757557fc07e8a60c2a8c0c50fe1a90039d13d61639a1594c8dfc1f',
 ];
 
 describe('auto columns that do and do not fit, generated', () => {
