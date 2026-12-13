@@ -389,6 +389,38 @@ const modelOf = (
     { ...ctx, path: "c" },
     "c",
   );
+  // A table's header rows stand right before its first body row; each body row carries them (`repeat`).
+  const headerRows = new Set<number>();
+  fragments.forEach((f, k) => {
+    if (f.repeat && fragments[k - 1]?.repeat !== f.repeat)
+      for (let h = 1; h <= f.repeat.length; h += 1) headerRows.add(k - h);
+  });
+  /**
+   * The smallest first piece a row's rules allow: the head of the cut in the least room that allows one. Cuts near
+   * the row's bottom may be refused too (a last piece too short), so the least room is found from the top: the
+   * first of every 7 points that allows a cut, then narrowed between it and the one before.
+   */
+  const minFirstPiece = (f: Fragment): number | undefined => {
+    const split = f.split;
+    if (!split) return undefined;
+    const STEP = 7;
+    let high: number | undefined;
+    for (let room = STEP; room < f.height; room += STEP) {
+      if (split(room, false)) {
+        high = room;
+        break;
+      }
+    }
+    if (high === undefined) return undefined;
+    let top: number = high;
+    let low = top - STEP;
+    for (let step = 0; step < 40; step += 1) {
+      const mid: number = (low + top) / 2;
+      if (split(mid, false)) top = mid;
+      else low = mid;
+    }
+    return split(top, false)!.head.height;
+  };
   const content: ModelFragment[] = fragments.map((f, k) => ({
     height: f.height,
     spaceAfter: k === fragments.length - 1 ? 0 : f.spaceAfter,
@@ -397,6 +429,9 @@ const modelOf = (
     keepWithNext:
       f.keepWithNext === true || fragments[k + 1]?.breakBefore === "avoid",
     splittable: f.split !== undefined,
+    ...((m) => (m === undefined ? {} : { minFirstPiece: m }))(minFirstPiece(f)),
+    headerRow: headerRows.has(k),
+    bodyRow: f.repeat !== undefined,
   }));
   return {
     model: besideModel({
@@ -792,9 +827,10 @@ describe("beside, generated documents", () => {
         const sideHeight = frameAlone.height;
         const { model, fragments } = modelOf(made, startY, sideHeight);
         // Kinds of documents where the model and the library are known to differ (reported, open):
-        // "droppedSpacer": the content holds an ordinary spacer taller than the body tied by a keep, which the flow
-        //   drops where it stands;
-        // "keepIntoCut": a row that may be cut is kept with what stands before it (through spacers);
+        // "keepIntoCut": a row that may be cut is kept with what stands before it (through spacers): the flow moves
+        //   them to the next page first wherever something can move, also when the row would not fit whole there;
+        // "keepPastEnd": the content's last fragment that is not a spacer keeps with what follows the block;
+        // "droppedSpacer": the content holds an ordinary spacer taller than the body tied by a keep;
         // "firstCut": the content's first fragment that is not a spacer is a row that may be cut.
         const firstVisible = fragments.findIndex(
           (f) => !f.discardable && !f.keptSpacer,
@@ -809,15 +845,20 @@ describe("beside, generated documents", () => {
           } while (j > 0 && fragments[j]!.discardable);
           return avoided || fragments[j]!.keepWithNext === true;
         });
-        const kind = fragments.some(
-          (f) => f.discardable && f.height > height - 2 * MARGIN,
-        )
-          ? "droppedSpacer"
-          : keptIntoCut
-            ? "keepIntoCut"
-            : firstVisible >= 0 && fragments[firstVisible]!.split
-              ? "firstCut"
-              : "other";
+        const lastVisible = fragments.findLastIndex(
+          (f) => !f.discardable && !f.keptSpacer,
+        );
+        const kind = keptIntoCut
+          ? "keepIntoCut"
+          : lastVisible >= 0 && fragments[lastVisible]!.keepWithNext
+            ? "keepPastEnd"
+            : fragments.some(
+                  (f) => f.discardable && f.height > height - 2 * MARGIN,
+                )
+              ? "droppedSpacer"
+              : firstVisible >= 0 && fragments[firstVisible]!.split
+                ? "firstCut"
+                : "other";
         const disagree = (what: string): void => {
           disagreements.push(`${kind} ${say(what)}`);
         };
@@ -842,16 +883,11 @@ describe("beside, generated documents", () => {
             )
               disagree(`side y: model ${model.side.y}, library ${sideTop}`);
           }
-          const headerTable = contentOf(made).some(
-            (b) => b.type === "table" && b.header !== undefined,
-          );
           model.content.forEach((at, k) => {
             if (at === "unspecified" || at === "dropped") return;
             const page = atPage(at.page);
             const y = at.y;
             if (page === undefined || y === "unspecified") return;
-            // A header repeated on a later page is not part of the model's input.
-            if (headerTable && page > frame.page) return;
             const line = fragments[k]!.items.find(
               (i): i is TextItem => i.kind === "text",
             );
