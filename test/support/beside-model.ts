@@ -29,8 +29,9 @@
 //       most, the lines that may not stand alone at the start of a piece (two lines of a paragraph under
 //       widow and orphan control, a heading with the line after it, empty lines with the line they stay
 //       with). It says whether the row can start in the room left (rules 7 and 8). Absent: the model
-//       does not know, and behaves as without it (the first fragment is taken to have a cut in the room
-//       when the side fits; any other row that has to be cut is an open case).
+//       does not know, and behaves as without it (a kept row still moves by rule 7a; otherwise the first
+//       fragment is taken to have a cut in the room when the side fits, and any other row that has to be
+//       cut is an open case).
 //     - `headerRow` (default false): a header row of a table. It is never cut, is kept with the next
 //       header row or the table's first body row (as `keepWithNext` is, but with the table's own rule for
 //       a body row that has to be cut, rule 7), and is drawn again above the table's body rows on every
@@ -95,20 +96,28 @@
 //    The docs (beside): "What follows the block starts below the taller of the side and the content."
 // 6. A side taller than the body, or a fragment that cannot be cut and is taller than the body, is
 //    `LAYOUT_IMPOSSIBLE`.
-// 7. A row that has to be cut (it does not fit whole where it stands; `minFirstPiece` given).
-//    a. Kept with header rows (a `headerRow` before it on this page, through its run): when the run
-//       (from the start of the run through the whole row) fits from the top of a page and can move,
-//       it moves to the next page whole; otherwise the row is cut here when its first piece fits. The
-//       docs (table, `splitRows`): "Header rows are never cut. A row kept with others by `keepLastRows`,
-//       or with the header rows, moves with them first and is cut only where moving does not help".
-//       "Moving does not help" is read here as: the run would not fit whole on the next page either, or
-//       it cannot move (it starts its page).
-//    b. Otherwise (kept by `keepWithNext`, as a heading is, or not kept): the row is cut here when its
-//       first piece fits below what stands before it. The docs: "A heading before the table stays with
-//       its first row" (table, `splitRows`); "A heading is kept with the first block after it that is
-//       not a spacer, so it is never the last visible thing on a page when more follows" (Pagination);
-//       "A row of a table with `splitRows` kept with the group is cut below it as with `true`; only
-//       where no piece of the row fits below it is the group's keep given up" (group).
+// 7. A row that has to be cut (it does not fit whole where it stands; for 7b and 7c, `minFirstPiece` given).
+//    a. Kept with what stands before it (header rows, a heading, a fragment with `keepWithNext`: a
+//       `headerRow` or a fragment that keeps with the next before it on this page, through its run):
+//       when the run can move (something stands before it on its page), it moves to the next page whole,
+//       whether or not the run fits whole there; only where it cannot move (the run starts its page) is
+//       the row cut below what it is kept with, when its first piece fits. The docs (table,
+//       `splitRows`): "Header rows are never cut. A row kept with others by `keepLastRows`, or with the
+//       header rows, a heading or a group kept with the next block, moves with them to the next page
+//       whenever anything stands before them on the page, even when the row is taller than a page and
+//       moving cannot help; it is cut below what it is kept with only where nothing can move, that is
+//       where they start the page." (group, `'ifFits'`): "A row of a table with `splitRows` kept with the
+//       group moves with it to the next page whenever anything stands before it on the page, as any kept
+//       content does; it is cut below what it is kept with only where the group starts the page, and only
+//       where no piece of the row fits there is the group's keep given up." (beside, "Where the block
+//       starts"): a first row that does not fit entirely is cut below the side's top "unless the row is
+//       kept with what stands before it in the content (header rows, a heading, or a group kept with the
+//       next block): then the block moves to the next page whenever anything stands before it on the
+//       page, as in the body". When the run holds the first fragment, the side moves with it.
+//    b. Not kept with anything before it: the row is cut here when its first piece fits below what
+//       stands before it ("When the side fits, the block starts there, and a first row that does not fit
+//       entirely is cut at the first place its rules allow below the side's top, up to the bottom of the
+//       page"; table, `splitRows`: "a body row that does not fit the space left on the page" is cut).
 //    c. When its first piece does not fit here, the row does not start here: "Every cell of a row starts
 //       on the same page. When some cell cannot start in the space left (not even two lines fit, say),
 //       the whole row starts on the next page and is cut there if it has to be." The run it closes moves
@@ -133,7 +142,8 @@
 //    drawn again above the rows on every page the table continues on"; with `splitRows`, a cut row
 //    "continues on the next page, below the header rows". A body row that starts a page after the page
 //    of its table's header rows stands below them, drawn again from the top of that page at the height
-//    they have stacked. Such a row cannot move (moving does not help: the next page draws them again).
+//    they have stacked. Such a row cannot move (the header rows drawn again start the page, and the next
+//    page draws them again).
 //
 // Open cases (returned as 'unspecified', listed in `open`)
 //
@@ -502,21 +512,21 @@ function flow(input: BesideInput, first: number): BesidePlaced | BesideImpossibl
       i++;
       continue;
     }
-    if (f.splittable === true && !isSpacer(f) && (!isFirst || sideFits) && f.minFirstPiece !== undefined) {
-      // Rules 7 and 8: where the row starts is decided by its first piece.
+    if (f.splittable === true && !isSpacer(f) && (!isFirst || sideFits)) {
       const k = runStart(i);
-      const q = prevNonSpacer(i);
-      const byHeader = k < i && q >= 0 && content[q]!.headerRow === true;
-      if (byHeader && movable(k) && stackHeight(k, i) <= bodyHeight) {
-        // 7a: the row is kept with the header rows before it; the documented rule (tables, `Header rows are never cut`)
-        // moves them to the next page, here only where the run fits whole there (the released flow moves them
-        // whenever anything stands before them; see the named exception in beside-generated.test.ts).
+      if (k < i && movable(k)) {
+        // 7a: kept with what stands before it (header rows, a heading, a keep with the next), and something
+        // stands before them on the page: they move to the next page, whether or not the run fits whole there.
         moveRun(k);
         i = k;
         continue;
       }
+    }
+    if (f.splittable === true && !isSpacer(f) && (!isFirst || sideFits) && f.minFirstPiece !== undefined) {
+      // Rules 7 and 8: where the row starts is decided by its first piece.
       if (at + f.minFirstPiece <= bodyHeight) {
-        // 7a, 7b: not kept with anything that can move, so cut here (see the rule for kept rows in the docs); for the first fragment the side fits, so the block starts here.
+        // 7a where nothing can move (the run starts its page), 7b: cut here; for the first fragment the side fits,
+        // so the block starts here.
         if (isFirst) s.side = { page: s.page, y: at };
         placed[i] = { page: s.page, y: at };
         open.push(isFirst ? OPEN_CUT_FIRST : OPEN_CUT_START);
@@ -525,9 +535,9 @@ function flow(input: BesideInput, first: number): BesidePlaced | BesideImpossibl
       }
       // 7c, 8: the row does not start here; it moves with its run (and the block) below.
     } else if (f.splittable === true && !isSpacer(f) && (!isFirst || sideFits)) {
-      // The row is cut here. For the first fragment the side fits, so the block starts on this page with
-      // the row's first piece at `at`; where the cuts fall (and whether a piece of any other row fits
-      // here) is not given by this input.
+      // The row is cut here (7a where nothing can move, 7b). For the first fragment the side fits, so the
+      // block starts on this page with the row's first piece at `at`; where the cuts fall (and whether a
+      // piece of any other row fits here) is not given by this input.
       if (isFirst) {
         s.side = { page: s.page, y: at };
         placed[i] = { page: s.page, y: at };
