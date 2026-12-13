@@ -10,6 +10,7 @@ const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const TEXT_KEYS = ['font', 'size', 'weight', 'italic', 'color', 'features', 'lang'];
 const PARAGRAPH_KEYS = [...TEXT_KEYS, 'lineHeight', 'align', 'spaceAfter', 'hyphenate'];
 const ALIGNS = ['left', 'right', 'center'];
+const AUTO_SHRINKS = ['proportional', 'fair'];
 const VALIGNS = ['top', 'middle', 'bottom'];
 /** Levels of blocks inside each other: a block in a group in a box is three levels deep. */
 const MAX_NESTING = 64;
@@ -340,7 +341,7 @@ function blockFields(value: Obj, path: string, enclosing: Enclosing, inCell: boo
     }
     case 'table': {
       const o = object(value, path, [
-        'type', 'columns', 'header', 'rows', 'rules', 'inset', 'gutter', 'keepLastRows', 'splitRows',
+        'type', 'columns', 'header', 'rows', 'rules', 'inset', 'gutter', 'keepLastRows', 'splitRows', 'autoShrink',
       ]);
       if (inCell) fail(path, 'a table may not appear inside a table or grid cell');
       const cols = required(o, 'columns', path);
@@ -367,6 +368,7 @@ function blockFields(value: Obj, path: string, enclosing: Enclosing, inCell: boo
       optional(o, 'gutter', path, length);
       optional(o, 'keepLastRows', path, (v, p) => wholeNumber(v, p, MAX_KEEP_LAST_ROWS));
       optional(o, 'splitRows', path, bool);
+      optional(o, 'autoShrink', path, (v, p) => oneOf(v, p, AUTO_SHRINKS));
       if (o.splitRows === true) {
         // Its rows are cut where they do not fit, so nothing after it can be kept with it.
         if (within.kept) fail(path, 'a table with splitRows may not stand in a group with keepTogether');
@@ -377,7 +379,7 @@ function blockFields(value: Obj, path: string, enclosing: Enclosing, inCell: boo
       return;
     }
     case 'grid': {
-      const o = object(value, path, ['type', 'columns', 'cells', 'gutter', 'rowGap']);
+      const o = object(value, path, ['type', 'columns', 'cells', 'gutter', 'rowGap', 'autoShrink']);
       const cols = required(o, 'columns', path);
       columns(cols, join(path, 'columns'));
       const cellsPath = join(path, 'cells');
@@ -386,6 +388,7 @@ function blockFields(value: Obj, path: string, enclosing: Enclosing, inCell: boo
       });
       optional(o, 'gutter', path, length);
       optional(o, 'rowGap', path, length);
+      optional(o, 'autoShrink', path, (v, p) => oneOf(v, p, AUTO_SHRINKS));
       return;
     }
     case 'box': {
