@@ -663,3 +663,125 @@ describe("beside, reading order", () => {
     expect(texts.findIndex((t) => t.startsWith("second"))).toBeLessThan(side);
   });
 });
+
+describe("beside, spacers in the content", () => {
+  const filler = (n: number): Block[] =>
+    names(n, "B").map((name) => p(name));
+
+  it("moves the side with the first content when an ordinary spacer leads the content", async () => {
+    // 8 lines before on a page of 11: the spacer fits, the side and the content's start do not.
+    const laid = await lay([
+      ...filler(8),
+      withBeside(cell(1, "S"), [spacer(30), cell(3, "C")]),
+    ]);
+    expect(words(laid.pages[0]!)).toEqual(names(8, "B"));
+    const page = laid.pages[1]!;
+    expect(words(page).sort()).toEqual(["C1", "C2", "C3", "S1"]);
+    expect(textOf(page, "S1").baseline).toBe(textOf(page, "C1").baseline);
+  });
+
+  it("moves the side with a kept group that follows a leading spacer", async () => {
+    const laid = await lay([
+      ...filler(8),
+      withBeside(cell(1, "S"), [
+        spacer(30),
+        group([cell(2, "C"), cell(2, "D")], { keepTogether: true }),
+      ]),
+    ]);
+    expect(words(laid.pages[0]!)).toEqual(names(8, "B"));
+    const page = laid.pages[1]!;
+    expect(words(page).sort()).toEqual(["C1", "C2", "D1", "D2", "S1"]);
+    expect(textOf(page, "S1").baseline).toBe(textOf(page, "C1").baseline);
+  });
+
+  it("moves the side with the first content when a kept spacer leads the content", async () => {
+    // The kept spacer (30 pt) fits after 8 lines; the side (28 pt) does not fit below it.
+    const laid = await lay([
+      ...filler(8),
+      withBeside(cell(2, "S"), [spacer(30, { keep: true }), cell(3, "C")]),
+    ]);
+    expect(words(laid.pages[0]!)).toEqual(names(8, "B"));
+    const page = laid.pages[1]!;
+    expect(words(page).sort()).toEqual(["C1", "C2", "C3", "S1", "S2"]);
+    expect(textOf(page, "S1").baseline).toBe(textOf(page, "C1").baseline);
+  });
+
+  it("keeps a leading spacer before the block where it fits, as it stands alone, the side level with the content", async () => {
+    for (const content of [
+      [spacer(20), cell(3, "C")],
+      [spacer(20), cell(1, "C")],
+    ]) {
+      const laid = await lay([
+        ...filler(2),
+        withBeside(cell(2, "S"), content),
+      ]);
+      const theirs = await alone([...filler(2), ...content]);
+      const page = laid.pages[0]!;
+      expect(textOf(page, "C1").baseline).toBe(
+        textOf(theirs.pages[0]!, "C1").baseline,
+      );
+      expect(textOf(page, "S1").baseline).toBe(textOf(page, "C1").baseline);
+    }
+  });
+
+  it("counts a spacer between contents in the one-piece measure: content taller with it flows", async () => {
+    // A 3-line side; the content alone renders (the spacer falls at the page break).
+    const content = [cell(1, "C"), spacer(300), cell(1, "D")];
+    const laid = await lay([withBeside(cell(3, "S"), content), p("After")]);
+    const theirs = await alone([...content, p("After")]);
+    expect(laid.pages.map(words)).toEqual([
+      ["C1", "S1", "S2", "S3"],
+      ["D1", "After"],
+    ]);
+    expect(theirs.pages.map(words)).toEqual([["C1"], ["D1", "After"]]);
+  });
+
+  it("does not make one piece of a content that ends below the side because of an inner spacer", async () => {
+    // 6 lines before: 76 pt left of the 160 pt body. The side (42 pt) and the first line fit; the content as laid
+    // out (14 + 60 + 14 = 88 pt) does not, so it runs on, as alone, instead of moving whole to the next page.
+    const content = [cell(1, "C"), spacer(60), cell(1, "D")];
+    const laid = await lay([...filler(6), withBeside(cell(3, "S"), content)]);
+    const theirs = await alone([...filler(6), ...content]);
+    expect(laid.pages.map(words)).toEqual([
+      [...names(6, "B"), "C1", "S1", "S2", "S3"],
+      ["D1"],
+    ]);
+    expect(theirs.pages.map(words)).toEqual([[...names(6, "B"), "C1"], ["D1"]]);
+  });
+
+  it("starts what follows below the side when a spacer the flow drops leaves the content shorter than the side", async () => {
+    // The spacer is kept with the line before it and taller than the body: the flow drops it where it stands,
+    // so the content is two lines, the side three.
+    const laid = await lay([
+      withBeside(cell(3, "S"), [
+        group([p("C1")], { keepWithNext: true }),
+        spacer(900),
+        p("D1"),
+      ]),
+      p("After"),
+    ]);
+    expect(laid.pages).toHaveLength(1);
+    const page = laid.pages[0]!;
+    expect(textOf(page, "D1").baseline - textOf(page, "C1").baseline).toBe(
+      LINE,
+    );
+    expect(textOf(page, "After").baseline - textOf(page, "S3").baseline).toBe(
+      LINE,
+    );
+  });
+
+  it("starts what follows below the side when the content ends with a spacer the flow drops where it stands", async () => {
+    const laid = await lay([
+      withBeside(cell(3, "S"), [
+        group([p("C1")], { keepWithNext: true }),
+        spacer(900),
+      ]),
+      p("After"),
+    ]);
+    expect(laid.pages).toHaveLength(1);
+    const page = laid.pages[0]!;
+    expect(textOf(page, "After").baseline - textOf(page, "S3").baseline).toBe(
+      LINE,
+    );
+  });
+});

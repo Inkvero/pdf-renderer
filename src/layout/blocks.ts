@@ -71,6 +71,11 @@ export interface Fragment {
    * still placed below its own height.
    */
   reserve?: number;
+  /**
+   * The last fragment of the content of a beside block: what follows it starts no higher than the bottom of any
+   * reserve placed earlier on the same page, so it never comes up beside the side.
+   */
+  clearsSide?: true;
 }
 
 /** The two pieces of a fragment cut for a page break: `head` ends the page, `tail` starts the next. */
@@ -756,15 +761,19 @@ function layoutSection(block: Extract<Block, { type: 'section' }>, width: number
 
 /**
  * Content at the left in the width the side and the gap leave, paginated like the body, and the side laid out whole
- * at the right, drawn at the top of the content's first fragment.
+ * at the right, drawn at the top of the content's first fragment that is not a spacer.
  *
- * When the content stacks no taller than the side (from the top of an empty page, without spacers, which pagination
- * may drop or empty), side and content are one unbreakable fragment as tall as the taller of the two, so what follows
+ * Spacers before that fragment, ordinary or kept, stay in front of the block as they are, so they push it down (and
+ * an ordinary one is dropped at the top of a page) as in the body, and never stand between the side and the content's
+ * start.
+ *
+ * When the content, stacked from its first fragment as it stands in one piece (every spacer after it at its height),
+ * is no taller than the side, side and content are one unbreakable fragment as tall as the side, so what follows
  * starts below both. Otherwise the content's own fragments are returned as they are, the first one also drawing the
  * side and reserving its height (`reserve`): it is placed only where the side fits below its top, and if it moves to
- * the next page the side moves with it. A table row cut there carries the side on its first piece. The content is
- * taller than the side, so what follows it never comes up beside the side: on the side's page the content ends below
- * it, and on any later page there is no side. The column stays empty on every page after the first.
+ * the next page the side moves with it. A table row cut there carries the side on its first piece. The last fragment
+ * is marked (`clearsSide`), so what follows starts below the side on the side's page even where the flow drops a
+ * spacer of the content. The column stays empty on every page after the first.
  */
 function layoutBeside(block: Extract<Block, { type: 'beside' }>, width: number, ctx: LayoutContext): Fragment[] {
   const gap = block.gap ?? 0;
@@ -773,7 +782,11 @@ function layoutBeside(block: Extract<Block, { type: 'beside' }>, width: number, 
     throw new RenderError('LAYOUT_IMPOSSIBLE', 'the side and the gap of a beside block leave no room for its content', { path: ctx.path });
   }
   // The content first and then the side: that is the reading order.
-  const { fragments } = layoutStacked(block.content, narrow, ctx, false, false);
+  const { fragments: laidOut } = layoutStacked(block.content, narrow, ctx, false, false);
+  let lead = 0;
+  while (lead < laidOut.length && (laidOut[lead]!.discardable || laidOut[lead]!.keptSpacer)) lead += 1;
+  const leading = laidOut.slice(0, lead);
+  const fragments = laidOut.slice(lead);
   const sidePath = `${ctx.path}.side`;
   const side = stack(layoutBlock(block.side, block.width, onOnePage({ ...ctx, path: sidePath }, sidePath)));
   if (ctx.pageBody !== undefined && side.height > ctx.pageBody + EPSILON) {
@@ -782,9 +795,10 @@ function layoutBeside(block: Extract<Block, { type: 'beside' }>, width: number, 
   const sideItems = side.items.map((item) => translate(item, narrow + gap, 0));
   const spaceAfter = spaceAfterOf(ctx.style);
 
-  if (contentHeight(fragments, ctx) <= side.height + EPSILON) {
-    const content = stackAtTop(fragments, ctx);
+  const content = stackAtTop(fragments, ctx);
+  if (content.height <= side.height + EPSILON) {
     return [
+      ...leading,
       {
         height: Math.max(side.height, content.height),
         items: [...content.items, ...sideItems],
@@ -810,31 +824,16 @@ function layoutBeside(block: Extract<Block, { type: 'beside' }>, width: number, 
       return parts;
     };
   }
-  fragments[fragments.length - 1]!.spaceAfter = spaceAfter;
-  return fragments;
+  const last = fragments[fragments.length - 1]!;
+  last.spaceAfter = spaceAfter;
+  last.clearsSide = true;
+  return [...leading, ...fragments];
 }
 
 /**
- * The height of fragments stacked as pagination places them from the top of an empty page, leaving out every
- * ordinary spacer (pagination may drop them or empty them in a run kept together): the gap after each content but
- * the last.
- */
-function contentHeight(fragments: Fragment[], ctx: LayoutContext): number {
-  // The top of the next fragment: below the last content and its gap, or 0 before any.
-  let next = 0;
-  let bottom = 0;
-  for (const fragment of fragments) {
-    ctx.checkpoint();
-    if (fragment.discardable) continue;
-    bottom = Math.max(bottom, next + fragment.height);
-    if (fragment.height > 0 || fragment.items.length > 0) next = next + fragment.height + fragment.spaceAfter;
-  }
-  return bottom;
-}
-
-/**
- * Fragments stacked as pagination places them from the top of an empty page: ordinary spacers before the first
- * content take no room, and the gap after a fragment counts only after content. Items relative to the top.
+ * Fragments stacked from the top of an empty page, as they stand in one piece: ordinary spacers before the first
+ * content take no room, every later one its height, and the gap after a fragment counts only after content. Items
+ * relative to the top.
  */
 function stackAtTop(fragments: Fragment[], ctx: LayoutContext): { items: Item[]; height: number } {
   const items: Item[] = [];
