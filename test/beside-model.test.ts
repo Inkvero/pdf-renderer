@@ -1180,3 +1180,61 @@ describe('beside model: header rows drawn again on later pages', () => {
     );
   });
 });
+
+describe('beside model: the last fragment kept with what follows the block', () => {
+  it('a heading at the end fits, what follows is outside the model: the heading and after are open', () => {
+    // startY 0. Content [10 lines, heading kept with next], side 24. Measured 120 + 12 = 132 > 24: flow.
+    // Lines 0..120, side 0..24. Heading 120..132 fits (132 <= 132), but nothing fits below it, so a
+    // layout moves it with what follows; that is outside the model: the heading and after are open.
+    const model = besideModel({
+      content: [line(10), line(1, { keepWithNext: true })],
+      sideHeight: 24,
+      bodyHeight: BODY,
+      startY: 0,
+    });
+    expect(model).toEqual({
+      form: 'flow',
+      side: { page: 0, y: 0 },
+      content: [{ page: 0, y: 0 }, 'unspecified'],
+      after: UNSPEC,
+      open: [expect.stringMatching(/kept with what follows/)],
+    });
+  });
+
+  it('the run back to a fragment kept with it, and a spacer after it: all open, the lines before given', () => {
+    // startY 0. Content [5 lines, heading kept, heading kept, spacer(6)], side 12. Flow. Lines 0..60,
+    // side 0..12. Headings 60..72, 72..84, spacer 84..90. The last run (both headings, the spacer) may
+    // move with what follows: from the first heading on, open.
+    const model = besideModel({
+      content: [line(5), line(1, { keepWithNext: true }), line(1, { keepWithNext: true }), spacer(6)],
+      sideHeight: 12,
+      bodyHeight: BODY,
+      startY: 0,
+    });
+    expect(model).toEqual({
+      form: 'flow',
+      side: { page: 0, y: 0 },
+      content: [{ page: 0, y: 0 }, 'unspecified', 'unspecified', 'unspecified'],
+      after: UNSPEC,
+      open: [expect.stringMatching(/kept with what follows/)],
+    });
+  });
+
+  it('one piece ending in a fragment kept with what follows: the piece and the side are open', () => {
+    // startY 0. Content [line, heading kept with next], side 36. Measured 12 + 12 = 24 <= 36: one piece,
+    // which ends with the heading and carries its keep: where it stands depends on what follows.
+    const model = besideModel({
+      content: [line(1), line(1, { keepWithNext: true })],
+      sideHeight: 36,
+      bodyHeight: BODY,
+      startY: 0,
+    });
+    expect(model).toEqual({
+      form: 'onePiece',
+      side: UNSPEC,
+      content: ['unspecified', 'unspecified'],
+      after: UNSPEC,
+      open: [expect.stringMatching(/kept with what follows/)],
+    });
+  });
+});

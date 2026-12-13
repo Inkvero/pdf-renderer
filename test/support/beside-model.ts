@@ -148,8 +148,12 @@
 //   everything is 'unspecified'.
 // - A run that cannot move and holds more than one ordinary spacer: whether all of them or only the one
 //   that does not fit are dropped is not given; from that run on, everything is 'unspecified'.
-// - The last fragment's `keepWithNext` reaches what follows the block, which is outside the model; the
-//   model treats the last run as unkept (except for rule 4a, which needs nothing of what follows).
+// - The last fragment that is not a spacer has `keepWithNext`: its keep reaches what follows the block,
+//   which is outside the model, so whether the last run (that fragment and the fragments kept with it on
+//   its page, with the spacers between and after) moves with what follows is not given. From that run on,
+//   everything is 'unspecified', and so is `after`; the side too when the run holds the first fragment
+//   (in the one-piece form the piece is that run). Except for rule 4a: when a spacer after it, taller than
+//   the body, is dropped in place, the values stay given, since rule 4a needs nothing of what follows.
 // - Not modelled: "An ordinary spacer that follows a heading at the end of the document and does not fit
 //   takes the heading with it to the next page, where the spacer is then dropped" (spacer). The input
 //   does not say whether a keep is a heading's nor whether the block ends the document; rule 4a is for
@@ -213,6 +217,7 @@ const OPEN_RUN_SPACERS = 'a run that cannot move holds more than one ordinary sp
 const OPEN_CUT_START = 'a row is cut where it starts: positions after its first piece depend on where the row is cut';
 const OPEN_TALL_SPACER = 'a spacer taller than the body is dropped from a kept run that holds another ordinary spacer';
 const OPEN_BELOW_HEADER = 'a row that cannot be cut fits on a page but not below the header rows drawn again';
+const OPEN_LAST_KEEP = 'the last fragment is kept with what follows the block, which is outside the model';
 
 const UNSPEC: At = { page: 'unspecified', y: 'unspecified' };
 
@@ -287,7 +292,9 @@ function stack(content: readonly Fragment[], from: number): { offsets: number[];
 function onePiece(input: BesideInput, first: number, measured: { offsets: number[]; height: number }): BesideModel {
   const { content } = input;
   const lead = first < 0 ? content.length : first;
-  const piece: Fragment = { height: measured.height };
+  // The piece ends with the last fragment, so it carries that fragment's keep with what follows.
+  const last = content.findLastIndex((f) => !isSpacer(f));
+  const piece: Fragment = { height: measured.height, keepWithNext: last >= 0 && content[last]!.keepWithNext === true };
   const placed = flow({ ...input, content: [...content.slice(0, lead), piece] }, lead);
   if (placed.form === 'impossible') return placed;
   const top = placed.side;
@@ -562,6 +569,26 @@ function flow(input: BesideInput, first: number): BesidePlaced | BesideImpossibl
     }
     giveUp(k, OPEN_KEEP);
     break;
+  }
+
+  // The last fragment that is not a spacer kept with what follows the block (outside the model), unless a
+  // spacer after it was dropped in place by rule 4a.
+  const last = content.findLastIndex((f) => !isSpacer(f));
+  if (!stopped && last >= 0 && content[last]!.keepWithNext === true) {
+    let rule4a = false;
+    for (let m = last + 1; m < n; m++) if (dropInRun.has(m)) rule4a = true;
+    if (!rule4a) {
+      const p = placed[last]!;
+      const page = typeof p === 'object' ? p.page : s.page;
+      let k = last;
+      for (;;) {
+        const q = prevNonSpacer(k);
+        const pq = q < 0 ? undefined : placed[q];
+        if (q < 0 || !keeps(content[q]!) || typeof pq !== 'object' || pq.page !== page) break;
+        k = q;
+      }
+      giveUp(k, OPEN_LAST_KEEP);
+    }
   }
 
   let after: At = UNSPEC;
