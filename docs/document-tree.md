@@ -102,7 +102,7 @@ const setup: PageSetup = { ...A4, margins: { top: mm(25), right: mm(20), bottom:
 
 ## Style
 
-`style` on the document sets the default for all text; `font` is required. Paragraphs and headings take the same fields to change their own style, and text runs take the text fields: all but `lineHeight`, `align`, `spaceAfter` and `hyphenate`, which belong to the whole block and are refused on a text run.
+`style` on the document sets the default for all text; `font` is required. Paragraphs and headings take the same fields to change their own style, and text runs take the text fields: all but `lineHeight`, `align`, `spaceAfter` and `hyphenate`, which belong to the whole block and are refused on a text run. One more field, `leading`, is allowed on the document's `style` only (see [Line-distance model](#line-distance-model)).
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -111,7 +111,7 @@ const setup: PageSetup = { ...A4, margins: { top: mm(25), right: mm(20), bottom:
 | `weight` | `400`, `600` or `700` | `400` | A face with this weight must be registered. |
 | `italic` | boolean | `false` | A face with this style must be registered. |
 | `color` | `#rrggbb` | `#000000` | Text colour. |
-| `lineHeight` | `Size`: 0.1 to 14,400 points, or `{ em }` from 0.1 to 100 | `{ em: 1.4 }` | Height of each line; `{ em }` is relative to the largest font size on the line. Not allowed on a text run. |
+| `lineHeight` | `Size`: 0.1 to 14,400 points, or `{ em }` from 0.1 to 100 | `{ em: 1.4 }` | Height of each line; `{ em }` is relative to the largest font size on the line (with `leading: 'between'`, to the size of the paragraph or heading). Not allowed on a text run. |
 | `features` | string[] | `[]` | Extra OpenType features, for example `['tnum']` for tabular figures. Kerning and standard ligatures are always on. |
 | `lang` | language tag | `meta.lang` | Language of the text, used for hyphenation. It also gives the script (Greek for `el`, Cyrillic for `ru`, `uk`, `be`, `bg` and `mk`, else Latin) in which a piece of text without letters, such as a date or an amount, is shaped when no Latin, Greek or Cyrillic letter stands before or after it in the paragraph. On a paragraph or heading it is also written into the tag tree when it differs from the language around it. |
 | `align` | `left`, `right` or `center` | `left` | Alignment of the lines. |
@@ -128,6 +128,38 @@ A style is resolved in this order, each step overriding the one before:
 6. the text fields set on a text run.
 
 Blocks that are not text (tables, grids, boxes, lines, checkboxes, choices, images and QR codes) are followed by the document's `spaceAfter`.
+
+### Line-distance model
+
+`leading` on the document's `style` says where the extra line distance (the line height less the height of the letters) lies. It holds for all text of the document, headers, footers, table cells and placed blocks included, and is refused on a paragraph, a heading or a text run and as any other value.
+
+| `leading` | A line's box | A block runs from | A line fits a page when |
+| --- | --- | --- | --- |
+| `'around'` (default) | its full line height, with half of the extra distance above the letters and half below | the top of its first line box to the bottom of its last | its whole line box fits, the lower half of the extra distance included |
+| `'between'` | from the cap height of its tallest run to its baseline; the extra distance lies only between one line's baseline and the next line's cap top | its first cap top to its last baseline | its baseline fits |
+
+The figures for Inter at 10 pt with `lineHeight: 13.775` (cap height 7.28 pt, so 6.50 pt between lines with `'between'`) and `spaceAfter: 11`:
+
+| | `'around'` | `'between'` |
+| --- | --- | --- |
+| A paragraph of 1, 2 and 5 lines | 13.78, 27.55, 68.88 pt | 7.28, 21.05, 62.38 pt |
+| First baseline below the top of the body, a cell (after its inset), a box, a header or a placed block | 10.53 pt | 7.28 pt |
+| Baseline to baseline of two one-line paragraphs | 24.78 pt | 18.28 pt |
+| A table row of one line with `inset: 3` | 19.78 pt | 13.28 pt |
+| A line at the bottom of a body 180 pt high stays on the page when its baseline is at | 176.75 pt at most | 180 pt at most |
+
+With `'between'`:
+
+- The cap height of a font is its OS/2 cap height; a font without one (or with 0) uses the top of its `H`, and one without an `H` its ascent.
+- The space between two lines of a paragraph is its `lineHeight` (`{ em }` taken against the paragraph's own size) less the cap height of the paragraph's face at its size, and never less than 0. It is the same on every line; a line is as tall as the largest cap height on it, each run's in its own face and size, so a line with a larger run is taller, and a line that holds only a smaller run is shorter. An empty line has the cap height of the paragraph.
+- Between blocks, the upper block's `spaceAfter` takes the place of the space between lines (`{ em }` against the upper block's size); a spacer adds its height. At the top of a page the space before the first line is dropped, so its cap top is at the top of the body.
+- A table row is its top inset, the lines of its tallest cell and its bottom inset; a box ends at its last baseline plus its inset. A row with `splitRows` is cut after a line whose baseline, plus the inset, fits. Rows, boxes and other blocks that are not cut still fit when their bottom fits.
+- The square of a checkbox or of a choice stays on the first baseline of its label; as the first baseline is nearer to the top of its line, the label sits lower against the square than with `'around'`.
+- A header's text is higher and a footer's text lower than with `'around'`, by the half of the extra distance above the letters (3.25 pt in the example): a footer's last baseline is at its `offset` above the page edge.
+- Accents and letters taller than the capitals (such as `Ä`, `h` and `l` in most fonts) reach above the top of the body, of a cell or of a box stroke by the difference between their height and the cap height. A `lineHeight` below the cap height leaves no space between lines: the lines touch.
+- Widow and orphan control, keeps, tags and everything else are as with `'around'`.
+
+Choose `'between'` when the positions and page breaks of a document must match a layout made with that model, for example one where a table cell's text must sit at a given distance from the cell's edges whatever its size. Otherwise leave the default: documents that do not set `leading`, or set `'around'`, are laid out exactly as before the option existed.
 
 Hyphenation patterns exist for German (`de`), English (`en`, with US patterns), Turkish (`tr`) and Bosnian (`bs`, with the Croatian patterns). The language is matched by its first part, so `de-AT` uses `de`. Other languages are not hyphenated. A word longer than 100 characters is not hyphenated: it is cut where it reaches the edge of the line.
 
@@ -497,6 +529,7 @@ Blocks are placed from top to bottom. When the next piece does not fit, the page
 
 - **Keeps.** A heading is kept with the first block after it that is not a spacer, so it is never the last visible thing on a page when more follows. `group.keepTogether` and `group.keepWithNext` keep content together (`keepTogether: 'ifFits'` only when the content fits on a page); `table.keepLastRows` keeps the last rows of a table together; the header rows of a table stay with its first row.
 - **Widows and orphans.** Always on, for every paragraph (see paragraph).
+- **Fit.** A piece fits when its bottom is inside the body. With `leading: 'between'` a line ends at its baseline, so a line fits when its baseline does (see [Line-distance model](#line-distance-model)).
 - **Space.** `spaceAfter` is dropped when the next piece starts a page. A spacer at the top of a page is dropped, unless it has `keep: true`.
 - **Errors.** A piece taller than the page body, or content kept together that is taller than the page body, is `LAYOUT_IMPOSSIBLE` with the path of the block. With more than one problem in a document, the one layout reaches first is reported.
 - **Pages.** A document always has at least one page. More pages than `limits.maxPages` (default 200) is `LIMIT_EXCEEDED`.
