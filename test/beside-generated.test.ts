@@ -1,0 +1,697 @@
+// Copyright 2026 The Inkvero Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// Generated documents with a `beside` block (content of paragraphs, headings, kept spacers, groups and
+// `splitRows` tables without rules, with and without headers; a framed box with an image and text as the side;
+// widths and gaps; pages of three sizes; something before and after the block), laid out and checked per document:
+//
+// - the content's pages and positions equal the same content laid out alone at the narrow width, apart from where
+//   it starts (on the page the block stands on, or on the next one when the side does not fit);
+// - every line of the content and of the side stands once, in order, and the side as it is laid out alone;
+// - the side stands inside the body, on the first page of the content, with nothing else in its column on any page;
+// - the content is never wider on a continuation page (its x and line breaks equal the narrow layout's);
+// - what follows starts at or below the taller of the side and the content, where the narrow layout puts it
+//   otherwise; nothing overlaps and nothing lies outside the body;
+// - lazy layout equals full layout.
+
+import { describe, expect, it } from "vitest";
+import { RenderError } from "../src/errors.ts";
+import { FontBook } from "../src/fonts.ts";
+import {
+  beside,
+  box,
+  group,
+  heading,
+  image,
+  pageBreak,
+  paragraph,
+  spacer,
+  table,
+} from "../src/index.ts";
+import { createLayoutContext } from "../src/layout/blocks.ts";
+import type { Item, LaidOut, Page } from "../src/layout/items.ts";
+import { paginate } from "../src/layout/paginate.ts";
+import type { PaginateOptions } from "../src/layout/paginate.ts";
+import { resolveAssets } from "../src/render.ts";
+import type { Block, Column, DocumentNode } from "../src/tree.ts";
+import { validateDocument } from "../src/validate.ts";
+import { basicFixture } from "./support/fixtures.ts";
+import { encodePng } from "./support/png.ts";
+
+type TextItem = Extract<Item, { kind: "text" }>;
+type RectItem = Extract<Item, { kind: "rect" }>;
+
+const { fonts } = basicFixture();
+const book = new FontBook(fonts);
+
+const DOCUMENTS = 2000;
+const TOLERANCE = 1e-9;
+const MARGIN = 20;
+const STYLE = { font: "Inter", size: 10, lineHeight: 14, spaceAfter: 0 };
+const PICTURE = {
+  type: "png" as const,
+  data: encodePng({
+    width: 20,
+    height: 10,
+    colorType: 2,
+    pixel: (x, y) => [x * 12, y * 25, 160],
+  }),
+};
+const assets = await resolveAssets({ pic: PICTURE });
+
+/** A small deterministic generator (mulberry32). */
+const random = (seed: number): (() => number) => {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+};
+
+const WORDS = [
+  "a",
+  "of",
+  "the",
+  "name",
+  "value",
+  "account",
+  "reference",
+  "due date",
+  "amount",
+  "Main Street 12",
+  "2026-12-12",
+  "1,250.00",
+  "Westbridge",
+  "documentation",
+  "administration",
+  "renewal",
+  "membership",
+  "opening hours",
+];
+
+interface Made {
+  document: DocumentNode;
+  /** The document without the block: what comes before, the content, what follows. */
+  alone: (pageBreakBefore: boolean) => DocumentNode;
+  /** The side laid out alone. */
+  sideAlone: DocumentNode;
+  sideX: number;
+  sideWidth: number;
+  sample: "short" | "long" | "other";
+  /** The content and a marker after it, at the narrow width, on one very tall page. */
+  measure: DocumentNode;
+}
+
+function generate(seed: number): Made {
+  const next = random(seed);
+  const int = (from: number, to: number): number =>
+    from + Math.floor(next() * (to - from + 1));
+  const pick = <T>(values: readonly T[]): T =>
+    values[int(0, values.length - 1)]!;
+  const chance = (p: number): boolean => next() < p;
+  const phrase = (max: number): string =>
+    Array.from({ length: int(1, max) }, () => pick(WORDS)).join(" ");
+  /** About `chars` characters of words. */
+  const long = (chars: number): string => {
+    let out = "";
+    while (out.length < chars) out += `${pick(WORDS)} `;
+    return out.trim();
+  };
+
+  const size = pick([
+    { width: 595.28, height: 841.89 },
+    { width: 360, height: 600 },
+    { width: 420, height: 320 },
+  ]);
+  const bodyWidth = size.width - 2 * MARGIN;
+  const sideWidth = pick([60, 72, 85, 100]);
+  const gap = pick([0, 4, 8, 12]);
+  const sideX = MARGIN + bodyWidth - sideWidth;
+
+  const sample = pick(["short", "short", "long", "other"] as const);
+  const labelWidth = pick([40, 50, 60]);
+  const columns: Column[] = [
+    { width: labelWidth },
+    { fr: 1, ...(chance(0.2) ? { align: "right" as const } : {}) },
+  ];
+  const valueCell = (chars: number): Block => {
+    const value = paragraph([long(chars)]);
+    if (!chance(0.5)) return value;
+    // The host-like cell: the value, then a smaller grey note, the value's space after setting the distance.
+    return group([
+      paragraph([long(chars)], { spaceAfter: pick([0, 2, 4]) }),
+      paragraph([{ text: phrase(4), color: "#666666" }], { size: 9 }),
+    ]);
+  };
+  const tableOf = (count: number, chars: number): Block =>
+    table({
+      columns,
+      ...(chance(0.4)
+        ? {
+            header: [
+              [
+                paragraph([{ text: "Name", weight: 700 }]),
+                paragraph([{ text: "Value", weight: 700 }]),
+              ],
+            ],
+          }
+        : {}),
+      rows: Array.from({ length: count }, (_, row) => [
+        paragraph([`L${row + 1}`]),
+        valueCell(chars),
+      ]),
+      splitRows: true,
+      ...(chance(0.5) ? { inset: { x: 0, y: pick([0, 2, 4]) } } : {}),
+      ...(chance(0.6) ? { gutter: pick([0, 4, 8]) } : {}),
+    });
+
+  const content: Block[] = [];
+  if (sample === "short") {
+    if (chance(0.3)) content.push(heading(2, [phrase(2)]));
+    content.push(tableOf(int(5, 8), int(3, 14)));
+  } else if (sample === "long") {
+    content.push(tableOf(int(2, 6), int(300, 2000)));
+  } else {
+    for (let b = int(1, 4); b > 0; b -= 1) {
+      const kind = next();
+      if (kind < 0.35) content.push(paragraph([long(int(10, 400))]));
+      else if (kind < 0.5)
+        content.push(heading(pick([1, 2] as const), [phrase(3)]));
+      else if (kind < 0.6) content.push(spacer(int(2, 30), { keep: true }));
+      else if (kind < 0.75)
+        content.push(
+          group(
+            [paragraph([long(int(10, 120))]), paragraph([long(int(10, 120))])],
+            chance(0.3) ? { keepTogether: "ifFits" } : {},
+          ),
+        );
+      else content.push(tableOf(int(1, 8), int(3, 200)));
+    }
+  }
+
+  const sideLines = int(1, 8);
+  const sideBox = (): Block =>
+    box(
+      [
+        ...(chance(0.7)
+          ? [
+              image({
+                asset: "pic",
+                maxWidth: pick([20, 30, 40]),
+                maxHeight: 20,
+                align: "center",
+                alt: "Picture",
+              }),
+            ]
+          : []),
+        paragraph([{ text: "SIDE0", weight: 700 }], { align: "center" }),
+        spacer(pick([0, 4])),
+        paragraph(
+          [
+            Array.from({ length: sideLines }, (_, i) => `SIDE${i + 1}`).join(
+              "\n",
+            ),
+          ],
+          { align: "center" },
+        ),
+      ],
+      {
+        stroke: { width: pick([0.3, 0.6, 1]), color: "#333333" },
+        ...(chance(0.6) ? { radius: pick([2, 4, 8]) } : {}),
+        inset: pick([0, 4, 6, 8]),
+      },
+    );
+  const side = sideBox();
+
+  const before: Block[] = Array.from(
+    { length: pick([0, 0, 1, 3, 6, 10, 14, 18, 22, 26, 30]) },
+    (_, i) => paragraph([`BEFORE${i + 1}`]),
+  );
+  const after = paragraph(["AFTER"]);
+
+  const base = (
+    blocks: Block[],
+    right = MARGIN,
+    left = MARGIN,
+    pageHeight = size.height,
+  ): DocumentNode => ({
+    meta: {
+      title: "Daneben",
+      author: "Example Author",
+      lang: "en",
+      creationDate: "2026-12-12",
+    },
+    page: {
+      width: size.width,
+      height: pageHeight,
+      margins: { top: MARGIN, right, bottom: MARGIN, left },
+    },
+    style: STYLE as DocumentNode["style"],
+    content: blocks,
+  });
+  return {
+    document: base([
+      ...before,
+      beside({ side, width: sideWidth, gap, content }),
+      after,
+    ]),
+    alone: (pageBreakBefore) =>
+      base(
+        [
+          ...before,
+          ...(pageBreakBefore ? [pageBreak()] : []),
+          ...content,
+          after,
+        ],
+        MARGIN + sideWidth + gap,
+      ),
+    sideAlone: base([side], MARGIN, sideX),
+    measure: base([...content, after], MARGIN + sideWidth + gap, MARGIN, 14000),
+    sideX,
+    sideWidth,
+    sample,
+  };
+}
+
+/** The side's frame height, laid out alone. */
+const frameHeightOf = (made: Made): number => {
+  const alone = lay(made.sideAlone);
+  return rectsOf(alone.pages[0]!).find((r) => r.stroke !== undefined)!.height;
+};
+
+const lay = (document: DocumentNode, options?: PaginateOptions): LaidOut => {
+  const doc = validateDocument(document);
+  return paginate(doc, createLayoutContext(doc, book, { assets }), {
+    maxPages: 80,
+    ...options,
+  });
+};
+
+const textsOf = (page: Page): TextItem[] =>
+  page.items.filter((i): i is TextItem => i.kind === "text");
+const rectsOf = (page: Page): RectItem[] =>
+  page.items.filter((i): i is RectItem => i.kind === "rect");
+type Kind = "before" | "after" | "side" | "content";
+const kindOf = (t: TextItem): Kind =>
+  t.text.startsWith("BEFORE")
+    ? "before"
+    : t.text === "AFTER"
+      ? "after"
+      : t.text.startsWith("SIDE")
+        ? "side"
+        : "content";
+const of = (page: Page, kind: Kind): TextItem[] =>
+  textsOf(page).filter((t) => kindOf(t) === kind);
+const near = (a: number, b: number): boolean => Math.abs(a - b) <= TOLERANCE;
+const key = (t: TextItem): string => `${t.text}|${t.x}`;
+
+/** A page's items without the objects that differ by identity, as text. */
+const signature = (laid: LaidOut): string =>
+  JSON.stringify(laid.pages, (name, value: unknown) =>
+    name === "face" ||
+    name === "data" ||
+    name === "line" ||
+    name === "shaping" ||
+    name === "logical"
+      ? undefined
+      : value,
+  );
+
+/** The offset of a plain line's baseline from the top of its block, measured once. */
+const OFFSET = ((): number => {
+  const laid = lay({
+    meta: { title: "x", author: "x", lang: "en", creationDate: "2026-12-12" },
+    page: {
+      width: 300,
+      height: 200,
+      margins: { top: MARGIN, right: MARGIN, bottom: MARGIN, left: MARGIN },
+    },
+    style: STYLE as DocumentNode["style"],
+    content: [paragraph(["AFTER"])],
+  });
+  return textsOf(laid.pages[0]!)[0]!.baseline - MARGIN;
+})();
+
+describe("beside, generated documents", () => {
+  it(`checks ${DOCUMENTS} documents`, { timeout: 900_000 }, () => {
+    const count = {
+      checked: 0,
+      refused: 0,
+      moved: 0,
+      continued: 0,
+      longContent: 0,
+      shortContent: 0,
+      empty: 0,
+      onePiece: 0,
+      flowing: 0,
+    };
+    for (let seed = 1; seed <= DOCUMENTS; seed += 1) {
+      const made = generate(seed);
+      const say = (what: string): string => `seed ${seed}: ${what}`;
+      let laid: LaidOut;
+      try {
+        laid = lay(made.document);
+      } catch (error) {
+        if (
+          !(error instanceof RenderError) ||
+          error.code !== "LAYOUT_IMPOSSIBLE"
+        )
+          throw error;
+        count.refused += 1;
+        continue;
+      }
+      count.checked += 1;
+      const { pages } = laid;
+      const height = made.document.page.height;
+      const bottom = height - MARGIN;
+
+      // Lazy layout equals full layout.
+      expect(
+        signature(lay(made.document, { layoutAllFirst: true })),
+        say("lazy and full layout differ"),
+      ).toBe(signature(laid));
+
+      // Where the content starts: the page of its first line.
+      const pageOf = (laidOut: LaidOut, kind: Kind): number =>
+        laidOut.pages.findIndex((page) => of(page, kind).length > 0);
+      const first = pageOf(laid, "content");
+      if (first < 0) {
+        // Content that draws no text (a spacer alone): nothing to compare.
+        count.empty += 1;
+        continue;
+      }
+      let alone = lay(made.alone(false));
+      let variant = false;
+      if (pageOf(alone, "content") !== first) {
+        variant = true;
+        alone = lay(made.alone(true));
+        count.moved += 1;
+      }
+
+      // The content equals the narrow layout, page by page, line by line.
+      expect(
+        pages.length === alone.pages.length ||
+          pages.length === alone.pages.length + 1,
+        say("page count"),
+      ).toBe(true);
+      alone.pages.forEach((page, index) => {
+        const mine = of(pages[index]!, "content");
+        const theirs = of(page, "content");
+        expect(mine.map(key), say(`content on page ${index + 1}`)).toEqual(
+          theirs.map(key),
+        );
+        mine.forEach((t, i) =>
+          expect(
+            near(t.baseline, theirs[i]!.baseline),
+            say(
+              `baseline of ${t.text} on page ${index + 1}: ${t.baseline} against ${theirs[i]!.baseline}`,
+            ),
+          ).toBe(true),
+        );
+        // never wider: the content starts left of the side's column on every page
+        for (const t of mine)
+          expect(t.x, say("content reaches the side column")).toBeLessThan(
+            made.sideX,
+          );
+        // what comes before stays where it is
+        expect(
+          of(pages[index]!, "before").map((t) => [t.text, t.baseline]),
+          say("before"),
+        ).toEqual(of(page, "before").map((t) => [t.text, t.baseline]));
+      });
+      if (pages.length > first + 1) count.continued += 1;
+
+      // The one-piece form is used exactly when the content is no taller than the side: the content measured alone
+      // at the narrow width on a page of its own, against the side's height. In the one-piece form the content
+      // stands whole on one page; a content that runs over pages is taller than the side.
+      const measured = lay(made.measure);
+      const contentHeight =
+        of(measured.pages[0]!, "after")[0]!.baseline - OFFSET - MARGIN;
+      const sideHeight = frameHeightOf(made);
+      if (pages.slice(first + 1).some((page) => of(page, "content").length > 0))
+        expect(
+          contentHeight,
+          say("content over pages is taller than the side"),
+        ).toBeGreaterThan(sideHeight - 1e-6);
+      if (contentHeight <= sideHeight - 1e-6) {
+        count.onePiece += 1;
+        expect(
+          pages.slice(first + 1).flatMap((page) => of(page, "content")),
+          say("one piece: content whole on the side's page"),
+        ).toHaveLength(0);
+      } else count.flowing += 1;
+      if (made.sample === "long") count.longContent += 1;
+      if (made.sample === "short") count.shortContent += 1;
+
+      // The side: whole, once, on the first content page, nothing else in its column.
+      const sideAlone = lay(made.sideAlone);
+      expect(sideAlone.pages).toHaveLength(1);
+      const frameAlone = rectsOf(sideAlone.pages[0]!).find(
+        (r) => r.stroke !== undefined,
+      )!;
+      const frames = pages.flatMap((page, index) =>
+        rectsOf(page)
+          .filter(
+            (r) => r.stroke !== undefined && r.x >= made.sideX - TOLERANCE,
+          )
+          .map((r) => ({ page: index, r })),
+      );
+      expect(frames, say("one frame of the side")).toHaveLength(1);
+      const frame = frames[0]!;
+      expect(frame.page, say("side on the first page of the content")).toBe(
+        first,
+      );
+      expect(
+        near(frame.r.x, made.sideX) && near(frame.r.width, made.sideWidth),
+        say("side column"),
+      ).toBe(true);
+      expect(frame.r.y, say("side inside the body")).toBeGreaterThanOrEqual(
+        MARGIN - TOLERANCE,
+      );
+      expect(
+        frame.r.y + frame.r.height,
+        say("side inside the body"),
+      ).toBeLessThanOrEqual(bottom + 1e-6);
+      expect(near(frame.r.height, frameAlone.height), say("side height")).toBe(
+        true,
+      );
+      const shift = frame.r.y - frameAlone.y;
+      const sideTexts = pages.flatMap((page) => of(page, "side"));
+      const aloneTexts = of(sideAlone.pages[0]!, "side");
+      expect(sideTexts.map(key), say("side lines")).toEqual(
+        aloneTexts.map(key),
+      );
+      sideTexts.forEach((t, i) =>
+        expect(
+          near(t.baseline - shift, aloneTexts[i]!.baseline),
+          say("side line positions"),
+        ).toBe(true),
+      );
+      expect(of(pages[first]!, "side").length, say("side on its page")).toBe(
+        aloneTexts.length,
+      );
+      // nothing else in the column: no other text or rect starts in it, on any page
+      pages.forEach((page, index) => {
+        for (const t of textsOf(page))
+          if (t.x >= made.sideX - TOLERANCE)
+            expect(
+              kindOf(t),
+              say(`text in the side column on page ${index + 1}`),
+            ).toBe("side");
+        for (const r of rectsOf(page))
+          if (r.x >= made.sideX - TOLERANCE)
+            expect(
+              index === first && r.y >= frame.r.y - TOLERANCE,
+              say(`rect in the side column on page ${index + 1}`),
+            ).toBe(true);
+      });
+      // the side's top is the block's top: nothing of the content stands above it on its page, and under what is before
+      const contentFirst = of(pages[first]!, "content")[0]!;
+      expect(
+        frame.r.y,
+        say("side top at the first content line"),
+      ).toBeLessThanOrEqual(contentFirst.baseline + TOLERANCE);
+      expect(
+        contentFirst.baseline - frame.r.y,
+        say("side top at the first content line"),
+      ).toBeLessThan(90);
+      for (const t of of(pages[first]!, "before"))
+        expect(t.baseline, say("side below what is before")).toBeLessThan(
+          frame.r.y + TOLERANCE,
+        );
+
+      // What follows: where the narrow layout puts it, or below the side when the side is taller.
+      const afterPage = pageOf(laid, "after");
+      const afterAlone = pageOf(alone, "after");
+      const afterTop = of(pages[afterPage]!, "after")[0]!.baseline - OFFSET;
+      const aloneTop =
+        of(alone.pages[afterAlone]!, "after")[0]!.baseline - OFFSET;
+      if (afterPage === afterAlone) {
+        const expected =
+          afterPage === first
+            ? Math.max(aloneTop, frame.r.y + frame.r.height)
+            : aloneTop;
+        expect(
+          near(afterTop, expected),
+          say(`what follows at ${afterTop}, expected ${expected}`),
+        ).toBe(true);
+      } else {
+        // The side's page had no room left below it: what follows starts the next page.
+        expect(afterPage, say("what follows moves down by one page")).toBe(
+          afterAlone + 1,
+        );
+        expect(afterPage, say("what follows below the side")).toBe(first + 1);
+        expect(
+          near(afterTop, MARGIN),
+          say("what follows at the top of the page"),
+        ).toBe(true);
+      }
+
+      // Nothing outside the body, nothing under the side.
+      pages.forEach((page, index) => {
+        for (const t of textsOf(page)) {
+          expect(
+            t.baseline,
+            say(`text inside the body on page ${index + 1}`),
+          ).toBeGreaterThan(MARGIN);
+          expect(
+            t.baseline,
+            say(`text inside the body on page ${index + 1}`),
+          ).toBeLessThanOrEqual(bottom + TOLERANCE);
+        }
+      });
+      // The content (not the side) does not stand over the side's frame on its page, whatever its x.
+      for (const t of of(pages[first]!, "content"))
+        expect(t.x < made.sideX, say("content left of the side")).toBe(true);
+      void variant;
+    }
+    console.info(`beside, generated: ${JSON.stringify(count)}`);
+    expect(count.checked).toBeGreaterThan(DOCUMENTS * 0.8);
+    expect(count.continued).toBeGreaterThan(100);
+    expect(count.moved).toBeGreaterThan(20);
+    expect(count.onePiece).toBeGreaterThan(100);
+    expect(count.flowing).toBeGreaterThan(100);
+    expect(count.longContent).toBeGreaterThan(100);
+    expect(count.shortContent).toBeGreaterThan(100);
+  });
+});
+
+describe("beside after other content, with a row that can be cut", () => {
+  /** A page whose body holds `lines` lines of 14 pt and nothing else: from (20, 20), 260 pt wide. */
+  const page = (lines: number) => ({
+    width: 300,
+    height: 40 + lines * 14,
+    margins: { top: MARGIN, right: MARGIN, bottom: MARGIN, left: MARGIN },
+  });
+  const document = (
+    lines: number,
+    before: number,
+    sideLines: number,
+    valueLines: number,
+  ): DocumentNode => ({
+    meta: {
+      title: "Daneben",
+      author: "Example Author",
+      lang: "en",
+      creationDate: "2026-12-12",
+    },
+    page: page(lines),
+    style: STYLE as DocumentNode["style"],
+    content: [
+      ...Array.from({ length: before }, (_, i) =>
+        paragraph([`BEFORE${i + 1}`]),
+      ),
+      beside({
+        side: paragraph([
+          Array.from({ length: sideLines }, (_, i) => `SIDE${i + 1}`).join(
+            "\n",
+          ),
+        ]),
+        width: 60,
+        gap: 10,
+        content: [
+          table({
+            columns: [{ width: 30 }, { fr: 1 }],
+            splitRows: true,
+            inset: { x: 0, y: 0 },
+            rows: [
+              [
+                paragraph(["Label"]),
+                paragraph([
+                  Array.from(
+                    { length: valueLines },
+                    (_, i) => `VALUE${i + 1}`,
+                  ).join("\n"),
+                ]),
+              ],
+              [paragraph(["Next"]), paragraph(["more"])],
+            ],
+          }),
+        ],
+      }),
+    ],
+  });
+  const pagesOf = (laid: LaidOut, kind: Kind): number[] =>
+    laid.pages.flatMap((p, i) => (of(p, kind).length > 0 ? [i] : []));
+  const values = (laid: LaidOut, page: number): string[] =>
+    textsOf(laid.pages[page]!)
+      .filter((t) => t.text.startsWith("VALUE"))
+      .map((t) => t.text);
+
+  it("starts the block on the page when the side fits in what is left, with a piece of the first row", () => {
+    // Page of 10 lines, 4 before, the side 5 lines: 6 left, so the side fits; 10 value lines run over the page.
+    const laid = lay(document(10, 4, 5, 10));
+    expect(pagesOf(laid, "side")).toEqual([0]);
+    expect(of(laid.pages[0]!, "side")).toHaveLength(5);
+    expect(of(laid.pages[0]!, "before")).toHaveLength(4);
+    expect(values(laid, 0).length).toBeGreaterThan(0);
+    expect(values(laid, 1).length).toBeGreaterThan(0);
+    expect(values(laid, 0).length + values(laid, 1).length).toBe(10);
+    // The side stands at the top of the block, level with the first value line.
+    const sideTop = of(laid.pages[0]!, "side")[0]!.baseline;
+    expect(sideTop).toBeCloseTo(
+      values(laid, 0).length > 0
+        ? textsOf(laid.pages[0]!).find((t) => t.text === "VALUE1")!.baseline
+        : 0,
+      9,
+    );
+  });
+
+  it("moves the whole block to the next page when the side does not fit, never a piece without the side", () => {
+    // 7 lines before on a page of 10: 3 left, the side is 5 lines.
+    const laid = lay(document(10, 7, 5, 10));
+    expect(pagesOf(laid, "side")).toEqual([1]);
+    expect(of(laid.pages[0]!, "before")).toHaveLength(7);
+    expect(values(laid, 0)).toEqual([]);
+    expect(textsOf(laid.pages[0]!).some((t) => t.text === "Label")).toBe(false);
+    expect(values(laid, 1).length).toBeGreaterThan(0);
+    // The side's top is the top of the block on the new page.
+    expect(of(laid.pages[1]!, "side")[0]!.baseline).toBeCloseTo(
+      textsOf(laid.pages[1]!).find((t) => t.text === "VALUE1")!.baseline,
+      9,
+    );
+  });
+
+  it("cuts the first row exactly at the side's bottom edge", () => {
+    // 4 before, the side 6 lines, 6 left on the page: the piece of the row is as tall as the side.
+    const laid = lay(document(10, 4, 6, 20));
+    expect(pagesOf(laid, "side")).toEqual([0]);
+    expect(values(laid, 0)).toEqual([1, 2, 3, 4, 5, 6].map((n) => `VALUE${n}`));
+    const lastValue = textsOf(laid.pages[0]!)
+      .filter((t) => t.text.startsWith("VALUE"))
+      .at(-1)!;
+    const lastSide = of(laid.pages[0]!, "side").at(-1)!;
+    expect(lastValue.baseline).toBeCloseTo(lastSide.baseline, 9);
+    expect(values(laid, 1)[0]).toBe("VALUE7");
+  });
+
+  it("starts the block on the page when the side fits to the last point", () => {
+    // 5 before, the side 5 lines: exactly what is left.
+    const laid = lay(document(10, 5, 5, 8));
+    expect(pagesOf(laid, "side")).toEqual([0]);
+    expect(values(laid, 0).length).toBe(5);
+  });
+});
