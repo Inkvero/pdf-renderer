@@ -13,12 +13,17 @@
 //     - `spaceAfter` (default 0): the space below it before the next fragment; dropped when the next one
 //       starts a page.
 //     - `discardable` (default false): an ordinary spacer (not `keep: true`), which the flow drops when it
-//       would be the first thing on a page, and which, when it does not fit where it stands, goes to the
-//       next page and is dropped there.
+//       would be the first thing on a page, which, when it does not fit where it stands, goes to the next
+//       page and is dropped there, and which is dropped in place from a run kept together that would not
+//       fit on a page with it.
+//     - `keptSpacer` (default false): a spacer with `keep: true`. It is never dropped and behaves like an
+//       empty block of its height, except that it is a spacer for the rules below: it never carries the
+//       side, and a keep passes over it. Not together with `discardable`.
 //     - `keepWithNext` (default false): must stand on the same page as the next fragment that is not a
-//       discardable spacer (a heading, or a line kept by widow and orphan control, or a group's keep).
+//       spacer (a heading, or a line kept by widow and orphan control, or a group's keep); spacers between
+//       them, kept or not, belong to the run. Ignored on a spacer.
 //     - `splittable` (default false): a row of a `splitRows` table that may be cut across pages. Where it
-//       has to be cut, the model does not know where the cuts fall (see "Open cases").
+//       has to be cut, the model does not know where the cuts fall (see "Open cases"). Ignored on a spacer.
 // - `sideHeight`: the height of the side, laid out whole at its width.
 // - `bodyHeight`: the height of the page body, the same on every page.
 // - `startY`: where the block starts on its first page, from the top of the body (0 is the top: nothing
@@ -29,50 +34,60 @@
 // - `form`: 'onePiece' or 'flow', or 'impossible' (`LAYOUT_IMPOSSIBLE`) with a reason.
 // - `side`: the page (0 is the block's first page) and y of the side's top edge.
 // - `content`: per fragment, its page and y, or 'dropped'.
-// - `after`: the page and y of the bottom of the taller of side and content, where what follows starts
-//   (plus the block's own space after, which the ordinary flow adds and drops at a page top).
+// - `after`: the page and y where what follows starts (before the block's own space after, which the
+//   ordinary flow adds and drops at a page top).
 // - `open`: the open cases the input ran into; empty when every value is given by the rules. A value the
 //   rules leave open is 'unspecified', never a guess.
 //
 // The rules
 //
-// 1. One piece exactly when the content, measured as one piece holds it, is no taller than the side. The
-//    measure is the content as laid out alone from the top of an empty column: leading ordinary spacers
-//    dropped, every later fragment counted (inner and trailing ordinary spacers included) with the
-//    `spaceAfter` between fragments, without the last one's. One piece is unbreakable and as tall as the
-//    side; it starts at `startY` when it fits there, else at the top of the next page.
-// 2. Otherwise the content flows as it does alone, and the side stands at the top of the first page that
-//    holds the content's first fragment that is not discardable (the "first fragment"). That fragment is
-//    placed only where the side fits beside it too (its fit test uses the larger of its height and the
-//    side's); leading spacers move with it and never separate it from the side. The column stays reserved
-//    on later pages, which does not change where the narrow content goes.
-// 3. When the side does not fit in what is left of the page, the whole block (side and the first fragment)
-//    starts on the next page.
-// 4. What follows starts below the taller of the two.
-// 5. A side taller than the body, or a fragment that cannot be cut and is taller than the body, is
+// 1. Leading spacers. The spacers at the start of the content, ordinary or kept, stand before the block
+//    as they would stand before any block in the body: an ordinary one is dropped at a page top, stays
+//    where it fits, and goes to the next page and is dropped there when it does not fit; a kept one is
+//    an empty block. The "first fragment" is the content's first fragment that is not a spacer; the
+//    block (the side, and in the one-piece form the whole piece) starts with it, so the side's top is
+//    the first fragment's top. When the block moves to the next page, the leading spacers that stood on
+//    the page before stay there.
+// 2. One piece exactly when the content, measured as the one piece holds it, is no taller than the side.
+//    The measure runs from the first fragment to the last: every later fragment counted at full height
+//    (inner and trailing spacers, ordinary or kept, included) with the `spaceAfter` between fragments,
+//    without the last one's. One piece is unbreakable and as tall as the side; it starts where the first
+//    fragment would start when it fits there, else at the top of the next page.
+// 3. Otherwise the content flows as it does alone, and the side stands beside the first fragment. That
+//    fragment is placed only where the side fits beside it too (its fit test uses the larger of its
+//    height and the side's); when the side does not fit in what is left of the page, the first fragment
+//    and the side start on the next page together. The column stays reserved on later pages, which does
+//    not change where the narrow content goes.
+// 4. Spacers in a kept run. A run kept together (fragments with `keepWithNext` and the next fragment
+//    that is not a spacer, with the spacers between) that does not fit where it stands moves to the next
+//    page when something stands before it on its page. Where it cannot move (it starts its page), its
+//    ordinary spacer is dropped in place and the run is laid out again where it stands.
+// 5. The floor. What follows starts below the taller of side and content: on the page where the side
+//    stands, at the larger of the content's bottom and the side's bottom, also when the flow has dropped
+//    a spacer in place so that the content ends above the side; on a later page, below the content.
+// 6. A side taller than the body, or a fragment that cannot be cut and is taller than the body, is
 //    `LAYOUT_IMPOSSIBLE`.
 //
 // Open cases (returned as 'unspecified', listed in `open`)
 //
-// - A leading ordinary spacer that stays in the middle of a page (the block does not start at a page top
-//   and the spacer and the first fragment fit there). The rules say the side goes with the first fragment
-//   and also that the side's top edge is the block's top; with a spacer between, these differ. The model
-//   computes both readings: where they agree (the pages, the content's positions) the value is given, and
-//   where they differ (the side's y, and in the one-piece form whether the spacer takes room) it is
-//   'unspecified'.
 // - A row that has to be cut. Where the cuts fall depends on the row's lines, which this input does not
 //   carry. For the first fragment, the rule is that the block starts on the current page when the side
 //   fits there and on the next when it does not, never a piece without the side: the side and the row's
 //   first piece are given, everything after is 'unspecified'. Any other cut row and everything after it
 //   are 'unspecified'.
-// - A run kept together (`keepWithNext`) that does not fit even from the top of a page: how the flow gives
-//   up the keep is outside these rules; from that run on, everything is 'unspecified'.
-// - The last fragment's `keepWithNext` reaches what follows the block, which is outside the model.
+// - A run kept together that does not fit even from the top of a page (after its one ordinary spacer is
+//   dropped, if it has one): how the flow gives up the keep is outside these rules; from that run on,
+//   everything is 'unspecified'.
+// - A run that cannot move and holds more than one ordinary spacer: whether all of them or only the one
+//   that does not fit are dropped is not given; from that run on, everything is 'unspecified'.
+// - The last fragment's `keepWithNext` reaches what follows the block, which is outside the model; the
+//   model treats the last run as unkept.
 
 export interface Fragment {
   readonly height: number;
   readonly spaceAfter?: number;
   readonly discardable?: boolean;
+  readonly keptSpacer?: boolean;
   readonly keepWithNext?: boolean;
   readonly splittable?: boolean;
 }
@@ -110,28 +125,29 @@ export interface BesideImpossible {
 
 export type BesideModel = BesidePlaced | BesideImpossible;
 
-const OPEN_LEADING = 'a leading ordinary spacer in the middle of a page: side at the block top or beside the first fragment';
 const OPEN_CUT_FIRST = 'the first fragment is cut: positions after its first piece depend on where the row is cut';
 const OPEN_CUT = 'a row is cut: positions from it on depend on where the row is cut';
 const OPEN_KEEP = 'a run kept together does not fit from the top of a page';
+const OPEN_RUN_SPACERS = 'a run that cannot move holds more than one ordinary spacer';
 
 const UNSPEC: At = { page: 'unspecified', y: 'unspecified' };
+
+const isSpacer = (f: Fragment): boolean => f.discardable === true || f.keptSpacer === true;
 
 /** Where `beside` places its parts, from the rules above. */
 export function besideModel(input: BesideInput): BesideModel {
   check(input);
   const { content, sideHeight, bodyHeight } = input;
-  if (sideHeight > bodyHeight) return { form: 'impossible', reason: 'the side is taller than the page body' };
-  const first = firstIndex(content);
-  const measured = first < 0 ? 0 : stack(content, first).height;
-  if (measured <= sideHeight) {
-    return merge(onePiece(input, first, false), onePiece(input, first, true));
-  }
-  const a = flow(input, first, 'sideAtBlockTop');
-  const b = flow(input, first, 'sideWithFirst');
-  if (a.form === 'impossible') return a;
-  if (b.form === 'impossible') return b;
-  return merge(a, b);
+  if (sideHeight > bodyHeight)
+    return {
+      form: 'impossible',
+      reason: 'the side is taller than the page body',
+    };
+  const first = content.findIndex((f) => !isSpacer(f));
+  if (first < 0) return onePiece(input, first, { offsets: [], height: 0 });
+  const measured = stack(content, first);
+  if (measured.height <= sideHeight) return onePiece(input, first, measured);
+  return flow(input, first);
 }
 
 function check(input: BesideInput): void {
@@ -145,11 +161,10 @@ function check(input: BesideInput): void {
   input.content.forEach((f, i) => {
     finite(f.height, `content[${i}].height`);
     finite(f.spaceAfter ?? 0, `content[${i}].spaceAfter`);
+    if (f.discardable === true && f.keptSpacer === true) {
+      throw new RangeError(`content[${i}] is either an ordinary or a kept spacer, not both`);
+    }
   });
-}
-
-function firstIndex(content: readonly Fragment[]): number {
-  return content.findIndex((f) => f.discardable !== true);
 }
 
 /** Offsets of the fragments from `from` on, stacked from 0, and the height of the stack. */
@@ -167,122 +182,182 @@ function stack(content: readonly Fragment[], from: number): { offsets: number[];
 }
 
 /**
- * The one-piece form. `countLeading` is the reading in which a leading ordinary spacer in the middle of a
- * page takes room as it would in the ordinary flow; at a page top both readings drop it.
+ * The one-piece form: the leading spacers flow as before any block, then the piece (from the first
+ * fragment to the end, as tall as the larger of side and content) is placed as one fragment that carries
+ * the side. With no fragment that is not a spacer, the piece is the side alone.
  */
-function onePiece(input: BesideInput, first: number, countLeading: boolean): BesidePlaced {
-  const { content, sideHeight, bodyHeight, startY } = input;
-  const at = (from: number): { offsets: number[]; height: number } =>
-    from >= content.length ? { offsets: [], height: 0 } : stack(content, from);
-  const firstOrEnd = first < 0 ? content.length : first;
-  let from = countLeading && startY > 0 ? 0 : firstOrEnd;
-  let laid = at(from);
-  let page = 0;
-  let top = startY;
-  if (startY + Math.max(sideHeight, laid.height) > bodyHeight) {
-    page = 1;
-    top = 0;
-    from = firstOrEnd;
-    laid = at(from);
-  }
-  const height = Math.max(sideHeight, laid.height);
-  const placed: FragmentAt[] = content.map((_, i) => (i < from ? 'dropped' : { page, y: top + laid.offsets[i]! }));
-  return { form: 'onePiece', side: { page, y: top }, content: placed, after: { page, y: top + height }, open: [] };
+function onePiece(input: BesideInput, first: number, measured: { offsets: number[]; height: number }): BesideModel {
+  const { content } = input;
+  const lead = first < 0 ? content.length : first;
+  const piece: Fragment = { height: measured.height };
+  const placed = flow({ ...input, content: [...content.slice(0, lead), piece] }, lead);
+  if (placed.form === 'impossible') return placed;
+  const top = placed.side;
+  const at = (i: number): FragmentAt =>
+    typeof top.page === 'number' && typeof top.y === 'number'
+      ? { page: top.page, y: top.y + measured.offsets[i]! }
+      : 'unspecified';
+  return {
+    form: 'onePiece',
+    side: top,
+    content: content.map((_, i) => (i < lead ? placed.content[i]! : at(i))),
+    after: placed.after,
+    open: placed.open,
+  };
 }
 
-type Reading = 'sideAtBlockTop' | 'sideWithFirst';
+interface State {
+  page: number;
+  y: number;
+  pageStart: boolean;
+  prevSpace: number;
+  firstOnPage: number;
+  side: At;
+}
 
-/** The flow form under one reading of where the side stands when a leading spacer stays mid-page. */
-function flow(input: BesideInput, first: number, reading: Reading): BesideModel {
+/** The flow form; `first` is the index of the first fragment that is not a spacer. */
+function flow(input: BesideInput, first: number): BesidePlaced | BesideImpossible {
   const { content, sideHeight, bodyHeight, startY } = input;
   const n = content.length;
   const placed: FragmentAt[] = new Array<FragmentAt>(n).fill('unspecified');
   const open: string[] = [];
-  let page = 0;
-  let y = startY;
+  // Ordinary spacers dropped in place from a kept run that could not move.
+  const dropInRun = new Set<number>();
+  // The state before each fragment was last processed, to lay a run out again where it stands.
+  const before: State[] = [];
   // Nothing placed on this page yet: a spacer here is dropped and no space after counts.
-  let pageStart = startY === 0;
-  let prevSpace = 0;
-  // Index of the first fragment placed on this page, or -1.
-  let firstOnPage = -1;
-  let side: At = UNSPEC;
+  let s: State = {
+    page: 0,
+    y: startY,
+    pageStart: startY === 0,
+    prevSpace: 0,
+    firstOnPage: -1,
+    side: UNSPEC,
+  };
   let stopped = false;
 
   const newPage = (): void => {
-    page++;
-    y = 0;
-    pageStart = true;
-    prevSpace = 0;
-    firstOnPage = -1;
+    s = {
+      ...s,
+      page: s.page + 1,
+      y: 0,
+      pageStart: true,
+      prevSpace: 0,
+      firstOnPage: -1,
+    };
   };
   const put = (i: number, at: number): void => {
     const f = content[i]!;
-    placed[i] = { page, y: at };
-    y = at + f.height;
-    prevSpace = f.spaceAfter ?? 0;
-    pageStart = false;
-    if (firstOnPage < 0) firstOnPage = i;
+    placed[i] = { page: s.page, y: at };
+    s.y = at + f.height;
+    s.prevSpace = f.spaceAfter ?? 0;
+    s.pageStart = false;
+    if (s.firstOnPage < 0) s.firstOnPage = i;
   };
-  // Leading spacers placed on this page before the first fragment.
-  const leadingPlaced = (): boolean => {
-    for (let i = 0; i < first; i++) {
-      const p = placed[i]!;
-      if (typeof p === 'object' && p.page === page) return true;
-    }
-    return false;
+  const onThisPage = (i: number): boolean => {
+    const p = placed[i]!;
+    return typeof p === 'object' && p.page === s.page;
   };
-  // Where the run that `j` closes starts: back over fragments kept with the next one, and over spacers
-  // between them; a run that reaches the first fragment takes the leading spacers along.
+  const prevNonSpacer = (j: number): number => {
+    let q = j - 1;
+    while (q >= 0 && isSpacer(content[q]!)) q--;
+    return q;
+  };
+  // Where the run that `j` closes starts: back over fragments kept with the next one placed on this page,
+  // and over the spacers between them.
   const runStart = (j: number): number => {
     let k = j;
     for (;;) {
-      let q = k - 1;
-      while (q >= 0 && content[q]!.discardable === true) q--;
-      if (q < 0 || content[q]!.keepWithNext !== true) break;
-      const p = placed[q]!;
-      if (typeof p !== 'object' || p.page !== page) break;
+      const q = prevNonSpacer(k);
+      if (q < 0 || content[q]!.keepWithNext !== true || !onThisPage(q)) break;
       k = q;
     }
-    return k <= first ? 0 : k;
+    return k;
+  };
+  // The ordinary spacers of the run from `k` placed on this page before `j`.
+  const runSpacers = (k: number, j: number): number[] => {
+    const out: number[] = [];
+    for (let m = k; m < j; m++) if (content[m]!.discardable === true && onThisPage(m)) out.push(m);
+    return out;
   };
   // A run can move to the next page when something stands before it on this page.
-  const movable = (k: number): boolean => (page === 0 && startY > 0) || (firstOnPage >= 0 && firstOnPage < k);
+  const movable = (k: number): boolean => (s.page === 0 && startY > 0) || (s.firstOnPage >= 0 && s.firstOnPage < k);
+  const moveRun = (k: number): void => {
+    for (let m = k; m < n; m++) placed[m] = 'unspecified';
+    if (k <= first) s.side = UNSPEC;
+    newPage();
+  };
+  const layAgain = (k: number): void => {
+    for (let m = k; m < n; m++) placed[m] = 'unspecified';
+    s = { ...before[k]! };
+  };
+  const giveUp = (k: number, why: string): void => {
+    open.push(why);
+    for (let m = k; m < n; m++) placed[m] = 'unspecified';
+    if (k <= first) s.side = UNSPEC;
+    stopped = true;
+  };
 
   let i = 0;
   let guard = 0;
   while (i < n) {
     if (++guard > 1_000_000) throw new Error('the model did not end');
+    before[i] = { ...s };
     const f = content[i]!;
     if (f.discardable === true) {
-      if (pageStart) {
+      if (s.pageStart || dropInRun.has(i)) {
         placed[i] = 'dropped';
-      } else if (y + prevSpace + f.height <= bodyHeight) {
-        put(i, y + prevSpace);
-      } else {
-        placed[i] = 'dropped';
-        newPage();
+        i++;
+        continue;
       }
+      if (s.y + s.prevSpace + f.height <= bodyHeight) {
+        put(i, s.y + s.prevSpace);
+        i++;
+        continue;
+      }
+      // It does not fit where it stands. Inside a kept run (a fragment before it kept with the next, and
+      // a fragment after it that is not a spacer), the run moves or the spacer is dropped in place.
+      const q = prevNonSpacer(i);
+      const inRun =
+        q >= 0 && content[q]!.keepWithNext === true && onThisPage(q) && content.slice(i + 1).some((g) => !isSpacer(g));
+      if (inRun) {
+        const k = runStart(i);
+        if (movable(k)) {
+          moveRun(k);
+          i = k;
+          continue;
+        }
+        if (runSpacers(k, i).length > 0) {
+          giveUp(k, OPEN_RUN_SPACERS);
+          break;
+        }
+        dropInRun.add(i);
+        placed[i] = 'dropped';
+        i++;
+        continue;
+      }
+      placed[i] = 'dropped';
+      newPage();
       i++;
       continue;
     }
-    const at = pageStart ? y : y + prevSpace;
+    const at = s.pageStart ? s.y : s.y + s.prevSpace;
     const isFirst = i === first;
-    const blockTop = isFirst && leadingPlaced() ? startY : at;
-    const sideFits = reading === 'sideWithFirst' ? at + sideHeight <= bodyHeight : blockTop + sideHeight <= bodyHeight;
+    const sideFits = at + sideHeight <= bodyHeight;
     const fits = at + f.height <= bodyHeight && (!isFirst || sideFits);
     if (fits) {
-      if (isFirst) side = { page, y: reading === 'sideWithFirst' ? at : blockTop };
+      if (isFirst) s.side = { page: s.page, y: at };
       put(i, at);
       i++;
       continue;
     }
-    if (f.splittable === true && (!isFirst || sideFits)) {
+    if (f.splittable === true && !isSpacer(f) && (!isFirst || sideFits)) {
       // The row is cut here. For the first fragment the side fits, so the block starts on this page with
       // the row's first piece at `at`; where the cuts fall (and whether a piece of any other row fits
       // here) is not given by this input.
       if (isFirst) {
-        side = { page, y: reading === 'sideWithFirst' ? at : blockTop };
-        placed[i] = { page, y: at };
+        s.side = { page: s.page, y: at };
+        placed[i] = { page: s.page, y: at };
         open.push(OPEN_CUT_FIRST);
       } else {
         open.push(OPEN_CUT);
@@ -292,52 +367,38 @@ function flow(input: BesideInput, first: number, reading: Reading): BesideModel 
     }
     const k = runStart(i);
     if (movable(k)) {
-      for (let m = k; m < n; m++) placed[m] = 'unspecified';
-      if (k <= first) side = UNSPEC;
-      newPage();
+      moveRun(k);
       i = k;
       continue;
     }
-    if (k === i || (k === 0 && i === first)) {
-      // Nothing to move: the fragment alone is too tall for a page (the side fits on any page).
-      return { form: 'impossible', reason: 'a fragment taller than the page body', index: i };
+    const spacers = runSpacers(k, i);
+    if (spacers.length === 1) {
+      dropInRun.add(spacers[0]!);
+      layAgain(k);
+      i = k;
+      continue;
     }
-    open.push(OPEN_KEEP);
-    for (let m = k; m < n; m++) placed[m] = 'unspecified';
-    if (k <= first) side = UNSPEC;
-    stopped = true;
+    if (spacers.length > 1) {
+      giveUp(k, OPEN_RUN_SPACERS);
+      break;
+    }
+    if (k === i) {
+      // Nothing to move: the fragment alone is too tall for a page (the side fits on any page).
+      return {
+        form: 'impossible',
+        reason: 'a fragment taller than the page body',
+        index: i,
+      };
+    }
+    giveUp(k, OPEN_KEEP);
     break;
   }
 
   let after: At = UNSPEC;
+  const side = s.side;
   if (!stopped && typeof side.page === 'number' && typeof side.y === 'number') {
     const sideBottom = side.y + sideHeight;
-    after = page > side.page ? { page, y } : { page, y: Math.max(y, sideBottom) };
+    after = s.page > side.page ? { page: s.page, y: s.y } : { page: s.page, y: Math.max(s.y, sideBottom) };
   }
   return { form: 'flow', side, content: placed, after, open };
-}
-
-function mergeAt(a: At, b: At): At {
-  if (a.page !== b.page) return UNSPEC;
-  return { page: a.page, y: a.y === b.y ? a.y : 'unspecified' };
-}
-
-function mergeFragment(a: FragmentAt, b: FragmentAt): FragmentAt {
-  if (a === 'dropped' && b === 'dropped') return 'dropped';
-  if (typeof a === 'object' && typeof b === 'object') return mergeAt(a, b);
-  return 'unspecified';
-}
-
-/** Two readings of an open case: what they agree on is given, the rest is 'unspecified'. */
-function merge(a: BesidePlaced, b: BesidePlaced): BesidePlaced {
-  const side = mergeAt(a.side, b.side);
-  const content = a.content.map((f, i) => mergeFragment(f, b.content[i]!));
-  const after = mergeAt(a.after, b.after);
-  const open = [...new Set([...a.open, ...b.open])];
-  const differs =
-    JSON.stringify(side) !== JSON.stringify(a.side) ||
-    JSON.stringify(content) !== JSON.stringify(a.content) ||
-    JSON.stringify(after) !== JSON.stringify(a.after);
-  if (differs) open.push(OPEN_LEADING);
-  return { form: a.form, side, content, after, open };
 }
