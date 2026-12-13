@@ -218,8 +218,18 @@ function generate(seed: number): Made {
       else if (kind < 0.42)
         content.push(heading(pick([1, 2] as const), [phrase(3)]));
       else if (kind < 0.5) content.push(spacer(int(2, 30), { keep: true }));
-      else if (kind < 0.58) content.push(ordinarySpacer());
-      else if (kind < 0.66) content.push(tableOf(int(2, 6), int(300, 2000)));
+      else if (kind < 0.58) {
+        if (chance(0.5)) content.push(ordinarySpacer());
+        else {
+          // A spacer taller than the body that a keep ties to the line before it: the flow drops it where it
+          // stands, so the content may end above the side.
+          content.push(
+            group([paragraph([phrase(3)])], { keepWithNext: true }),
+            spacer(int(Math.ceil(size.height), 2 * Math.ceil(size.height))),
+          );
+          if (chance(0.5)) content.push(paragraph([phrase(3)]));
+        }
+      } else if (kind < 0.66) content.push(tableOf(int(2, 6), int(300, 2000)));
       else if (kind < 0.78)
         content.push(
           group(
@@ -383,6 +393,7 @@ const modelOf = (
     height: f.height,
     spaceAfter: k === fragments.length - 1 ? 0 : f.spaceAfter,
     discardable: f.discardable === true,
+    keptSpacer: f.keptSpacer === true,
     keepWithNext:
       f.keepWithNext === true || fragments[k + 1]?.breakBefore === "avoid",
     splittable: f.split !== undefined,
@@ -505,6 +516,7 @@ describe("beside, generated documents", () => {
       flowing: 0,
       leadingSpacer: 0,
       innerSpacer: 0,
+      droppedSpacer: 0,
       modelled: 0,
       modelledLines: 0,
     };
@@ -638,6 +650,10 @@ describe("beside, generated documents", () => {
       if (made.sample === "short") count.shortContent += 1;
       if (leadingSpacer(made)) count.leadingSpacer += 1;
       if (innerSpacer(made)) count.innerSpacer += 1;
+      if (
+        contentOf(made).some((b) => b.type === "spacer" && b.height >= height)
+      )
+        count.droppedSpacer += 1;
 
       // The side: whole, once, on the first content page, nothing else in its column.
       const sideAlone = lay(made.sideAlone);
@@ -776,10 +792,13 @@ describe("beside, generated documents", () => {
         const sideHeight = frameAlone.height;
         const { model, fragments } = modelOf(made, startY, sideHeight);
         // Kinds of documents where the model and the library are known to differ (reported, open):
-        // "keptLead": the content's first fragment that is not an ordinary spacer is a kept spacer;
+        // "droppedSpacer": the content holds an ordinary spacer taller than the body tied by a keep, which the flow
+        //   drops where it stands;
         // "keepIntoCut": a row that may be cut is kept with what stands before it (through spacers);
-        // "firstCut": the content's first fragment is a row that may be cut.
-        const firstVisible = fragments.findIndex((f) => !f.discardable);
+        // "firstCut": the content's first fragment that is not a spacer is a row that may be cut.
+        const firstVisible = fragments.findIndex(
+          (f) => !f.discardable && !f.keptSpacer,
+        );
         const keptIntoCut = fragments.some((f, k) => {
           if (f.split === undefined || k === 0) return false;
           let j = k;
@@ -790,14 +809,15 @@ describe("beside, generated documents", () => {
           } while (j > 0 && fragments[j]!.discardable);
           return avoided || fragments[j]!.keepWithNext === true;
         });
-        const kind =
-          firstVisible >= 0 && fragments[firstVisible]!.keptSpacer
-            ? "keptLead"
-            : keptIntoCut
-              ? "keepIntoCut"
-              : firstVisible >= 0 && fragments[firstVisible]!.split
-                ? "firstCut"
-                : "other";
+        const kind = fragments.some(
+          (f) => f.discardable && f.height > height - 2 * MARGIN,
+        )
+          ? "droppedSpacer"
+          : keptIntoCut
+            ? "keepIntoCut"
+            : firstVisible >= 0 && fragments[firstVisible]!.split
+              ? "firstCut"
+              : "other";
         const disagree = (what: string): void => {
           disagreements.push(`${kind} ${say(what)}`);
         };
@@ -882,6 +902,7 @@ describe("beside, generated documents", () => {
     expect(count.shortContent).toBeGreaterThan(100);
     expect(count.leadingSpacer).toBeGreaterThan(100);
     expect(count.innerSpacer).toBeGreaterThan(100);
+    expect(count.droppedSpacer).toBeGreaterThan(50);
   });
 });
 
