@@ -33,6 +33,13 @@ export interface ParagraphStyle extends TextStyle {
   hyphenate?: boolean;
 }
 
+/**
+ * How the `auto` columns of a table or grid are narrowed when their widths do not fit beside the fixed columns and
+ * the gutters. `'proportional'`: all of them by one factor. `'fair'`: a column no wider than an equal share of the
+ * room keeps its width, and the others share what is left equally.
+ */
+export type AutoShrink = 'proportional' | 'fair';
+
 export type Column = ({ width: number } | { fr: number } | { auto: true; maxWidth?: number }) & {
   align?: 'left' | 'right' | 'center';
 };
@@ -57,6 +64,8 @@ export type Block =
       inset?: Inset;
       gutter?: number;
       keepLastRows?: number;
+      /** How `auto` columns that do not fit are narrowed; see `AutoShrink`. Default `'proportional'`. */
+      autoShrink?: AutoShrink;
       /**
        * A row that does not fit the space left on a page continues on the next one; the body cells then hold
        * text only (paragraphs, headings and groups of them). Default `false`.
@@ -70,6 +79,8 @@ export type Block =
       gutter?: number;
       /** Between adjacent rows, in points; none before the first row or after the last. Default `0`. */
       rowGap?: number;
+      /** How `auto` columns that do not fit are narrowed; see `AutoShrink`. Default `'proportional'`. */
+      autoShrink?: AutoShrink;
     }
   | { type: 'box'; content: Block[]; stroke?: { width: number; color: string }; radius?: number; inset?: Inset }
   | { type: 'line'; width?: number; thickness?: number; color?: string }
