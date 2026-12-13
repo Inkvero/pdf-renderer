@@ -694,3 +694,367 @@ describe('beside model: impossible', () => {
     });
   });
 });
+
+// Rows that have to be cut, with the height of their smallest first piece given (rules 7 to 9 of the
+// model). A header row is 12 pt; `row(h, p)` is a body row of a `splitRows` table, h pt high, whose rules
+// allow a first piece of p pt at the least.
+const header = (height = 12): Fragment => ({ height, headerRow: true });
+const row = (height: number, minFirstPiece: number): Fragment => ({
+  height,
+  splittable: true,
+  minFirstPiece,
+  bodyRow: true,
+});
+const CUT_START = expect.stringMatching(/cut where it starts/);
+const CUT_FIRST = expect.stringMatching(/first fragment is cut/);
+const UNSPEC = { page: 'unspecified', y: 'unspecified' };
+
+describe('beside model: a row kept with header rows moves with them first', () => {
+  it('header row and a long row low on a page: moving does not help, so the row is cut below the header', () => {
+    // Content [5 lines, header 12, row 200 (first piece 30)], side 24, block at the page top.
+    // Lines 0..60 (the side fits: 0 + 24 <= 132), header 60..72. The row at 72: 72 + 200 = 272 > 132.
+    // Kept with the header: the run header + row stacked from a page top is 12 + 200 = 212 > 132, so
+    // moving does not help. Its first piece fits here: 72 + 30 = 102 <= 132: the row starts at 72 and
+    // is cut; where is not in the input, so what follows its first piece is open.
+    const model = besideModel({
+      content: [line(5), header(), row(200, 30)],
+      sideHeight: 24,
+      bodyHeight: BODY,
+      startY: 0,
+    });
+    expect(model).toEqual({
+      form: 'flow',
+      side: { page: 0, y: 0 },
+      content: [
+        { page: 0, y: 0 },
+        { page: 0, y: 60 },
+        { page: 0, y: 72 },
+      ],
+      after: UNSPEC,
+      open: [CUT_START],
+    });
+  });
+
+  it('header row and a row that fits whole on the next page: the two move, the row is not cut', () => {
+    // As above with a row of 100: at 72, 72 + 100 = 172 > 132, and its first piece would fit (72 + 30 =
+    // 102). But the run header + row is 12 + 100 = 112 <= 132 from a page top, and it can move (the lines
+    // stand before it on page 0): moving helps, so header and row go to page 1 whole: header 0..12, row
+    // 12..112. The side stays with the lines on page 0. After: the content ends on a later page, so
+    // page 1, y 112. (The docs: the row "moves with them first and is cut only where moving does not
+    // help". A reading that cut the row here would give the row page 0, y 72.)
+    const model = besideModel({
+      content: [line(5), header(), row(100, 30)],
+      sideHeight: 24,
+      bodyHeight: BODY,
+      startY: 0,
+    });
+    expect(model).toEqual({
+      form: 'flow',
+      side: { page: 0, y: 0 },
+      content: [
+        { page: 0, y: 0 },
+        { page: 1, y: 0 },
+        { page: 1, y: 12 },
+      ],
+      after: { page: 1, y: 112 },
+      open: [],
+    });
+  });
+
+  it('header row and a long row whose first piece does not fit: both move, the row is cut on the next page', () => {
+    // Content [9 lines, header, row 200 (first piece 30)], side 24. Lines 0..108, header 108..120, the
+    // row at 120. Moving does not help as a whole (212 > 132), and its first piece does not fit here
+    // (120 + 30 = 150 > 132): the row does not start here, and the header moves with it. Page 1: header
+    // 0..12, the row at 12: 12 + 200 > 132; the run now starts its page, so it cannot move; first piece
+    // 12 + 30 = 42 <= 132: the row starts at 12 and is cut.
+    const model = besideModel({
+      content: [line(9), header(), row(200, 30)],
+      sideHeight: 24,
+      bodyHeight: BODY,
+      startY: 0,
+    });
+    expect(model).toEqual({
+      form: 'flow',
+      side: { page: 0, y: 0 },
+      content: [
+        { page: 0, y: 0 },
+        { page: 1, y: 0 },
+        { page: 1, y: 12 },
+      ],
+      after: UNSPEC,
+      open: [CUT_START],
+    });
+  });
+
+  it('the header row as the first fragment: when the row cannot start, the side moves with the header', () => {
+    // startY 96, content [header, row 200 (first piece 30)], side 24. The header carries the side: 96 +
+    // max(12, 24) = 120 <= 132, header 96..108. The row at 108: the run is 212 > 132 (moving does not
+    // help as a whole), first piece 108 + 30 = 138 > 132: the row does not start here, and the run from
+    // the header moves; the side goes with its fragment. Page 1: header 0..12 with the side at 0, the
+    // row at 12: cannot move, first piece 12 + 30 <= 132: cut there.
+    const model = besideModel({
+      content: [header(), row(200, 30)],
+      sideHeight: 24,
+      bodyHeight: BODY,
+      startY: 96,
+    });
+    expect(model).toEqual({
+      form: 'flow',
+      side: { page: 1, y: 0 },
+      content: [
+        { page: 1, y: 0 },
+        { page: 1, y: 12 },
+      ],
+      after: UNSPEC,
+      open: [CUT_START],
+    });
+  });
+});
+
+describe('beside model: a row kept with a heading is cut below it', () => {
+  it('heading and a long row: the first piece fits below the heading, the row is cut there', () => {
+    // Content [5 lines, heading (12, keepWithNext, spaceAfter 6), row 200 (first piece 36)], side 24.
+    // Lines 0..60, heading 60..72, the row at 72 + 6 = 78: 78 + 200 > 132. Kept by a heading: cut here
+    // when the first piece fits: 78 + 36 = 114 <= 132. The row starts at 78.
+    const model = besideModel({
+      content: [line(5), line(1, { keepWithNext: true, spaceAfter: 6 }), row(200, 36)],
+      sideHeight: 24,
+      bodyHeight: BODY,
+      startY: 0,
+    });
+    expect(model).toEqual({
+      form: 'flow',
+      side: { page: 0, y: 0 },
+      content: [
+        { page: 0, y: 0 },
+        { page: 0, y: 60 },
+        { page: 0, y: 78 },
+      ],
+      after: UNSPEC,
+      open: [CUT_START],
+    });
+  });
+
+  it('heading and a row that would fit whole on the next page: cut below the heading, not moved', () => {
+    // As above with a row of 100 (first piece 30) and no space after the heading: heading 60..72, the row
+    // at 72: 72 + 100 = 172 > 132; the first piece fits (72 + 30 = 102 <= 132). A heading keeps only the
+    // row's start on its page, so the row is cut here, unlike the same row below a header row.
+    const model = besideModel({
+      content: [line(5), line(1, { keepWithNext: true }), row(100, 30)],
+      sideHeight: 24,
+      bodyHeight: BODY,
+      startY: 0,
+    });
+    expect(model).toEqual({
+      form: 'flow',
+      side: { page: 0, y: 0 },
+      content: [
+        { page: 0, y: 0 },
+        { page: 0, y: 60 },
+        { page: 0, y: 72 },
+      ],
+      after: UNSPEC,
+      open: [CUT_START],
+    });
+  });
+
+  it('heading and a long row whose first piece does not fit: the heading moves with the row', () => {
+    // Content [8 lines, heading (keepWithNext, spaceAfter 6), row 200 (first piece 36)], side 24.
+    // Lines 0..96, heading 96..108, the row at 114: first piece 114 + 36 = 150 > 132: the row does not
+    // start here; the heading is kept with it and moves (the lines stand before it). Page 1: heading
+    // 0..12, the row at 18: 18 + 36 = 54 <= 132: cut there.
+    const model = besideModel({
+      content: [line(8), line(1, { keepWithNext: true, spaceAfter: 6 }), row(200, 36)],
+      sideHeight: 24,
+      bodyHeight: BODY,
+      startY: 0,
+    });
+    expect(model).toEqual({
+      form: 'flow',
+      side: { page: 0, y: 0 },
+      content: [
+        { page: 0, y: 0 },
+        { page: 1, y: 0 },
+        { page: 1, y: 18 },
+      ],
+      after: UNSPEC,
+      open: [CUT_START],
+    });
+  });
+
+  it('a heading passes over a spacer: heading, spacer and row move together when the row cannot start', () => {
+    // Content [8 lines, heading (keepWithNext), spacer(6), row 200 (first piece 36)], side 24. Lines
+    // 0..96, heading 96..108, the spacer 108..114 (it fits), the row at 114: 114 + 36 = 150 > 132. The
+    // run heading + spacer + row moves: page 1, heading 0..12, spacer 12..18, row at 18 (18 + 36 <= 132).
+    const model = besideModel({
+      content: [line(8), line(1, { keepWithNext: true }), spacer(6), row(200, 36)],
+      sideHeight: 24,
+      bodyHeight: BODY,
+      startY: 0,
+    });
+    expect(model).toEqual({
+      form: 'flow',
+      side: { page: 0, y: 0 },
+      content: [
+        { page: 0, y: 0 },
+        { page: 1, y: 0 },
+        { page: 1, y: 12 },
+        { page: 1, y: 18 },
+      ],
+      after: UNSPEC,
+      open: [CUT_START],
+    });
+  });
+});
+
+describe('beside model: the block starts only where the first row can start beside the side', () => {
+  it('the side fits exactly, the first row has no allowed cut in the room: the whole block moves', () => {
+    // startY 108, 24 left. Content one row of 60 (first piece 36), side 24. Flow (60 > 24). The side fits
+    // exactly: 108 + 24 = 132 <= 132. The row does not fit whole (168 > 132), and its first piece does
+    // not fit in the room: 108 + 36 = 144 > 132. No piece of the block stands without the start of the
+    // content, so side and row go to page 1: the row whole 0..60, the side 0..24. After max(60, 24) = 60.
+    const model = besideModel({
+      content: [line(5, { splittable: true, minFirstPiece: 36 })],
+      sideHeight: 24,
+      bodyHeight: BODY,
+      startY: 108,
+    });
+    expect(model).toEqual({
+      form: 'flow',
+      side: { page: 1, y: 0 },
+      content: [{ page: 1, y: 0 }],
+      after: { page: 1, y: 60 },
+      open: [],
+    });
+  });
+
+  it('the first piece fits exactly: the block starts here and the row is cut', () => {
+    // startY 96, 36 left, the same row, side 24: side 96 + 24 = 120 <= 132, first piece 96 + 36 = 132 <=
+    // 132. Side and the row's first piece at 96 on page 0; the rest is open.
+    const model = besideModel({
+      content: [line(5, { splittable: true, minFirstPiece: 36 })],
+      sideHeight: 24,
+      bodyHeight: BODY,
+      startY: 96,
+    });
+    expect(model).toEqual({
+      form: 'flow',
+      side: { page: 0, y: 96 },
+      content: [{ page: 0, y: 96 }],
+      after: UNSPEC,
+      open: [CUT_FIRST],
+    });
+  });
+
+  it('a leading spacer stays, the side fits exactly below it, the row cannot start: the block moves without it', () => {
+    // startY 96. Content [spacer(12), row 60 (first piece 36)], side 24. The spacer stands before the
+    // block: 96 + 12 = 108 <= 132, it stays at 96. The row at 108: the side fits exactly (108 + 24 =
+    // 132), the first piece does not (108 + 36 = 144 > 132). The block (side and row) moves to page 1;
+    // the spacer stays on page 0. Row 0..60, side 0..24, after 60.
+    const model = besideModel({
+      content: [spacer(12), line(5, { splittable: true, minFirstPiece: 36 })],
+      sideHeight: 24,
+      bodyHeight: BODY,
+      startY: 96,
+    });
+    expect(model).toEqual({
+      form: 'flow',
+      side: { page: 1, y: 0 },
+      content: [
+        { page: 0, y: 96 },
+        { page: 1, y: 0 },
+      ],
+      after: { page: 1, y: 60 },
+      open: [],
+    });
+  });
+
+  it('a first row whose first piece fits on no page is impossible', () => {
+    // Block at the page top, content one row of 200 with a first piece of 140 > 132: it cannot start
+    // here and cannot move (nothing stands before it).
+    const model = besideModel({
+      content: [line(1, { height: 200, splittable: true, minFirstPiece: 140 })],
+      sideHeight: 24,
+      bodyHeight: BODY,
+      startY: 0,
+    });
+    expect(model).toEqual({
+      form: 'impossible',
+      reason: 'a row whose first piece fits on no page',
+      index: 0,
+    });
+  });
+});
+
+describe('beside model: header rows drawn again on later pages', () => {
+  const body = (height: number): Fragment => ({ height, bodyRow: true });
+
+  it('a body row on the next page stands below the header rows drawn again', () => {
+    // Content [header 12, three rows of 60 that are not cut], side 24. Flow (12 + 180 > 24). Header 0..12
+    // with the side, rows 12..72 and 72..132 (exactly fits). The third row at 132 does not fit and moves
+    // (it is not kept). Page 1: the header drawn again 0..12, the row 12..72. After: page 1, y 72.
+    const model = besideModel({
+      content: [header(), body(60), body(60), body(60)],
+      sideHeight: 24,
+      bodyHeight: BODY,
+      startY: 0,
+    });
+    expect(model).toEqual({
+      form: 'flow',
+      side: { page: 0, y: 0 },
+      content: [
+        { page: 0, y: 0 },
+        { page: 0, y: 12 },
+        { page: 0, y: 72 },
+        { page: 1, y: 12 },
+      ],
+      after: { page: 1, y: 72 },
+      open: [],
+    });
+  });
+
+  it('a row whose first piece fits on no page below the header rows is impossible', () => {
+    // Content [header 12, row 120, row 200 (first piece 125)], side 24. Header 0..12, the first row
+    // 12..132. The second row at 132: its first piece does not fit, it moves. Page 1: header again
+    // 0..12, the row at 12: 12 + 125 = 137 > 132, and moving does not help (the next page draws the
+    // header again): impossible.
+    const model = besideModel({
+      content: [header(), body(120), row(200, 125)],
+      sideHeight: 24,
+      bodyHeight: BODY,
+      startY: 0,
+    });
+    expect(model).toEqual({
+      form: 'impossible',
+      reason: 'a row whose first piece fits on no page',
+      index: 2,
+    });
+  });
+
+  it('open: a row that is not cut fits on a page alone but not below the header rows drawn again', () => {
+    // Content [header 12, row 120, row 126], side 24. Header 0..12, row 12..132; the second row moves.
+    // Page 1: header again 0..12, the row would need 12 + 126 = 138 > 132, though 126 <= 132 alone.
+    const model = besideModel({
+      content: [header(), body(120), body(126)],
+      sideHeight: 24,
+      bodyHeight: BODY,
+      startY: 0,
+    });
+    expect(model).toEqual({
+      form: 'flow',
+      side: { page: 0, y: 0 },
+      content: [{ page: 0, y: 0 }, { page: 0, y: 12 }, 'unspecified'],
+      after: UNSPEC,
+      open: [expect.stringMatching(/below the header rows/)],
+    });
+  });
+
+  it('refuses a first piece on a row that cannot be cut, and a header row not followed by a row', () => {
+    expect(() =>
+      besideModel({ content: [{ height: 60, minFirstPiece: 24 }], sideHeight: 12, bodyHeight: BODY, startY: 0 }),
+    ).toThrow(RangeError);
+    expect(() => besideModel({ content: [header(), line(1)], sideHeight: 12, bodyHeight: BODY, startY: 0 })).toThrow(
+      RangeError,
+    );
+  });
+});

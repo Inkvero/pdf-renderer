@@ -24,6 +24,20 @@
 //       them, kept or not, belong to the run. Ignored on a spacer.
 //     - `splittable` (default false): a row of a `splitRows` table that may be cut across pages. Where it
 //       has to be cut, the model does not know where the cuts fall (see "Open cases"). Ignored on a spacer.
+//     - `minFirstPiece` (optional, only with `splittable`): the height of the smallest first piece the
+//       row's rules allow, as laid out (the y inset above and below included): in the cell that needs the
+//       most, the lines that may not stand alone at the start of a piece (two lines of a paragraph under
+//       widow and orphan control, a heading with the line after it, empty lines with the line they stay
+//       with). It says whether the row can start in the room left (rules 7 and 8). Absent: the model
+//       does not know, and behaves as without it (the first fragment is taken to have a cut in the room
+//       when the side fits; any other row that has to be cut is an open case).
+//     - `headerRow` (default false): a header row of a table. It is never cut, is kept with the next
+//       header row or the table's first body row (as `keepWithNext` is, but with the table's own rule for
+//       a body row that has to be cut, rule 7), and is drawn again above the table's body rows on every
+//       later page the table continues on. Not on a spacer, not with `splittable`.
+//     - `bodyRow` (default false): a body row of a table. Only read after header rows: the table's body
+//       rows are the `bodyRow` fragments that follow its header rows without a gap; a body row that starts
+//       a later page than the header rows stands below the header rows drawn again there (rule 9).
 // - `sideHeight`: the height of the side, laid out whole at its width.
 // - `bodyHeight`: the height of the page body, the same on every page.
 // - `startY`: where the block starts on its first page, from the top of the body (0 is the top: nothing
@@ -67,6 +81,45 @@
 //    a spacer in place so that the content ends above the side; on a later page, below the content.
 // 6. A side taller than the body, or a fragment that cannot be cut and is taller than the body, is
 //    `LAYOUT_IMPOSSIBLE`.
+// 7. A row that has to be cut (it does not fit whole where it stands; `minFirstPiece` given).
+//    a. Kept with header rows (a `headerRow` before it on this page, through its run): when the run
+//       (from the start of the run through the whole row) fits from the top of a page and can move,
+//       it moves to the next page whole; otherwise the row is cut here when its first piece fits. The
+//       docs (table, `splitRows`): "Header rows are never cut. A row kept with others by `keepLastRows`,
+//       or with the header rows, moves with them first and is cut only where moving does not help".
+//       "Moving does not help" is read here as: the run would not fit whole on the next page either, or
+//       it cannot move (it starts its page).
+//    b. Otherwise (kept by `keepWithNext`, as a heading is, or not kept): the row is cut here when its
+//       first piece fits below what stands before it. The docs: "A heading before the table stays with
+//       its first row" (table, `splitRows`); "A heading is kept with the first block after it that is
+//       not a spacer, so it is never the last visible thing on a page when more follows" (Pagination);
+//       "A row of a table with `splitRows` kept with the group is cut below it as with `true`; only
+//       where no piece of the row fits below it is the group's keep given up" (group).
+//    c. When its first piece does not fit here, the row does not start here: "Every cell of a row starts
+//       on the same page. When some cell cannot start in the space left (not even two lines fit, say),
+//       the whole row starts on the next page and is cut there if it has to be." The run it closes moves
+//       with it as any kept run does (rule 4 when it cannot move); a row whose first piece fits on no
+//       page is `LAYOUT_IMPOSSIBLE`: "`LAYOUT_IMPOSSIBLE` is left for a line, or a heading with the line
+//       after it, that fits on no page below the header rows".
+//    The row's first piece then stands at the row's place; everything after it depends on where the
+//    cut falls and is 'unspecified' (open case).
+// 8. The block's start with a first row that has to be cut: when the side fits in what is left but the
+//    row's first piece does not, the whole block (the side and the row) moves to the next page; nothing
+//    of the block stays behind but the spacers before it. The docs ("Where the block starts") state the
+//    side's half ("When it does not fit in what is left of the current page, the whole block ... starts
+//    on the next page ... a row of a table with `splitRows` is never cut so that a piece of it stands on
+//    a page without the side") and say "When the side fits, the block starts there, and a first row that
+//    does not fit entirely is cut at the first place its rules allow below the side's top, up to the
+//    bottom of the page"; they do not state the case where the rules allow no place in that room. The
+//    rule rests on rule 7c (the row does not start where its first piece does not fit) and on the
+//    accepted rule that no piece of the block stands without the side and the start of the content
+//    (2026-12-12: "the block starts on that page when the side fits, on the next when it does not,
+//    never a piece without the side").
+// 9. Header rows drawn again. The docs (table): "The header rows stay with the first body row and are
+//    drawn again above the rows on every page the table continues on"; with `splitRows`, a cut row
+//    "continues on the next page, below the header rows". A body row that starts a page after the page
+//    of its table's header rows stands below them, drawn again from the top of that page at the height
+//    they have stacked. Such a row cannot move (moving does not help: the next page draws them again).
 //
 // Open cases (returned as 'unspecified', listed in `open`)
 //
@@ -74,7 +127,8 @@
 //   carry. For the first fragment, the rule is that the block starts on the current page when the side
 //   fits there and on the next when it does not, never a piece without the side: the side and the row's
 //   first piece are given, everything after is 'unspecified'. Any other cut row and everything after it
-//   are 'unspecified'.
+//   are 'unspecified'. With `minFirstPiece`, rules 7 and 8 decide where the row starts and its first
+//   piece is given there; everything after that piece is 'unspecified'.
 // - A run kept together that does not fit even from the top of a page (after its one ordinary spacer is
 //   dropped, if it has one): how the flow gives up the keep is outside these rules; from that run on,
 //   everything is 'unspecified'.
@@ -82,6 +136,9 @@
 //   that does not fit are dropped is not given; from that run on, everything is 'unspecified'.
 // - The last fragment's `keepWithNext` reaches what follows the block, which is outside the model; the
 //   model treats the last run as unkept.
+// - A row that cannot be cut, below header rows drawn again, that fits on a page alone but not below
+//   them: the docs make only a row taller than the page body `LAYOUT_IMPOSSIBLE`; from that row on,
+//   everything is 'unspecified'.
 
 export interface Fragment {
   readonly height: number;
@@ -90,6 +147,9 @@ export interface Fragment {
   readonly keptSpacer?: boolean;
   readonly keepWithNext?: boolean;
   readonly splittable?: boolean;
+  readonly minFirstPiece?: number;
+  readonly headerRow?: boolean;
+  readonly bodyRow?: boolean;
 }
 
 export interface BesideInput {
@@ -129,10 +189,14 @@ const OPEN_CUT_FIRST = 'the first fragment is cut: positions after its first pie
 const OPEN_CUT = 'a row is cut: positions from it on depend on where the row is cut';
 const OPEN_KEEP = 'a run kept together does not fit from the top of a page';
 const OPEN_RUN_SPACERS = 'a run that cannot move holds more than one ordinary spacer';
+const OPEN_CUT_START = 'a row is cut where it starts: positions after its first piece depend on where the row is cut';
+const OPEN_BELOW_HEADER = 'a row that cannot be cut fits on a page but not below the header rows drawn again';
 
 const UNSPEC: At = { page: 'unspecified', y: 'unspecified' };
 
 const isSpacer = (f: Fragment): boolean => f.discardable === true || f.keptSpacer === true;
+// Kept with the next fragment that is not a spacer: by `keepWithNext`, or as a table's header row.
+const keeps = (f: Fragment): boolean => f.keepWithNext === true || f.headerRow === true;
 
 /** Where `beside` places its parts, from the rules above. */
 export function besideModel(input: BesideInput): BesideModel {
@@ -163,6 +227,18 @@ function check(input: BesideInput): void {
     finite(f.spaceAfter ?? 0, `content[${i}].spaceAfter`);
     if (f.discardable === true && f.keptSpacer === true) {
       throw new RangeError(`content[${i}] is either an ordinary or a kept spacer, not both`);
+    }
+    if (f.minFirstPiece !== undefined) {
+      finite(f.minFirstPiece, `content[${i}].minFirstPiece`);
+      if (f.splittable !== true) throw new RangeError(`content[${i}].minFirstPiece needs splittable`);
+      if (f.minFirstPiece > f.height) throw new RangeError(`content[${i}].minFirstPiece must not exceed height`);
+    }
+    if (f.headerRow === true && (isSpacer(f) || f.splittable === true || f.bodyRow === true)) {
+      throw new RangeError(`content[${i}] is a header row: not a spacer, not splittable, not a body row`);
+    }
+    const next = input.content[i + 1];
+    if (f.headerRow === true && next?.headerRow !== true && next?.bodyRow !== true) {
+      throw new RangeError(`content[${i}] is a header row and must be followed by a header row or a body row`);
     }
   });
 }
@@ -269,7 +345,7 @@ function flow(input: BesideInput, first: number): BesidePlaced | BesideImpossibl
     let k = j;
     for (;;) {
       const q = prevNonSpacer(k);
-      if (q < 0 || content[q]!.keepWithNext !== true || !onThisPage(q)) break;
+      if (q < 0 || !keeps(content[q]!) || !onThisPage(q)) break;
       k = q;
     }
     return k;
@@ -290,6 +366,27 @@ function flow(input: BesideInput, first: number): BesidePlaced | BesideImpossibl
   const layAgain = (k: number): void => {
     for (let m = k; m < n; m++) placed[m] = 'unspecified';
     s = { ...before[k]! };
+  };
+  // The height of the fragments from `from` through `to`, stacked from 0 with the space between them.
+  const stackHeight = (from: number, to: number): number => {
+    let y = 0;
+    let height = 0;
+    for (let m = from; m <= to; m++) {
+      const g = content[m]!;
+      height = y + g.height;
+      y = height + (g.spaceAfter ?? 0);
+    }
+    return height;
+  };
+  // Rule 9: the header rows of the table that body row `j` belongs to, as the indices from and to
+  // (inclusive), or undefined when it is no body row or its table has none.
+  const headerOf = (j: number): [number, number] | undefined => {
+    if (content[j]!.bodyRow !== true) return undefined;
+    let b = j;
+    while (b > 0 && content[b - 1]!.bodyRow === true) b--;
+    let h = b;
+    while (h > 0 && content[h - 1]!.headerRow === true) h--;
+    return h < b ? [h, b - 1] : undefined;
   };
   const giveUp = (k: number, why: string): void => {
     open.push(why);
@@ -319,7 +416,7 @@ function flow(input: BesideInput, first: number): BesidePlaced | BesideImpossibl
       // a fragment after it that is not a spacer), the run moves or the spacer is dropped in place.
       const q = prevNonSpacer(i);
       const inRun =
-        q >= 0 && content[q]!.keepWithNext === true && onThisPage(q) && content.slice(i + 1).some((g) => !isSpacer(g));
+        q >= 0 && keeps(content[q]!) && onThisPage(q) && content.slice(i + 1).some((g) => !isSpacer(g));
       if (inRun) {
         const k = runStart(i);
         if (movable(k)) {
@@ -341,6 +438,18 @@ function flow(input: BesideInput, first: number): BesidePlaced | BesideImpossibl
       i++;
       continue;
     }
+    // Rule 9: a body row at the top of a page after its header rows' page stands below them, drawn again.
+    let repeated = false;
+    if (s.pageStart) {
+      const header = headerOf(i);
+      const h = header === undefined ? undefined : placed[header[0]];
+      if (header !== undefined && typeof h === 'object' && typeof h.page === 'number' && h.page < s.page) {
+        s.y = stackHeight(header[0], header[1]);
+        s.prevSpace = content[header[1]]!.spaceAfter ?? 0;
+        s.pageStart = false;
+        repeated = true;
+      }
+    }
     const at = s.pageStart ? s.y : s.y + s.prevSpace;
     const isFirst = i === first;
     const sideFits = at + sideHeight <= bodyHeight;
@@ -351,7 +460,27 @@ function flow(input: BesideInput, first: number): BesidePlaced | BesideImpossibl
       i++;
       continue;
     }
-    if (f.splittable === true && !isSpacer(f) && (!isFirst || sideFits)) {
+    if (f.splittable === true && !isSpacer(f) && (!isFirst || sideFits) && f.minFirstPiece !== undefined) {
+      // Rules 7 and 8: where the row starts is decided by its first piece.
+      const k = runStart(i);
+      const q = prevNonSpacer(i);
+      const byHeader = k < i && q >= 0 && content[q]!.headerRow === true;
+      if (byHeader && movable(k) && stackHeight(k, i) <= bodyHeight) {
+        // 7a: moving helps, the run fits whole from the top of the next page.
+        moveRun(k);
+        i = k;
+        continue;
+      }
+      if (at + f.minFirstPiece <= bodyHeight) {
+        // 7a, 7b: cut here; for the first fragment the side fits, so the block starts here.
+        if (isFirst) s.side = { page: s.page, y: at };
+        placed[i] = { page: s.page, y: at };
+        open.push(isFirst ? OPEN_CUT_FIRST : OPEN_CUT_START);
+        stopped = true;
+        break;
+      }
+      // 7c, 8: the row does not start here; it moves with its run (and the block) below.
+    } else if (f.splittable === true && !isSpacer(f) && (!isFirst || sideFits)) {
       // The row is cut here. For the first fragment the side fits, so the block starts on this page with
       // the row's first piece at `at`; where the cuts fall (and whether a piece of any other row fits
       // here) is not given by this input.
@@ -383,10 +512,16 @@ function flow(input: BesideInput, first: number): BesidePlaced | BesideImpossibl
       break;
     }
     if (k === i) {
-      // Nothing to move: the fragment alone is too tall for a page (the side fits on any page).
+      if (repeated && f.splittable !== true && f.height <= bodyHeight) {
+        giveUp(i, OPEN_BELOW_HEADER);
+        break;
+      }
+      // Nothing to move: the fragment alone is too tall for a page (the side fits on any page), or a
+      // row's first piece fits on no page (below the header rows drawn again, where there are some).
       return {
         form: 'impossible',
-        reason: 'a fragment taller than the page body',
+        reason:
+          f.splittable === true ? 'a row whose first piece fits on no page' : 'a fragment taller than the page body',
         index: i,
       };
     }
