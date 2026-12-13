@@ -15,7 +15,7 @@
 //     - `discardable` (default false): an ordinary spacer (not `keep: true`), which the flow drops when it
 //       would be the first thing on a page, which, when it does not fit where it stands, goes to the next
 //       page and is dropped there, and which is dropped in place from a run kept together that would not
-//       fit on a page with it.
+//       fit on a page with it (rules 4 and 4a).
 //     - `keptSpacer` (default false): a spacer with `keep: true`. It is never dropped and behaves like an
 //       empty block of its height, except that it is a spacer for the rules below: it never carries the
 //       side, and a keep passes over it. Not together with `discardable`.
@@ -76,9 +76,23 @@
 //    that is not a spacer, with the spacers between) that does not fit where it stands moves to the next
 //    page when something stands before it on its page. Where it cannot move (it starts its page), its
 //    ordinary spacer is dropped in place and the run is laid out again where it stands.
+// 4a. A spacer taller than the page body in a kept run. An ordinary spacer taller than the body that
+//    follows, on its page, a fragment kept with the next (spacers between them aside) is dropped where
+//    it stands, wherever the run starts; nothing moves for it, and the flow goes on below that fragment
+//    on the same page. This holds also when the spacer is at the end of the content: the keep then
+//    reaches what follows the block, and the run with the spacer fits on no page whatever follows. The
+//    docs (spacer): "An ordinary spacer gives way: in the flow of the page, a spacer that would be the
+//    first thing on a page is dropped, it is dropped from a run kept together that would not fit on a
+//    page with it, and it never causes an error because of its height." A run that holds a spacer
+//    taller than the body would not fit on any page with it, so moving the run never helps; the spacer
+//    is dropped from it, and the run without it is placed by the ordinary rules (it stays where it
+//    fits, and moves by rule 4 when it does not). At the end of the content, rule 5 then sets where
+//    what follows starts (beside: "where the flow drops such a spacer, what follows still starts below
+//    the side"). A run that also holds another ordinary spacer on this page is an open case.
 // 5. The floor. What follows starts below the taller of side and content: on the page where the side
 //    stands, at the larger of the content's bottom and the side's bottom, also when the flow has dropped
 //    a spacer in place so that the content ends above the side; on a later page, below the content.
+//    The docs (beside): "What follows the block starts below the taller of the side and the content."
 // 6. A side taller than the body, or a fragment that cannot be cut and is taller than the body, is
 //    `LAYOUT_IMPOSSIBLE`.
 // 7. A row that has to be cut (it does not fit whole where it stands; `minFirstPiece` given).
@@ -135,7 +149,14 @@
 // - A run that cannot move and holds more than one ordinary spacer: whether all of them or only the one
 //   that does not fit are dropped is not given; from that run on, everything is 'unspecified'.
 // - The last fragment's `keepWithNext` reaches what follows the block, which is outside the model; the
-//   model treats the last run as unkept.
+//   model treats the last run as unkept (except for rule 4a, which needs nothing of what follows).
+// - Not modelled: "An ordinary spacer that follows a heading at the end of the document and does not fit
+//   takes the heading with it to the next page, where the spacer is then dropped" (spacer). The input
+//   does not say whether a keep is a heading's nor whether the block ends the document; rule 4a is for
+//   any other case (a group's `keepWithNext`, or more content after the block).
+// - A spacer taller than the body dropped from a kept run that holds another ordinary spacer on its
+//   page (rule 4a): whether that one is dropped too is not given; from that run on, everything is
+//   'unspecified'.
 // - A row that cannot be cut, below header rows drawn again, that fits on a page alone but not below
 //   them: the docs make only a row taller than the page body `LAYOUT_IMPOSSIBLE`; from that row on,
 //   everything is 'unspecified'.
@@ -190,6 +211,7 @@ const OPEN_CUT = 'a row is cut: positions from it on depend on where the row is 
 const OPEN_KEEP = 'a run kept together does not fit from the top of a page';
 const OPEN_RUN_SPACERS = 'a run that cannot move holds more than one ordinary spacer';
 const OPEN_CUT_START = 'a row is cut where it starts: positions after its first piece depend on where the row is cut';
+const OPEN_TALL_SPACER = 'a spacer taller than the body is dropped from a kept run that holds another ordinary spacer';
 const OPEN_BELOW_HEADER = 'a row that cannot be cut fits on a page but not below the header rows drawn again';
 
 const UNSPEC: At = { page: 'unspecified', y: 'unspecified' };
@@ -409,6 +431,19 @@ function flow(input: BesideInput, first: number): BesidePlaced | BesideImpossibl
       }
       if (s.y + s.prevSpace + f.height <= bodyHeight) {
         put(i, s.y + s.prevSpace);
+        i++;
+        continue;
+      }
+      // Rule 4a: taller than the body, after a fragment kept with the next on this page: dropped in place.
+      const kq = prevNonSpacer(i);
+      if (f.height > bodyHeight && kq >= 0 && keeps(content[kq]!) && onThisPage(kq)) {
+        const k = runStart(i);
+        if (runSpacers(k, i).length > 0) {
+          giveUp(k, OPEN_TALL_SPACER);
+          break;
+        }
+        dropInRun.add(i);
+        placed[i] = 'dropped';
         i++;
         continue;
       }

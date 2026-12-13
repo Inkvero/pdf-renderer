@@ -390,14 +390,34 @@ describe('beside model: the floor below the side', () => {
     });
   });
 
-  it('mid-page the run first moves with the side, then the spacer is dropped on the next page', () => {
-    // startY 48. Content [heading kept with next, spacer(200), 1 line], side 60. Flow (224 > 60).
-    // Heading at 48 (48 + 60 = 108 <= 132). Spacer 60 + 200 > 132, in the heading's run, and the block
-    // stands below other content: the run moves to page 1 with the side. Page 1: heading 0..12, side 0..60,
-    // spacer 12 + 200 > 132, the run starts the page: dropped in place. Line 12..24.
-    // After: page 1, max(24, 60) = 60.
+  it('mid-page a spacer taller than the body tied by a keep is dropped where it stands; floor at the side', () => {
+    // Rule 4a. startY 48. Content [heading kept with next, spacer(200), 1 line], side 60. Flow (224 > 60).
+    // Heading at 48 (48 + max(12, 60) = 108 <= 132), side 48..108. Spacer 200 > 132 (taller than the
+    // body), after the heading kept with the next on this page: dropped in place, nothing moves.
+    // Line 60..72. After: page 0, max(72, 48 + 60 = 108) = 108.
     const model = besideModel({
       content: [line(1, { keepWithNext: true }), spacer(200), line(1)],
+      sideHeight: 60,
+      bodyHeight: BODY,
+      startY: 48,
+    });
+    expect(model).toEqual({
+      form: 'flow',
+      side: { page: 0, y: 48 },
+      content: [{ page: 0, y: 48 }, 'dropped', { page: 0, y: 60 }],
+      after: { page: 0, y: 108 },
+      open: [],
+    });
+  });
+
+  it('a spacer exactly as tall as the body is not rule 4a: mid-page the run moves first, then the spacer is dropped', () => {
+    // startY 48. Content [heading kept with next, spacer(132), 1 line], side 60. Flow (12 + 132 + 12 =
+    // 156 > 60). Heading at 48 (48 + 60 = 108 <= 132). Spacer 60 + 132 = 192 > 132, but 132 is not taller
+    // than the body: rule 4. The run stands below other content: it moves to page 1 with the side.
+    // Page 1: heading 0..12, side 0..60, spacer 12 + 132 = 144 > 132, the run starts the page: dropped
+    // in place. Line 12..24. After: page 1, max(24, 60) = 60.
+    const model = besideModel({
+      content: [line(1, { keepWithNext: true }), spacer(132), line(1)],
       sideHeight: 60,
       bodyHeight: BODY,
       startY: 48,
@@ -430,6 +450,108 @@ describe('beside model: the floor below the side', () => {
       ],
       after: { page: 1, y: 36 },
       open: [],
+    });
+  });
+});
+
+describe('beside model: a spacer taller than the body in a kept run (rule 4a)', () => {
+  it('at the end of the content: dropped in place, what follows is raised by the floor to below the side', () => {
+    // startY 0. Content [heading kept with next, spacer(200)], side 60. Measured 12 + 200 = 212 > 60:
+    // flow (taller only because of the spacer). Heading 0..12, side 0..60 (0 + 60 <= 132). Spacer
+    // 200 > 132, after the kept heading on this page: dropped in place, not carried to page 1.
+    // The content ends at 12, above the side's bottom: what follows starts at max(12, 60) = 60, page 0.
+    const model = besideModel({
+      content: [line(1, { keepWithNext: true }), spacer(200)],
+      sideHeight: 60,
+      bodyHeight: BODY,
+      startY: 0,
+    });
+    expect(model).toEqual({
+      form: 'flow',
+      side: { page: 0, y: 0 },
+      content: [{ page: 0, y: 0 }, 'dropped'],
+      after: { page: 0, y: 60 },
+      open: [],
+    });
+  });
+
+  it('at the end of the content mid-page, below the side: what follows starts below the line', () => {
+    // startY 48. Content [2 lines, a line kept with next, spacer(198)], side 24. Measured 24 + 12 + 198 =
+    // 234 > 24: flow. First at 48: 48 + max(24, 24) = 72 <= 132, at 48..72, side 48..72. Kept line
+    // 72..84. Spacer 198 > 132, after the kept line on this page: dropped in place.
+    // After: page 0, max(84, 72) = 84.
+    const model = besideModel({
+      content: [line(2), line(1, { keepWithNext: true }), spacer(198)],
+      sideHeight: 24,
+      bodyHeight: BODY,
+      startY: 48,
+    });
+    expect(model).toEqual({
+      form: 'flow',
+      side: { page: 0, y: 48 },
+      content: [{ page: 0, y: 48 }, { page: 0, y: 72 }, 'dropped'],
+      after: { page: 0, y: 84 },
+      open: [],
+    });
+  });
+
+  it('dropped, and what follows does not fit below the kept line: the run without the spacer moves (rule 4)', () => {
+    // startY 0. Content [9 lines, a line kept with next, spacer(200), 2 lines], side 12. Flow. First
+    // 0..108, side 0..12. Kept line 108..120. Spacer 200 > 132: dropped in place. 2 lines: 120 + 24 =
+    // 144 > 132. The run (kept line, spacer, 2 lines) stands below the first fragment: it moves to page 1.
+    // Page 1: kept line 0..12, the spacer stays dropped, 2 lines 12..36. After: page 1, 36 (the side is
+    // on page 0).
+    const model = besideModel({
+      content: [line(9), line(1, { keepWithNext: true }), spacer(200), line(2)],
+      sideHeight: 12,
+      bodyHeight: BODY,
+      startY: 0,
+    });
+    expect(model).toEqual({
+      form: 'flow',
+      side: { page: 0, y: 0 },
+      content: [{ page: 0, y: 0 }, { page: 1, y: 0 }, 'dropped', { page: 1, y: 12 }],
+      after: { page: 1, y: 36 },
+      open: [],
+    });
+  });
+
+  it('a kept spacer between the kept line and the tall spacer stays; the tall one is dropped', () => {
+    // startY 0. Content [line kept with next, kept spacer(10), spacer(200), 1 line], side 12. Flow
+    // (12 + 10 + 200 + 12 = 234 > 12). Line 0..12, side 0..12. Kept spacer 12..22 (an empty block).
+    // Spacer 200 > 132, the keep passes over the kept spacer to the line: dropped in place. Line 22..34.
+    // After: page 0, max(34, 12) = 34.
+    const model = besideModel({
+      content: [line(1, { keepWithNext: true }), kept(10), spacer(200), line(1)],
+      sideHeight: 12,
+      bodyHeight: BODY,
+      startY: 0,
+    });
+    expect(model).toEqual({
+      form: 'flow',
+      side: { page: 0, y: 0 },
+      content: [{ page: 0, y: 0 }, { page: 0, y: 12 }, 'dropped', { page: 0, y: 22 }],
+      after: { page: 0, y: 34 },
+      open: [],
+    });
+  });
+
+  it('open: the kept run also holds another ordinary spacer', () => {
+    // startY 0. Content [line kept, spacer(30), line kept, spacer(200), 1 line], side 12. Line 0..12,
+    // spacer 12..42 (fits), line 42..54. Spacer 200 > 132 in the run from the first line, which holds the
+    // spacer(30): whether it is dropped too is not given. Everything is open.
+    const model = besideModel({
+      content: [line(1, { keepWithNext: true }), spacer(30), line(1, { keepWithNext: true }), spacer(200), line(1)],
+      sideHeight: 12,
+      bodyHeight: BODY,
+      startY: 0,
+    });
+    expect(model).toEqual({
+      form: 'flow',
+      side: { page: 'unspecified', y: 'unspecified' },
+      content: ['unspecified', 'unspecified', 'unspecified', 'unspecified', 'unspecified'],
+      after: { page: 'unspecified', y: 'unspecified' },
+      open: ['a spacer taller than the body is dropped from a kept run that holds another ordinary spacer'],
     });
   });
 });
