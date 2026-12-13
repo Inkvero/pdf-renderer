@@ -1,9 +1,11 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Generated documents with a `beside` block (content of paragraphs, headings, kept spacers, groups and
-// `splitRows` tables without rules, with and without headers; a framed box with an image and text as the side;
-// widths and gaps; pages of three sizes; something before and after the block), laid out and checked per document:
+// Generated documents with a `beside` block (content of paragraphs, headings, ordinary and kept spacers, also as the
+// first item and between items, groups and `splitRows` tables without rules, with and without headers; a framed box
+// with an image and text as the side; widths and gaps; pages of three sizes; something before and after the block),
+// laid out and checked per document. Among them the likes of two real pages: twelve values of 2,000 characters, and
+// six short values with a heading after the block.
 //
 // - the content's pages and positions equal the same content laid out alone at the narrow width, apart from where
 //   it starts (on the page the block stands on, or on the next one when the side does not fit);
@@ -12,6 +14,8 @@
 // - the content is never wider on a continuation page (its x and line breaks equal the narrow layout's);
 // - what follows starts at or below the taller of the side and the content, where the narrow layout puts it
 //   otherwise; nothing overlaps and nothing lies outside the body;
+// - the one-piece form is used exactly when the content, as laid out alone (measured from its positions), is no
+//   taller than the side;
 // - lazy layout equals full layout.
 
 import { describe, expect, it } from "vitest";
@@ -28,13 +32,7 @@ import {
   spacer,
   table,
 } from "../src/index.ts";
-import {
-  createLayoutContext,
-  layoutBlock,
-  layoutBlocks,
-  onOnePage,
-  stack,
-} from "../src/layout/blocks.ts";
+import { createLayoutContext, layoutBlock } from "../src/layout/blocks.ts";
 import type { Fragment } from "../src/layout/blocks.ts";
 import { EPSILON } from "../src/units.ts";
 import type { Item, LaidOut, Page } from "../src/layout/items.ts";
@@ -102,18 +100,27 @@ const WORDS = [
 
 interface Made {
   document: DocumentNode;
-  /** The document without the block: what comes before, the content, what follows. */
-  alone: (pageBreakBefore: boolean) => DocumentNode;
+  /**
+   * The document without the block: what comes before, the content, what follows; with `breakAt`, a page break
+   * before that block of the content (or after the last).
+   */
+  alone: (breakAt?: number) => DocumentNode;
+  /** The index of the content's first block that is not a spacer, where the side stands. */
+  firstBlock: number;
   /** The side laid out alone. */
   sideAlone: DocumentNode;
   sideX: number;
   sideWidth: number;
-  sample: "short" | "long" | "other";
+  sample: Sample;
   /** The content and a marker after it, at the narrow width, on one very tall page. */
   measure: DocumentNode;
+  /** The offset of the baseline of what follows from its top. */
+  afterOffset: number;
   /** Where the block stands in the content of the document. */
   besideIndex: number;
 }
+
+type Sample = "short" | "long" | "ordinary" | "mixed";
 
 function generate(seed: number): Made {
   const next = random(seed);
@@ -141,7 +148,7 @@ function generate(seed: number): Made {
   const gap = pick([0, 4, 8, 12]);
   const sideX = MARGIN + bodyWidth - sideWidth;
 
-  const sample = pick(["short", "short", "long", "other"] as const);
+  const sample = pick(["short", "ordinary", "mixed", "mixed", "long"] as const);
   const labelWidth = pick([40, 50, 60]);
   const columns: Column[] = [
     { width: labelWidth },
@@ -179,19 +186,30 @@ function generate(seed: number): Made {
     });
 
   const content: Block[] = [];
+  /** An ordinary spacer, which the flow drops at the top of a page. */
+  const ordinarySpacer = (): Block => spacer(int(2, 30));
+  if (chance(0.25)) content.push(ordinarySpacer());
   if (sample === "short") {
-    if (chance(0.3)) content.push(heading(2, [phrase(2)]));
-    content.push(tableOf(int(5, 8), int(3, 14)));
+    // The host's short page: six short values, a heading after the block.
+    content.push(tableOf(6, int(3, 14)));
   } else if (sample === "long") {
-    content.push(tableOf(int(2, 6), int(300, 2000)));
+    // The host's long page: twelve values of 2,000 characters.
+    content.push(tableOf(12, 2000));
+  } else if (sample === "ordinary") {
+    if (chance(0.3)) content.push(heading(2, [phrase(2)]));
+    if (chance(0.2)) content.push(ordinarySpacer());
+    content.push(tableOf(int(5, 8), int(3, 14)));
   } else {
     for (let b = int(1, 4); b > 0; b -= 1) {
+      if (b < 4 && chance(0.2)) content.push(ordinarySpacer());
       const kind = next();
-      if (kind < 0.35) content.push(paragraph([long(int(10, 400))]));
-      else if (kind < 0.5)
+      if (kind < 0.3) content.push(paragraph([long(int(10, 400))]));
+      else if (kind < 0.42)
         content.push(heading(pick([1, 2] as const), [phrase(3)]));
-      else if (kind < 0.6) content.push(spacer(int(2, 30), { keep: true }));
-      else if (kind < 0.75)
+      else if (kind < 0.5) content.push(spacer(int(2, 30), { keep: true }));
+      else if (kind < 0.58) content.push(ordinarySpacer());
+      else if (kind < 0.66) content.push(tableOf(int(2, 6), int(300, 2000)));
+      else if (kind < 0.78)
         content.push(
           group(
             [paragraph([long(int(10, 120))]), paragraph([long(int(10, 120))])],
@@ -240,7 +258,8 @@ function generate(seed: number): Made {
     { length: pick([0, 0, 1, 3, 6, 10, 14, 18, 22, 26, 30]) },
     (_, i) => paragraph([`BEFORE${i + 1}`]),
   );
-  const after = paragraph(["AFTER"]);
+  const after =
+    sample === "short" ? heading(2, ["AFTER"]) : paragraph(["AFTER"]);
 
   const base = (
     blocks: Block[],
@@ -268,33 +287,51 @@ function generate(seed: number): Made {
       beside({ side, width: sideWidth, gap, content }),
       after,
     ]),
-    alone: (pageBreakBefore) =>
+    alone: (breakAt) =>
       base(
         [
           ...before,
-          ...(pageBreakBefore ? [pageBreak()] : []),
-          ...content,
+          ...(breakAt === undefined
+            ? content
+            : [
+                ...content.slice(0, breakAt),
+                pageBreak(),
+                ...content.slice(breakAt),
+              ]),
           after,
         ],
         MARGIN + sideWidth + gap,
       ),
+    firstBlock: Math.max(
+      0,
+      content.findIndex((b) => b.type !== "spacer"),
+    ),
     sideAlone: base([side], MARGIN, sideX),
     besideIndex: before.length,
-    measure: base([...content, after], MARGIN + sideWidth + gap, MARGIN, 14000),
+    // From the content's first block that is not a spacer: spacers before it stand in front of the block.
+    measure: base(
+      [
+        ...content.slice(
+          Math.max(
+            0,
+            content.findIndex((b) => b.type !== "spacer"),
+          ),
+        ),
+        after,
+      ],
+      MARGIN + sideWidth + gap,
+      MARGIN,
+      14000,
+    ),
+    afterOffset: sample === "short" ? HEADING_OFFSET : OFFSET,
     sideX,
     sideWidth,
     sample,
   };
 }
 
-/**
- * The block laid out by itself, and what the layout measured: the fragments it returns, the height of the content
- * as the layout counts it (a gap after a fragment counts only before another, ordinary spacers not at all) and
- * the height of the side.
- */
-const formOf = (
-  made: Made,
-): { fragments: Fragment[]; content: number; side: number } => {
+/** The fragments the block lays out by itself into, at the body's width. */
+const fragmentsOf = (made: Made): Fragment[] => {
   const doc = validateDocument(made.document);
   const ctx = {
     ...createLayoutContext(doc, book, { assets }),
@@ -302,26 +339,29 @@ const formOf = (
   };
   const block = doc.content[made.besideIndex]!;
   if (block.type !== "beside") throw new Error("not a beside block");
-  const bodyWidth = doc.page.width - 2 * MARGIN;
-  const narrow = bodyWidth - block.width - (block.gap ?? 0);
-  const inner = layoutBlocks(block.content, narrow, { ...ctx, path: "c" }, "c");
-  let next = 0;
-  let content = 0;
-  for (const fragment of inner) {
-    if (fragment.discardable) continue;
-    content = Math.max(content, next + fragment.height);
-    if (fragment.height > 0 || fragment.items.length > 0)
-      next += fragment.height + fragment.spaceAfter;
-  }
-  const side = stack(
-    layoutBlock(block.side, block.width, onOnePage({ ...ctx, path: "s" }, "s")),
-  ).height;
-  return {
-    fragments: layoutBlock(block, bodyWidth, { ...ctx, path: "b" }),
-    content,
-    side,
-  };
+  return layoutBlock(block, doc.page.width - 2 * MARGIN, { ...ctx, path: "b" });
 };
+
+/** The blocks of the block's content. */
+const contentOf = (made: Made): Block[] => {
+  const block = made.document.content[made.besideIndex]!;
+  if (block.type !== "beside") throw new Error("not a beside block");
+  return block.content;
+};
+const isOrdinarySpacer = (block: Block): boolean =>
+  block.type === "spacer" && !block.keep;
+/** Whether the content starts with an ordinary spacer. */
+const leadingSpacer = (made: Made): boolean =>
+  contentOf(made).length > 0 && isOrdinarySpacer(contentOf(made)[0]!);
+/** Whether an ordinary spacer stands after the content's first block that is not one. */
+const innerSpacer = (made: Made): boolean => {
+  const blocks = contentOf(made);
+  const start = blocks.findIndex((b) => !isOrdinarySpacer(b));
+  return start >= 0 && blocks.slice(start + 1).some(isOrdinarySpacer);
+};
+/** The side's frame, laid out alone. */
+const frameAloneOf = (made: Made): RectItem =>
+  rectsOf(lay(made.sideAlone).pages[0]!).find((r) => r.stroke !== undefined)!;
 
 const lay = (document: DocumentNode, options?: PaginateOptions): LaidOut => {
   const doc = validateDocument(document);
@@ -361,8 +401,8 @@ const signature = (laid: LaidOut): string =>
       : value,
   );
 
-/** The offset of a plain line's baseline from the top of its block, measured once. */
-const OFFSET = ((): number => {
+/** The offset of a line's baseline from the top of its block, measured once. */
+const offsetOf = (block: Block): number => {
   const laid = lay({
     meta: { title: "x", author: "x", lang: "en", creationDate: "2026-12-12" },
     page: {
@@ -371,10 +411,12 @@ const OFFSET = ((): number => {
       margins: { top: MARGIN, right: MARGIN, bottom: MARGIN, left: MARGIN },
     },
     style: STYLE as DocumentNode["style"],
-    content: [paragraph(["AFTER"])],
+    content: [block],
   });
   return textsOf(laid.pages[0]!)[0]!.baseline - MARGIN;
-})();
+};
+const OFFSET = offsetOf(paragraph(["AFTER"]));
+const HEADING_OFFSET = offsetOf(heading(2, ["AFTER"]));
 
 describe("beside, generated documents", () => {
   it(`checks ${DOCUMENTS} documents`, { timeout: 900_000 }, () => {
@@ -388,6 +430,8 @@ describe("beside, generated documents", () => {
       empty: 0,
       onePiece: 0,
       flowing: 0,
+      leadingSpacer: 0,
+      innerSpacer: 0,
     };
     for (let seed = 1; seed <= DOCUMENTS; seed += 1) {
       const made = generate(seed);
@@ -424,11 +468,15 @@ describe("beside, generated documents", () => {
         count.empty += 1;
         continue;
       }
-      let alone = lay(made.alone(false));
+      // When the side moves the block to the next page, the content stands as it would alone after a page break
+      // before its first block that is not a spacer (spacers before it stay where they fit), or, when those spacers
+      // do not fit either, before the whole content.
+      let alone = lay(made.alone());
       let variant = false;
       if (pageOf(alone, "content") !== first) {
         variant = true;
-        alone = lay(made.alone(true));
+        alone = lay(made.alone(made.firstBlock));
+        if (pageOf(alone, "content") !== first) alone = lay(made.alone(0));
         count.moved += 1;
       }
 
@@ -465,15 +513,34 @@ describe("beside, generated documents", () => {
       });
       if (pages.length > first + 1) count.continued += 1;
 
-      // The one-piece form is used if and only if the content is no taller than the side: one fragment holding
-      // both, against the content's own fragments with the first one carrying the side's reserve.
-      const form = formOf(made);
-      const onePiece = form.content <= form.side + EPSILON;
+      // The one-piece form is used if and only if the content is no taller than the side, both measured from what is
+      // laid out: the content from its first block that is not a spacer, alone at the narrow width on a page too tall
+      // to break (from the top of the body to the top of what follows), and the side's frame laid out alone. One
+      // piece: the leading spacers and one fragment holding both. Otherwise the content's own fragments, the first one
+      // that is not a spacer carrying the side's reserve.
+      const measured = lay(made.measure);
+      expect(measured.pages, say("measure on one page")).toHaveLength(1);
+      const contentHeight =
+        of(measured.pages[0]!, "after")[0]!.baseline -
+        made.afterOffset -
+        MARGIN;
+      const sideHeight = frameAloneOf(made).height;
+      const fragments = fragmentsOf(made);
+      const visible = fragments.filter((f) => !f.discardable && !f.keptSpacer);
+      const onePiece = contentHeight <= sideHeight + EPSILON;
+      const start = fragments.findIndex((f) => !f.discardable && !f.keptSpacer);
+      expect(
+        fragments.slice(0, start).every((f) => f.discardable || f.keptSpacer),
+        say("leading spacers stand before the side's fragment"),
+      ).toBe(true);
       if (onePiece) {
         count.onePiece += 1;
-        expect(form.fragments, say("one piece: one fragment")).toHaveLength(1);
         expect(
-          form.fragments[0]!.reserve,
+          fragments.slice(start),
+          say("one piece: one fragment after the leading spacers"),
+        ).toHaveLength(1);
+        expect(
+          visible[0]!.reserve,
           say("one piece: no reserve"),
         ).toBeUndefined();
         expect(
@@ -483,16 +550,18 @@ describe("beside, generated documents", () => {
       } else {
         count.flowing += 1;
         expect(
-          form.fragments[0]!.reserve,
+          visible[0]!.reserve ?? 0,
           say("flowing: the first fragment reserves the side"),
         ).toBeGreaterThan(0);
         expect(
-          near(form.fragments[0]!.reserve!, form.side),
+          near(visible[0]!.reserve!, sideHeight),
           say("flowing: the reserve is the side's height"),
         ).toBe(true);
       }
       if (made.sample === "long") count.longContent += 1;
       if (made.sample === "short") count.shortContent += 1;
+      if (leadingSpacer(made)) count.leadingSpacer += 1;
+      if (innerSpacer(made)) count.innerSpacer += 1;
 
       // The side: whole, once, on the first content page, nothing else in its column.
       const sideAlone = lay(made.sideAlone);
@@ -574,9 +643,10 @@ describe("beside, generated documents", () => {
       // What follows: where the narrow layout puts it, or below the side when the side is taller.
       const afterPage = pageOf(laid, "after");
       const afterAlone = pageOf(alone, "after");
-      const afterTop = of(pages[afterPage]!, "after")[0]!.baseline - OFFSET;
+      const afterTop =
+        of(pages[afterPage]!, "after")[0]!.baseline - made.afterOffset;
       const aloneTop =
-        of(alone.pages[afterAlone]!, "after")[0]!.baseline - OFFSET;
+        of(alone.pages[afterAlone]!, "after")[0]!.baseline - made.afterOffset;
       if (afterPage === afterAlone) {
         const expected =
           afterPage === first
@@ -624,6 +694,8 @@ describe("beside, generated documents", () => {
     expect(count.flowing).toBeGreaterThan(100);
     expect(count.longContent).toBeGreaterThan(100);
     expect(count.shortContent).toBeGreaterThan(100);
+    expect(count.leadingSpacer).toBeGreaterThan(100);
+    expect(count.innerSpacer).toBeGreaterThan(100);
   });
 });
 
