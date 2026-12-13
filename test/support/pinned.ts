@@ -13,8 +13,8 @@ export const unnamedText = (pdf: Uint8Array): string =>
 
 /**
  * The sha256 of a PDF without what names the version that wrote it (the producer and the file identifier), to
- * pin the bytes of a document across releases. The pinned bytes stay the same from one release to the next only
- * while the version string keeps its length: a longer one, such as 0.10.0, moves the offsets of the
- * cross-reference table and the length of the XMP metadata.
+ * pin the bytes of a document across releases. The pinned bytes hold only while the version string keeps its
+ * length: a longer one, such as 0.10.0, moves the offsets of the cross-reference table and the length of the
+ * XMP metadata. The tests therefore render as one fixed version of five characters (fixed-version.ts).
  */
 export const pinnedHash = (pdf: Uint8Array): string => createHash('sha256').update(unnamedText(pdf), 'latin1').digest('hex');

@@ -8,6 +8,8 @@ const config: ViteUserConfig = defineConfig({
     environment: 'node',
     globals: true,
     include: ['test/**/*.test.ts'],
+    // Every test renders as one fixed version, so that pinned bytes do not move with a release.
+    setupFiles: ['test/support/fixed-version.ts'],
   },
 });
 
