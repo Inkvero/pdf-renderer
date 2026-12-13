@@ -6,7 +6,7 @@
 // laid-out columns are compared with a model written from the rule alone (rounds of an equal share, no layout
 // code), and the properties of the rule are checked on the laid-out widths themselves: the autos together take the
 // room, none is wider than it wants, each that wants at most the final share has what it wants, the others have
-// the same width, and reversing the columns reverses the widths.
+// the same width, and a permutation of the columns permutes the widths (the reversal and three seeded shuffles).
 
 import { describe, expect, it } from 'vitest';
 import { FontBook } from '../src/fonts.ts';
@@ -96,9 +96,7 @@ function generate(seed: number): Generated {
   return { columns, naturals, inset, gutter: [0, 0, 4, 10][int(0, 3)]!, body: [200, 300, 420, 600][int(0, 3)]!, isGrid };
 }
 
-const blockOf = (g: Generated, reverse = false): Block => {
-  const order = g.columns.map((_, c) => c);
-  if (reverse) order.reverse();
+const blockOf = (g: Generated, order: number[]): Block => {
   const columns = order.map((c) => g.columns[c]!);
   // An empty box with a side inset of half the natural width: its natural width, and a rectangle as wide as its column.
   const first = order.map((c) => box([], { inset: { x: g.naturals[c]! / 2, y: 0 }, stroke: { width: 1, color: '#000000' } }));
@@ -119,9 +117,9 @@ const layOut = (block: Block, body: number): LaidOut => {
 };
 
 /** The width of each column, in column order, from the rectangles; `null` for a refusal. */
-const widthsOf = (g: Generated, reverse = false): number[] | null => {
+const widthsOf = (g: Generated, order: number[] = g.columns.map((_, c) => c)): number[] | null => {
   try {
-    const laid = layOut(blockOf(g, reverse), g.body);
+    const laid = layOut(blockOf(g, order), g.body);
     const rects = laid.pages.flatMap((page) => page.items.filter((i): i is RectItem => i.kind === 'rect'));
     return [...rects].sort((a, b) => a.x - b.x).map((r) => r.width + 2 * g.inset);
   } catch (error) {
@@ -193,9 +191,22 @@ describe('autoShrink: "fair", generated tables and grids against the model', () 
           if ('fr' in col && got[c]! > 2 * g.inset + TOLERANCE) fail(`fr column ${c + 1} has ${got[c]} though the autos do not fit`);
         });
       }
-      const reversed = widthsOf(g, true);
-      if (reversed === null) fail('refused when reversed');
-      else if (reversed.some((w, c) => Math.abs(w - got[got.length - 1 - c]!) > 1e-9)) fail('the widths depend on the order of the columns');
+      // Any order of the columns gives the same width to each column: the reversal and three seeded shuffles.
+      const next = random(seed * 7919 + 13);
+      const orders = [g.columns.map((_, c) => c).reverse()];
+      for (let k = 0; k < 3; k += 1) {
+        const order = g.columns.map((_, c) => c);
+        for (let i = order.length - 1; i > 0; i -= 1) {
+          const j = Math.floor(next() * (i + 1));
+          [order[i], order[j]] = [order[j]!, order[i]!];
+        }
+        orders.push(order);
+      }
+      for (const order of orders) {
+        const permuted = widthsOf(g, order);
+        if (permuted === null) fail(`refused with the columns in the order ${order.join(',')}`);
+        else if (permuted.some((w, i) => Math.abs(w - got[order[i]!]!) > 1e-9)) fail(`the widths depend on the order of the columns (${order.join(',')})`);
+      }
     }
     console.info(`autoShrink fair, generated: ${JSON.stringify(count)}`);
     expect(wrong.slice(0, 10)).toEqual([]);
