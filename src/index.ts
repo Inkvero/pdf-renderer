@@ -9,6 +9,7 @@ export { RenderError } from './errors.ts';
 export type { CharacterRefusal, RefusedFeature, RenderErrorCode } from './errors.ts';
 export { A4, mm } from './units.ts';
 export type {
+  AutoShrink,
   Band,
   Block,
   Column,
