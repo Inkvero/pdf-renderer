@@ -22,6 +22,8 @@ declare module 'fontkit' {
     directory: { tables: Record<string, unknown> };
     glyphForCodePoint(codePoint: number): Glyph;
     layout(text: string, features?: string[] | Record<string, boolean>): GlyphRun;
+    /** With an explicit OpenType script tag; the direction follows from the script. */
+    layout(text: string, features: string[] | undefined, script: string | undefined): GlyphRun;
     /** With an explicit OpenType script tag (or `undefined`: from the text) and direction. */
     layout(text: string, features: string[], script: string | undefined, language: undefined, direction: 'ltr' | 'rtl'): GlyphRun;
   }

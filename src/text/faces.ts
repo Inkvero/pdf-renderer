@@ -35,7 +35,8 @@ const noGlyph = (codePoint: number): boolean => codePoint === 0x0a || NEVER_DRAW
 /**
  * The scripts a fallback face may supply: the scripts this library lays out (Latin, Greek, Cyrillic), the
  * characters that belong to no script (symbols, punctuation, digits) and the marks that take the script of
- * their base. A piece of these is shaped as it would be among Latin text. A character of any other script
+ * their base. A piece of these is shaped as among the text around it: by its own letters, or, with none, with the
+ * script of its neighbours (`NeutralScripts`, `neutral-script.ts`). A character of any other script
  * is not: once cut out of its neighbours, the shaper lays the piece out by the rules of that script
  * (reordering, joining, decomposing), which this library does not support.
  */

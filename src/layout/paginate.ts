@@ -491,8 +491,9 @@ function resolveTokens(items: Item[], pageNumber: number, pageCount: number, boo
   if (lines.size === 0) return items;
 
   const out = [...items];
-  // As the runs were measured when the line was made: a run of a paragraph with right-to-left text with its shaping.
-  const widthOf = (item: TextItem, text: string): number => book.measure(item.face, text, item.size, item.features, item.shaping);
+  // As the runs were measured when the line was made: a run of a paragraph with right-to-left text with its shaping,
+  // a run without a script of its own with its script.
+  const widthOf = (item: TextItem, text: string): number => book.measure(item.face, text, item.size, item.features, item.shaping, item.script);
   for (const [line, indexes] of lines) {
     const runs = indexes.map((index) => out[index] as TextItem);
     const offset = (width: number): number =>

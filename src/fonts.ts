@@ -5,6 +5,7 @@ import * as fontkit from 'fontkit';
 import type { Font } from 'fontkit';
 import { refuseCharacter, RenderError } from './errors.ts';
 import { fontKey } from './font-key.ts';
+import type { NeutralScript } from './text/neutral-script.ts';
 import { shapeRun } from './text/shape.ts';
 
 /**
@@ -13,8 +14,11 @@ import { shapeRun } from './text/shape.ts';
  * always was.
  */
 export interface Shaping {
-  /** `hebr` or `arab`; absent, the script the shaper takes from the text itself. */
-  script?: 'hebr' | 'arab';
+  /**
+   * `hebr` or `arab`; for a piece without a script of its own, `latn`, `grek` or `cyrl`, that of the text around it
+   * (see `NeutralScripts`); absent, the script the shaper takes from the text itself.
+   */
+  script?: 'hebr' | 'arab' | NeutralScript;
   direction: 'ltr' | 'rtl';
   /** The embedding level of the piece (UAX #9): even left to right, odd right to left. */
   level: number;
@@ -431,9 +435,10 @@ export class FontBook {
 
   /**
    * Advance width in points, with kerning and standard ligatures; `features` are extra OpenType tags. With
-   * `shaping`, the piece is shaped with that script and direction (see `shape`).
+   * `shaping`, the piece is shaped with that script and direction (see `shape`). Without it, `script` shapes a
+   * piece that has no script of its own with the script of the text around it (`Run.script`).
    */
-  measure(face: Face, text: string, size: number, features: string[] = [], shaping?: Shaping): number {
+  measure(face: Face, text: string, size: number, features: string[] = [], shaping?: Shaping, script?: NeutralScript): number {
     const visible = shaping ? this.drawnText(text, shaping) : this.visibleText(text);
     if (visible === '') return 0;
     if (visible.length > MAX_SHAPED) {
@@ -445,8 +450,9 @@ export class FontBook {
       this.#faceIds.set(face, faceId);
     }
     // No part before the text holds a NUL (JSON escapes it), so the key names one measurement.
-    // A shaped piece has its shaping in the key; other text keeps the key it always had.
-    const shaped = shaping ? `\0${shaping.script ?? ''}\0${shaping.direction}` : '';
+    // A shaped piece has its shaping in the key, a piece with a script that script after a `=` (which begins no
+    // shaping); other text keeps the key it always had.
+    const shaped = shaping ? `\0${shaping.script ?? ''}\0${shaping.direction}` : script ? `\0=${script}` : '';
     const key = `${faceId}\0${Object.is(size, -0) ? '-0' : size}\0${JSON.stringify(features)}${shaped}\0${visible}`;
     const recent = this.#recent.get(key);
     if (recent !== undefined) return recent;
@@ -463,7 +469,11 @@ export class FontBook {
       });
     }
     const font = face._font as Font;
-    const run = shaping ? shapeRun(font, visible, features, shaping) : font.layout(visible, features.length > 0 ? features : undefined);
+    const run = shaping
+      ? shapeRun(font, visible, features, shaping)
+      : script
+        ? font.layout(visible, features.length > 0 ? features : undefined, script)
+        : font.layout(visible, features.length > 0 ? features : undefined);
     let units = 0;
     for (const position of run.positions) units += position.xAdvance;
     const width = (units / font.unitsPerEm) * size;

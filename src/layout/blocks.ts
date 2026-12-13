@@ -458,6 +458,7 @@ function layoutText(block: TextBlock, width: number, ctx: LayoutContext, inlines
         color: run.color,
         features: run.features,
         ...(run.shaping ? { shaping: run.shaping } : {}),
+        ...(run.script ? { script: run.script } : {}),
         ...(logical ? { logical } : {}),
         ...(run.token ? { token: run.token } : {}),
         ...(tokenLine ? { line: tokenLine } : {}),
