@@ -205,7 +205,7 @@ const note = paragraph(['Payment is due within 14 days.'], { size: 9, align: 'ri
 
 ### table
 
-`table({ columns, header?, rows, rules?, inset?, gutter?, keepLastRows?, splitRows? })`.
+`table({ columns, header?, rows, rules?, inset?, gutter?, keepLastRows?, splitRows?, autoShrink? })`.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -217,6 +217,7 @@ const note = paragraph(['Payment is due within 14 days.'], { size: 9, align: 'ri
 | `gutter` | number, 0 to 14,400 | `0` | Space between columns. |
 | `keepLastRows` | whole number, 0 to 1,000 | `0` | The last *n* rows go on one page together. |
 | `splitRows` | boolean | `false` | A row that does not fit the space left on a page continues on the next one, see below. |
+| `autoShrink` | `'proportional'` or `'fair'` | `'proportional'` | How `auto` columns that do not fit are narrowed, see "Column widths". |
 
 A column is one of `{ width: points }` (fixed, 0 to 14,400), `{ auto: true }` (as wide as its widest content), `{ auto: true, maxWidth: points }` (as wide as its widest content, but at most `maxWidth`, 0 to 14,400) or `{ fr: n }` (a share of the width that is left, `n` greater than 0 and at most 1,000), with an optional `align` (`left`, `right`, `center`) that becomes the default alignment of the text in its cells. `maxWidth` on a `width` or `fr` column is `DOCUMENT_INVALID` at `columns[i].maxWidth`; `{ maxWidth }` alone is refused at `columns[i]` (it needs exactly one of `width`, `fr` or `auto`), and `{ auto: false, maxWidth }` at `columns[i].auto`.
 
@@ -276,14 +277,14 @@ A number is checked as before ("must be a finite number", "must be from 0 to 144
 Column widths are worked out in this order:
 
 1. Fixed columns take their width. If they and the gutters are wider than the space available, the table is `LAYOUT_IMPOSSIBLE`.
-2. `auto` columns take the natural width of their widest cell (the longest line of its text, unbroken) plus the x inset on both sides, or their `maxWidth` when that is less. If the fixed and auto columns together need more than the space available, all auto columns shrink by the same factor, those with `maxWidth` included: each gets the width above times the space left by the fixed columns and gutters, divided by the sum of these widths.
+2. `auto` columns take the natural width of their widest cell (the longest line of its text, unbroken) plus the x inset on both sides, or their `maxWidth` when that is less. If the fixed and auto columns together need more than the space available, the table's `autoShrink` decides. `'proportional'` (the default): all auto columns shrink by the same factor, those with `maxWidth` included: each gets the width above times the space left by the fixed columns and gutters, divided by the sum of these widths. `'fair'`: a share is the space left by the fixed columns and gutters divided by the number of auto columns still to be placed; a column whose width above is at most the share keeps it and is placed, and its width comes off the space left; this repeats until no column is placed in a round, and the other columns each get the last share, all the same width. A column with `maxWidth` is never wider than it. With `'fair'`, a short value that cannot be broken (a date, an account number) keeps its width next to a long label, which wraps in the rest. Both rules leave the columns as they are when the auto columns fit; there is no `fr` width left when they do not. A column whose width is at most the x inset on both sides, with content, is `LAYOUT_IMPOSSIBLE` as before: many `auto` columns in little space can leave a share that small.
 3. `fr` columns share what is left in proportion to their `fr`. Without an `fr` column the table is only as wide as its columns.
 
 The natural width of a grid (in a cell of an `auto` column) counts a column with `maxWidth` at the smaller of its widest cell and `maxWidth`.
 
 The trap: an `auto` column that holds a long paragraph wants the whole paragraph on one line, so it takes all the space there is and an `fr` column beside it is left with nothing; the table then fails with "column *n* has no room for its content". Give a column that holds running text a fixed or `fr` width, or an `auto` column with `maxWidth`, and keep plain `auto` for short values such as dates and amounts. The same trap holds for a grid in a cell of an `auto` column: it takes its width from its content, so shorter content, or a column with `maxWidth` in it, makes the outer column give it less room when the outer auto columns shrink; it can then have narrower columns, or fail when its own fixed columns no longer fit. Give the outer column a fixed or `fr` width there. A line of a cell in an auto column with more than 20,000 UTF-16 code units is refused before it is measured.
 
-Content wider than its column (a long word in a narrow column, for example) is `LAYOUT_IMPOSSIBLE` with the path of the cell.
+Text wider than its column is cut between characters; content that cannot be cut (a checkbox square, an image, a line wider than the column) is `LAYOUT_IMPOSSIBLE` with the path of the cell.
 
 ```ts
 const prices = table({
@@ -300,7 +301,7 @@ const prices = table({
 
 ### grid
 
-`grid({ columns, cells, gutter?, rowGap? })`. Lays blocks out side by side, like a table without rules, padding, header or tags: the content of each cell is tagged as if it stood on its own. Columns work as for tables, and a grid needs at least one; `gutter` (default `0`, at most 14,400) is the space between columns. A row of `cells` may have fewer blocks than there are columns. Cells are aligned at the top. `rowGap` (default `0`, at most 14,400) is the space between adjacent rows: none before the first row or after the last, and also between rows of height 0, as with `rowGap` on choices. The gaps count in the grid's height (a grid in a table cell makes its row taller by them, and a group kept together counts them) but not in its width. A grid never splits across pages, so a gap never meets a page break; a grid taller than the page body, gaps included, is `LAYOUT_IMPOSSIBLE`. A table has no `rowGap`: its rules run the height of each row, so space between rows would break them; its `inset` gives the rows room instead. Cells may not hold tables, sections, page breaks or placed blocks.
+`grid({ columns, cells, gutter?, rowGap?, autoShrink? })`. Lays blocks out side by side, like a table without rules, padding, header or tags: the content of each cell is tagged as if it stood on its own. Columns work as for tables, and a grid needs at least one; `gutter` (default `0`, at most 14,400) is the space between columns. `autoShrink` (`'proportional'` or `'fair'`, default `'proportional'`) is the table's option of the same name, see "Column widths"; a grid in a cell sets its own. A row of `cells` may have fewer blocks than there are columns. Cells are aligned at the top. `rowGap` (default `0`, at most 14,400) is the space between adjacent rows: none before the first row or after the last, and also between rows of height 0, as with `rowGap` on choices. The gaps count in the grid's height (a grid in a table cell makes its row taller by them, and a group kept together counts them) but not in its width. A grid never splits across pages, so a gap never meets a page break; a grid taller than the page body, gaps included, is `LAYOUT_IMPOSSIBLE`. A table has no `rowGap`: its rules run the height of each row, so space between rows would break them; its `inset` gives the rows room instead. Cells may not hold tables, sections, page breaks or placed blocks.
 
 ```ts
 const signatures = grid({
