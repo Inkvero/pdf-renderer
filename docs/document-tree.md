@@ -535,7 +535,7 @@ const details = beside({
       rows: values.map(({ label, value, note }) => [
         paragraph([label], { weight: 600 }),
         group([
-          paragraph([value], { lineHeight: 6.5, spaceAfter: 0.36 }),
+          paragraph([value], { lineHeight: 6.5, spaceAfter: 0.3638 }),
           paragraph([{ text: note, color: '#666666' }], { size: 9, lineHeight: 6.5 }),
         ]),
       ]),
@@ -544,7 +544,7 @@ const details = beside({
 });
 ```
 
-With Inter at 10 pt and a 9 pt note, `spaceAfter: 0.36` makes the baseline of the note 6.5 pt below the value's. The offset depends on the font: the 9 pt line sits higher in its line box than the 10 pt one by half the difference of ascent less descent (0.364 pt for Inter), and the value's `spaceAfter` is where it is folded in.
+With Inter at 10 pt and a 9 pt note, `spaceAfter: 0.3638` puts the baseline of the note 6.50 pt below the value's (0.36 gives 6.496). The offset depends on the font: the 9 pt line sits higher in its line box than the 10 pt one by half the difference of ascent less descent (0.364 pt for Inter), and the value's `spaceAfter` is where it is folded in.
 
 ### pageBreak
 
