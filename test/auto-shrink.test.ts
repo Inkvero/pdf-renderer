@@ -300,4 +300,23 @@ describe('autoShrink: "fair", cost', () => {
     console.info(`1,000 auto columns, 'fair': ${best.toFixed(2)} ms (best of 5)`);
     expect(best).toBeLessThan(50);
   });
+
+  it('lays out a table of 1,000 auto columns that do not fit in under 50 ms', () => {
+    const count = 1000;
+    const naturals = Array.from({ length: count }, (_, c) => 10 + ((c * 37) % 90));
+    const block = build({ columns: autos(count), naturals, autoShrink: 'fair' });
+    const first = lay([block], 5000);
+    // Every column is drawn, and together they fill the room.
+    const { inner } = probeOf(first);
+    expect(inner).toHaveLength(count);
+    expect(inner.reduce((a, b) => a + b, 0)).toBeCloseTo(5000, 6);
+    let best = Infinity;
+    for (let i = 0; i < 5; i += 1) {
+      const started = performance.now();
+      lay([block], 5000);
+      best = Math.min(best, performance.now() - started);
+    }
+    console.info(`a table of 1,000 auto columns, 'fair', laid out: ${best.toFixed(2)} ms (best of 5)`);
+    expect(best).toBeLessThan(50);
+  });
 });
