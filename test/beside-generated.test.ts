@@ -28,7 +28,15 @@ import {
   spacer,
   table,
 } from "../src/index.ts";
-import { createLayoutContext } from "../src/layout/blocks.ts";
+import {
+  createLayoutContext,
+  layoutBlock,
+  layoutBlocks,
+  onOnePage,
+  stack,
+} from "../src/layout/blocks.ts";
+import type { Fragment } from "../src/layout/blocks.ts";
+import { EPSILON } from "../src/units.ts";
 import type { Item, LaidOut, Page } from "../src/layout/items.ts";
 import { paginate } from "../src/layout/paginate.ts";
 import type { PaginateOptions } from "../src/layout/paginate.ts";
@@ -103,6 +111,8 @@ interface Made {
   sample: "short" | "long" | "other";
   /** The content and a marker after it, at the narrow width, on one very tall page. */
   measure: DocumentNode;
+  /** Where the block stands in the content of the document. */
+  besideIndex: number;
 }
 
 function generate(seed: number): Made {
@@ -269,6 +279,7 @@ function generate(seed: number): Made {
         MARGIN + sideWidth + gap,
       ),
     sideAlone: base([side], MARGIN, sideX),
+    besideIndex: before.length,
     measure: base([...content, after], MARGIN + sideWidth + gap, MARGIN, 14000),
     sideX,
     sideWidth,
@@ -276,10 +287,40 @@ function generate(seed: number): Made {
   };
 }
 
-/** The side's frame height, laid out alone. */
-const frameHeightOf = (made: Made): number => {
-  const alone = lay(made.sideAlone);
-  return rectsOf(alone.pages[0]!).find((r) => r.stroke !== undefined)!.height;
+/**
+ * The block laid out by itself, and what the layout measured: the fragments it returns, the height of the content
+ * as the layout counts it (a gap after a fragment counts only before another, ordinary spacers not at all) and
+ * the height of the side.
+ */
+const formOf = (
+  made: Made,
+): { fragments: Fragment[]; content: number; side: number } => {
+  const doc = validateDocument(made.document);
+  const ctx = {
+    ...createLayoutContext(doc, book, { assets }),
+    pageBody: doc.page.height - 2 * MARGIN,
+  };
+  const block = doc.content[made.besideIndex]!;
+  if (block.type !== "beside") throw new Error("not a beside block");
+  const bodyWidth = doc.page.width - 2 * MARGIN;
+  const narrow = bodyWidth - block.width - (block.gap ?? 0);
+  const inner = layoutBlocks(block.content, narrow, { ...ctx, path: "c" }, "c");
+  let next = 0;
+  let content = 0;
+  for (const fragment of inner) {
+    if (fragment.discardable) continue;
+    content = Math.max(content, next + fragment.height);
+    if (fragment.height > 0 || fragment.items.length > 0)
+      next += fragment.height + fragment.spaceAfter;
+  }
+  const side = stack(
+    layoutBlock(block.side, block.width, onOnePage({ ...ctx, path: "s" }, "s")),
+  ).height;
+  return {
+    fragments: layoutBlock(block, bodyWidth, { ...ctx, path: "b" }),
+    content,
+    side,
+  };
 };
 
 const lay = (document: DocumentNode, options?: PaginateOptions): LaidOut => {
@@ -424,25 +465,32 @@ describe("beside, generated documents", () => {
       });
       if (pages.length > first + 1) count.continued += 1;
 
-      // The one-piece form is used exactly when the content is no taller than the side: the content measured alone
-      // at the narrow width on a page of its own, against the side's height. In the one-piece form the content
-      // stands whole on one page; a content that runs over pages is taller than the side.
-      const measured = lay(made.measure);
-      const contentHeight =
-        of(measured.pages[0]!, "after")[0]!.baseline - OFFSET - MARGIN;
-      const sideHeight = frameHeightOf(made);
-      if (pages.slice(first + 1).some((page) => of(page, "content").length > 0))
-        expect(
-          contentHeight,
-          say("content over pages is taller than the side"),
-        ).toBeGreaterThan(sideHeight - 1e-6);
-      if (contentHeight <= sideHeight - 1e-6) {
+      // The one-piece form is used if and only if the content is no taller than the side: one fragment holding
+      // both, against the content's own fragments with the first one carrying the side's reserve.
+      const form = formOf(made);
+      const onePiece = form.content <= form.side + EPSILON;
+      if (onePiece) {
         count.onePiece += 1;
+        expect(form.fragments, say("one piece: one fragment")).toHaveLength(1);
+        expect(
+          form.fragments[0]!.reserve,
+          say("one piece: no reserve"),
+        ).toBeUndefined();
         expect(
           pages.slice(first + 1).flatMap((page) => of(page, "content")),
           say("one piece: content whole on the side's page"),
         ).toHaveLength(0);
-      } else count.flowing += 1;
+      } else {
+        count.flowing += 1;
+        expect(
+          form.fragments[0]!.reserve,
+          say("flowing: the first fragment reserves the side"),
+        ).toBeGreaterThan(0);
+        expect(
+          near(form.fragments[0]!.reserve!, form.side),
+          say("flowing: the reserve is the side's height"),
+        ).toBe(true);
+      }
       if (made.sample === "long") count.longContent += 1;
       if (made.sample === "short") count.shortContent += 1;
 
