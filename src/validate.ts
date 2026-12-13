@@ -592,9 +592,10 @@ function checkDocument(input: unknown, enclosing: Enclosing): void {
   }
 
   // The document style, with a font: every text falls back to it.
-  const style = object(required(doc, 'style', ''), 'style', PARAGRAPH_KEYS);
+  const style = object(required(doc, 'style', ''), 'style', [...PARAGRAPH_KEYS, 'leading']);
   str(required(style, 'font', 'style'), 'style.font', true);
   paragraphStyle(style, 'style');
+  optional(style, 'leading', 'style', (v, p) => oneOf(v, p, ['around', 'between']));
 
   blocks(required(doc, 'content', ''), 'content', enclosing, false);
 }
