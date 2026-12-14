@@ -546,7 +546,7 @@ const details = beside({
 
 Limits of the width:
 
-- **A part wider than its column is refused.** As in table and grid cells, content or a side that is wider than its column is `LAYOUT_IMPOSSIBLE` ('the content beside a block is wider than its column', 'the side of a beside block is wider than its column'), with the path of the part, instead of being drawn over the other column or past the body.
+- **A part wider than its column is refused.** As in table and grid cells, content or a side that is wider than its column, whatever its alignment, is `LAYOUT_IMPOSSIBLE` ('the content beside a block is wider than its column', 'the side of a beside block is wider than its column'), with the path of the part, instead of being drawn over the other column or past the body.
 - **Strokes and ink.** The stroke of a frame lies half its width outside the column (stroke width / 2), so a frame that fills its column reaches that far past it. The ink of a glyph may overhang the column slightly, by less than a point. No figure beyond stroke width / 2 is promised.
 
 ### pageBreak
