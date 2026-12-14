@@ -164,23 +164,42 @@ export function columnGeometry(
 
 /** The right edge of what an item draws. */
 export function rightEdge(item: Item | Shape, book: FontBook): number {
+  return extent(item, book).maxX;
+}
+
+/** The left and right edges of what an item draws: text by its advance, shapes by their box. */
+export function extent(item: Item | Shape, book: FontBook): { minX: number; maxX: number } {
   switch (item.kind) {
     case 'text':
-      return item.x + book.measure(item.face, item.text, item.size, item.features, item.shaping, item.script);
+      return { minX: item.x, maxX: item.x + book.measure(item.face, item.text, item.size, item.features, item.shaping, item.script) };
     case 'rect':
     case 'png':
-      return item.x + item.width;
+      return { minX: item.x, maxX: item.x + item.width };
     case 'line':
-      return Math.max(item.x1, item.x2);
+      return { minX: Math.min(item.x1, item.x2), maxX: Math.max(item.x1, item.x2) };
     case 'path': {
       // What is drawn lies inside the path widened by half its stroke, and inside every clip path.
-      const right = (d: string): number => pathBounds(d, item.transform)?.maxX ?? -Infinity;
+      const bounds = (d: string): { minX: number; maxX: number } => {
+        const box = pathBounds(d, item.transform);
+        return box ? { minX: box.minX, maxX: box.maxX } : { minX: Infinity, maxX: -Infinity };
+      };
       const [a = 1, b = 0, c = 0, d = 1] = item.transform;
       const half = item.stroke ? (item.stroke.width * Math.max(Math.hypot(a, b), Math.hypot(c, d))) / 2 : 0;
-      return Math.min(right(item.d) + half, ...(item.clip ?? []).map((clip) => right(clip.d)));
+      const own = bounds(item.d);
+      const clips = (item.clip ?? []).map((clip) => bounds(clip.d));
+      return {
+        minX: Math.max(own.minX - half, ...clips.map((clip) => clip.minX)),
+        maxX: Math.min(own.maxX + half, ...clips.map((clip) => clip.maxX)),
+      };
     }
     case 'group':
-      return item.items.reduce((edge, shape) => Math.max(edge, rightEdge(shape, book)), -Infinity);
+      return item.items.reduce(
+        (edges, shape) => {
+          const { minX, maxX } = extent(shape, book);
+          return { minX: Math.min(edges.minX, minX), maxX: Math.max(edges.maxX, maxX) };
+        },
+        { minX: Infinity, maxX: -Infinity },
+      );
   }
 }
 

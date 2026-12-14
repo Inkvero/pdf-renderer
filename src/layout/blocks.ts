@@ -17,7 +17,7 @@ import type { Item, ResolvedAssets, Shape, TagNode, TagRef, TagType, TokenLine }
 import { documentStyle, resolveStyle, spaceAfterOf, toPoints } from './style.ts';
 import type { ResolvedStyle } from './style.ts';
 import type { TokenReserve } from './page-tokens.ts';
-import { CELL_SLACK, gridNaturalWidth, layoutGrid, layoutTable, rightEdge } from './table.ts';
+import { CELL_SLACK, extent, gridNaturalWidth, layoutGrid, layoutTable } from './table.ts';
 
 /**
  * A piece of a block that pagination places as a whole: a line of a paragraph, a table row, an image.
@@ -760,6 +760,21 @@ function layoutSection(block: Extract<Block, { type: 'section' }>, width: number
 }
 
 /**
+ * Refuses a part of a beside block whose items leave its column, `width` wide from 0, on either side by more than
+ * `CELL_SLACK`: a glyph or shape wider than its column would be drawn over the other column or past the body, at the
+ * right or, aligned right or centred or set right to left, at the left.
+ */
+function checkColumn(items: readonly Item[], width: number, ctx: LayoutContext, message: string, path: string): void {
+  for (const item of items) {
+    ctx.checkpoint();
+    const { minX, maxX } = extent(item, ctx.book);
+    if (minX < -CELL_SLACK || maxX > width + CELL_SLACK) {
+      throw new RenderError('LAYOUT_IMPOSSIBLE', message, { path });
+    }
+  }
+}
+
+/**
  * Content at the left in the width the side and the gap leave, paginated like the body, and the side laid out whole
  * at the right, drawn at the top of the content's first fragment that is not a spacer.
  *
@@ -794,21 +809,10 @@ function layoutBeside(block: Extract<Block, { type: 'beside' }>, width: number, 
   if (ctx.pageBody !== undefined && side.height > ctx.pageBody + EPSILON) {
     throw new RenderError('LAYOUT_IMPOSSIBLE', 'a part of the content is taller than the page body', { path: sidePath });
   }
-  // As in a table cell: a glyph or shape wider than its column would be drawn over the other column or past the body.
   for (const fragment of fragments) {
-    for (const item of fragment.items) {
-      ctx.checkpoint();
-      if (rightEdge(item, ctx.book) > narrow + CELL_SLACK) {
-        throw new RenderError('LAYOUT_IMPOSSIBLE', 'the content beside a block is wider than its column', { path: fragment.path });
-      }
-    }
+    checkColumn(fragment.items, narrow, ctx, 'the content beside a block is wider than its column', fragment.path);
   }
-  for (const item of side.items) {
-    ctx.checkpoint();
-    if (rightEdge(item, ctx.book) > block.width + CELL_SLACK) {
-      throw new RenderError('LAYOUT_IMPOSSIBLE', 'the side of a beside block is wider than its column', { path: sidePath });
-    }
-  }
+  checkColumn(side.items, block.width, ctx, 'the side of a beside block is wider than its column', sidePath);
   const sideItems = side.items.map((item) => translate(item, narrow + gap, 0));
   const spaceAfter = spaceAfterOf(ctx.style);
 
