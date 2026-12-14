@@ -15,7 +15,8 @@
 //       pieces of line breaking and the drawn pieces) is recorded and must hold such a character, but for a
 //       single code point, which the library measures on its own for an estimate.
 // (b) The bytes, or the error, of every document pinned as one digest per batch of documents, as laid out
-//     by 0.9.0, and the fixture and the examples pinned one by one (see `PINNED_EXAMPLES`).
+//     by 0.9.0 (but for lines with a character from a fallback font, re-pinned after such a line took the metrics of
+//     the font of its text), and the fixture and the examples pinned one by one (see `PINNED_EXAMPLES`).
 
 import { createHash } from 'node:crypto';
 import { LineBreaker } from 'linebreak';
@@ -653,7 +654,7 @@ describe('documents with a letter in every piece', () => {
     expect(got).toEqual(PINNED_EXAMPLES);
   });
 
-  it(`render ${DOCUMENTS} documents, each piece with a letter, to the bytes of 0.9.0`, { timeout: 1_800_000 }, async () => {
+  it(`render ${DOCUMENTS} documents, each piece with a letter, to their pinned bytes`, { timeout: 1_800_000 }, async () => {
     const { digests, count, errors, unexpected, started } = await generated();
     console.info(`letters in every piece, generated: ${JSON.stringify(count)} in ${Math.round((performance.now() - started) / 1000)} s`);
     console.info(`errors: ${JSON.stringify([...errors].map(([code, n]) => [code.slice(0, 30), n]))}`);
@@ -662,7 +663,7 @@ describe('documents with a letter in every piece', () => {
     expect(count.rendered + count.spaced).toBeGreaterThanOrEqual(1000);
     expect(count.rightToLeft).toBeGreaterThan(50);
     expect(count.withFallback).toBeGreaterThan(DOCUMENTS / 2);
-    // The documents with a space after a fallback character are the other test's; all the others are as in 0.9.0.
+    // The documents with a space after a fallback character are the other test's; all the others are as in 0.9.0, but for lines with a fallback character (see PINNED).
     expect(count.spaced).toBeGreaterThan(500);
     expect(count.rendered + count.failed + count.excluded + count.spaced).toBe(DOCUMENTS);
     expect(digests).toEqual(PINNED);
