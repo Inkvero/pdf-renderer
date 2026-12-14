@@ -53,6 +53,30 @@ describe("beside, a glyph wider than its column", () => {
     expect(e.details.path).toBe("content[0].side");
   });
 
+  it("refuses ordinary text in a content column left with only a sliver", async () => {
+    // Side and gap take nearly the whole 320 pt body: 0.004 to 5 pt remain, far less than any glyph.
+    for (const sliver of [0.004, 0.01, 0.5, 2, 5]) {
+      const e = await refusal([
+        beside({
+          side: paragraph(["S0"]),
+          width: 300 - sliver,
+          gap: 20,
+          content: [paragraph(["C0 C1 C2 and ordinary text"])],
+        }),
+      ]);
+      expect(e.code, `sliver ${sliver}`).toBe("LAYOUT_IMPOSSIBLE");
+    }
+  });
+
+  it("refuses ordinary text in the side's column when the side is a sliver", async () => {
+    for (const sliver of [0.5, 2, 5]) {
+      const e = await refusal([
+        beside({ side: paragraph(["S0 side"]), width: sliver, gap: 10, content: [paragraph(["C0 C1 C2"])] }),
+      ]);
+      expect(e.code, `sliver ${sliver}`).toBe("LAYOUT_IMPOSSIBLE");
+    }
+  });
+
   it("renders the same glyphs where they fit", async () => {
     const { pdf } = await render(
       documentOf([
