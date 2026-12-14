@@ -38,6 +38,7 @@ import {
   layoutBlocks,
 } from "../src/layout/blocks.ts";
 import type { Fragment } from "../src/layout/blocks.ts";
+import { CELL_SLACK } from "../src/layout/table.ts";
 import { EPSILON } from "../src/units.ts";
 import type { Item, LaidOut, Page } from "../src/layout/items.ts";
 import { paginate } from "../src/layout/paginate.ts";
@@ -168,7 +169,7 @@ function generate(seed: number): Made {
   const valueCell = (chars: number): Block => {
     const value = paragraph([long(chars)]);
     if (!chance(0.5)) return value;
-    // The host-like cell: the value, then a smaller grey note, the value's space after setting the distance.
+    // A value cell: the value, then a smaller grey note, the value's space after setting the distance.
     return group([
       paragraph([long(chars)], { spaceAfter: pick([0, 2, 4]) }),
       paragraph([{ text: phrase(4), color: "#666666" }], { size: 9 }),
@@ -201,10 +202,10 @@ function generate(seed: number): Made {
   const ordinarySpacer = (): Block => spacer(int(2, 30));
   if (chance(0.25)) content.push(ordinarySpacer());
   if (sample === "short") {
-    // The host's short page: six short values, a heading after the block.
+    // A short page: six short values, a heading after the block.
     content.push(tableOf(6, int(3, 14)));
   } else if (sample === "long") {
-    // The host's long page: twelve values of 2,000 characters.
+    // A long page: twelve values of 2,000 characters.
     content.push(tableOf(12, 2000));
   } else if (sample === "ordinary") {
     if (chance(0.3)) content.push(heading(2, [phrase(2)]));
@@ -811,6 +812,42 @@ describe("beside, generated documents", () => {
           ).toBeLessThanOrEqual(bottom + TOLERANCE);
         }
       });
+      // Every glyph's advance box lies inside its own column and the body: the content's left of the side's column
+      // (less the gap), the side's inside its column. So no glyph of the content overlaps the side.
+      {
+        const block = made.document.content[made.besideIndex]!;
+        const gap = block.type === "beside" ? (block.gap ?? 0) : 0;
+        const bodyRight = made.document.page.width - MARGIN;
+        const contentRight = made.sideX - gap;
+        pages.forEach((page, index) => {
+          for (const t of textsOf(page)) {
+            const kind = kindOf(t);
+            if (kind !== "content" && kind !== "side") continue;
+            const [from, to] =
+              kind === "side"
+                ? [made.sideX, bodyRight]
+                : [MARGIN, contentRight];
+            // An item that ends two sizes or more short of its column's edge, and starts inside it, has every glyph
+            // inside. Only the others are measured, and only at their two ends: the first glyph's advance box and the
+            // last one's, each as the difference of two prefixes (a glyph wider than its column overflows there).
+            const whole = book.measure(t.face, t.text, t.size, t.features, t.shaping, t.script);
+            if (t.x >= from && t.x + whole <= to - 2 * t.size && t.x + whole <= bodyRight - 2 * t.size) continue;
+            const glyphs = [...t.text];
+            const last = glyphs.length - 1;
+            const firstWidth = book.measure(t.face, glyphs[0]!, t.size, t.features, t.shaping, t.script);
+            const lastStart = book.measure(t.face, glyphs.slice(0, last).join(""), t.size, t.features, t.shaping, t.script);
+            for (const [g, left, right] of [
+              [0, t.x, t.x + firstWidth],
+              [last, t.x + lastStart, t.x + whole],
+            ] as const) {
+              if (right > to + CELL_SLACK || left < from - CELL_SLACK || right > bodyRight + CELL_SLACK)
+                expect.fail(
+                  say(`glyph ${g} of "${t.text}" on page ${index + 1} spans ${left} to ${right}, column ${from} to ${to}`),
+                );
+            }
+          }
+        });
+      }
       // The content (not the side) does not stand over the side's frame on its page, whatever its x.
       for (const t of of(pages[first]!, "content"))
         expect(t.x < made.sideX, say("content left of the side")).toBe(true);
