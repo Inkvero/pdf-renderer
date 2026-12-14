@@ -17,10 +17,11 @@ import { pinnedHash } from './support/pinned.ts';
 
 /**
  * The pinned bytes of the two forms, as 0.5.0 wrote them before fonts were kept; the long one with
- * a piece without letters shaped with the script of the text around it.
+ * a piece without letters shaped with the script of the text around it, and with a line holding only a character
+ * from a fallback font placed by the metrics of the font of its text.
  */
 const ONE_PAGE = '5f20de7cbf7b4fd8af460aee15be7f42a344cd7c4ade0a5cff650d87b177e944';
-const LONG = 'db5c2725684f9cefe5c3042555146e009d341a16e548165445d60f4d033f2741';
+const LONG = 'c84ec21046bd34f65172bac59598bc9f581edaeccd79c347985f73c44cbc9892';
 
 const run = async (document: DocumentNode, options: RenderOptions): Promise<string> => pinnedHash((await render(document, options)).pdf);
 
