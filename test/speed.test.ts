@@ -726,9 +726,10 @@ describe('the cost of choices', () => {
     console.log(`100 choices of 200 characters: ${JSON.stringify(withChoices)}, as paragraphs ${JSON.stringify(plain)} shaped`);
     expect(plain.calls).toBeGreaterThan(0);
     // Above the paragraphs, which are only laid out: each label here wraps, so it is measured whole once to
-    // find that it does not fit, then laid out in pieces. Neither shapes its text again when it is drawn: the
-    // writer draws the runs the layout shaped, so that measurement weighs more than when both shaped the drawn
-    // text a second time.
+    // find that it does not fit, then laid out in pieces. Before the writer drew the runs the layout shaped,
+    // both documents also counted its shaping of the same drawn labels, about 20,000 characters each, which
+    // diluted the ratio. In layout-only terms the old bound of 1.5 allowed about 1.8; the measured
+    // layout-only ratio is 1.61, so 1.7 is the stricter of the two.
     expect(withChoices.chars).toBeLessThanOrEqual(plain.chars * 1.7);
     expect(withChoices.calls).toBeLessThanOrEqual(plain.calls * 1.5);
   });
