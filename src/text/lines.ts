@@ -626,6 +626,9 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
       opts.natural && stop - pos > MAX_LINE
         ? makeLine({ pieces: [], width: chunkedWidth(pos, stop) }, maxWidth, opts)
         : makeLine(place(pos, end, hyphen), maxWidth, opts);
+    // The writer draws the glyphs just shaped for the runs of a line that is drawn (not one only measured for its
+    // natural width). A page token gets other digits, and a run with a shaping is shaped when it is drawn.
+    if (!opts.natural) for (const run of line.runs) if (!run.token && !run.shaping) book.keepForDrawing(run.face, run.text, run.size, run.features, run.script);
     // The one place that knows how the line ends: whether a hyphen was added, or which characters were
     // left out between the content and the break.
     if (line.runs.length > 0) {

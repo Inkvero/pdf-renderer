@@ -463,9 +463,6 @@ function layoutText(block: TextBlock, width: number, ctx: LayoutContext, inlines
       // Exactly the text that is drawn; a page token may show any digits.
       book.assertGlyphs(run.face, run.token ? DIGITS + run.text.slice(3) : run.shaping ? book.checkedText(run.text, run.shaping) : run.text);
       ctx.charge(1);
-      // The writer draws the glyphs the line breaking shaped for this text, instead of shaping it again. A page token
-      // gets other digits, and a run with a shaping is shaped when it is drawn.
-      if (!run.token && !run.shaping) book.keepForDrawing(run.face, run.text, run.size, run.features, run.script);
       items.push({
         kind: 'text',
         x: run.x,

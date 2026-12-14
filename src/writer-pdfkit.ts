@@ -243,12 +243,17 @@ interface LayoutFont {
 export type KeptRuns = Pick<FontBook, 'keptRun'>;
 
 /**
- * A copy of a kept run as fontkit gives one for pdfkit to scale in place: the same glyphs, positions of its own,
- * and the advance width read from them, as fontkit's run reads it.
+ * A copy of a kept run as fontkit gives one for pdfkit to scale in place: the same glyphs, positions of its own
+ * with fontkit's four fields and their values, and the advance width read from them, as fontkit's run reads it.
  */
 const copyOf = (kept: KeptRun): { glyphs: KeptRun['glyphs'][number][]; positions: Record<string, number>[]; readonly advanceWidth: number } => ({
   glyphs: kept.glyphs.slice(),
-  positions: kept.positions.map((position) => ({ ...position })),
+  positions: kept.glyphs.map((_, i) => ({
+    xAdvance: kept.positions[i * 4]!,
+    yAdvance: kept.positions[i * 4 + 1]!,
+    xOffset: kept.positions[i * 4 + 2]!,
+    yOffset: kept.positions[i * 4 + 3]!,
+  })),
   get advanceWidth(): number {
     let width = 0;
     for (const position of this.positions) width += position.xAdvance!;
@@ -308,8 +313,8 @@ export class LayoutMemory {
   private nextScript: NeutralScript | undefined;
   /** The glyph ids and the advance (in thousandths of the font size) of the last run shaped with a shaping or a script. */
   last: { glyphs: number[]; advance: number } | undefined;
-  /** The runs the layout kept for the texts drawn; without them every text is shaped here. */
-  private readonly runs: KeptRuns | undefined;
+  /** The runs the layout kept for the texts drawn, until `clear`; without them every text is shaped here. */
+  private runs: KeptRuns | undefined;
   /** The font, face and size of the text drawn next, set by `install`: where its kept run is looked for. */
   private drawing: { font: object; face: Face; size: number } | undefined;
 
@@ -404,13 +409,14 @@ export class LayoutMemory {
     });
   }
 
-  /** Puts every font back and forgets every layout. */
+  /** Puts every font back, forgets every layout and lets go of the kept runs. */
   clear(): void {
     for (const restore of this.installed.values()) restore();
     this.installed.clear();
     this.wrapped.clear();
     this.next = undefined;
     this.drawing = undefined;
+    this.runs = undefined;
   }
 }
 
@@ -625,8 +631,11 @@ export class PdfkitWriter implements Writer {
       },
     };
     // Every stream is compressed by the pinned deflate, not by the zlib of the Node.js build, and the pixels
-    // of an image in pieces with a checkpoint between them (see pdfkit-document.ts).
-    const doc = new DeflatingDocument(options, () => this.guard?.checkpoint());
+    // of an image in pieces with a checkpoint between them (see pdfkit-document.ts). The document stays
+    // reachable for a moment after the render ends (its stream is still ending), so nothing it holds may lead
+    // to the writer and through it to the runs of the render: its callbacks hold the guard alone.
+    const { guard } = this;
+    const doc = new DeflatingDocument(options, () => guard?.checkpoint());
 
     // pdfkit writes the creation date to the XMP packet but not the modification date, which /Info
     // has: PDF/A wants the two to agree, so the packet gets the same date.
@@ -663,7 +672,8 @@ export class PdfkitWriter implements Writer {
   }
 
   private async draw(doc: PDFDocument, laidOut: LaidOut): Promise<void> {
-    const checkpoint = (): void => this.guard?.checkpoint();
+    const { guard } = this;
+    const checkpoint = (): void => guard?.checkpoint();
 
     // Each face once, in order of first use.
     const faces = new Map<string, Face>();

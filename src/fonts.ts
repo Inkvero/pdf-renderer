@@ -32,12 +32,14 @@ export interface ShapedRun {
 
 /**
  * The glyphs and positions, in font units, that the shaper gave for a text the layout measured and the writer
- * draws (see `FontBook.keptRun`). Never changed: the writer draws a copy.
+ * draws (see `FontBook.keptRun`). The positions are four numbers a glyph in turn, `xAdvance`, `yAdvance`, `xOffset`
+ * and `yOffset`, each exactly as the shaper gave it: an array of numbers takes less memory than an object a glyph.
+ * Never changed: the writer draws a copy.
  * @internal
  */
 export interface KeptRun {
   readonly glyphs: readonly Glyph[];
-  readonly positions: readonly GlyphRun['positions'][number][];
+  readonly positions: readonly number[];
 }
 
 export interface FontInput {
@@ -130,16 +132,17 @@ const MAX_REMEMBERED = 1 << 20;
 
 /**
  * The most glyphs a font book keeps, in all, of the texts the layout shaped and the writer draws (see
- * `FontBook.keepForDrawing`): at about 78 bytes a glyph, about 20 MB. A form of 112 pages draws about 220,000.
+ * `FontBook.keepForDrawing`): at about 40 bytes a glyph, about 10 MB. A form of 112 pages draws about 220,000.
  * Past it nothing more is kept, and the writer shapes the rest itself.
  * @internal
  */
 export const MAX_KEPT_GLYPHS = 262_144;
 /**
  * The most glyphs of runs just shaped that a font book holds until it is known whether their text is drawn: what
- * the line breaking of a paragraph shapes before its lines are made, but for very long paragraphs.
+ * line breaking shapes to find where a line ends, for a line of up to `MAX_LINE` code units. Held this briefly, the
+ * runs not drawn are mostly collected while still young.
  */
-const MAX_HELD_GLYPHS = 32_768;
+const MAX_HELD_GLYPHS = 4096;
 
 const keyOf = (family: string, weight: number, italic: boolean): string =>
   `${family}-${weight}-${italic ? 'italic' : 'normal'}`;
@@ -404,7 +407,7 @@ export class FontBook {
   #keptGlyphs = 0;
   readonly #maxKept: number;
   /** Runs `measure` shaped lately, oldest first, until it is known whether their text is drawn. */
-  readonly #held = new Map<string, KeptRun>();
+  readonly #held = new Map<string, Pick<GlyphRun, 'glyphs' | 'positions'>>();
   #heldGlyphs = 0;
   /** Set once a run did not fit under `#maxKept` (or it is 0): from then on nothing is kept or held. */
   #full: boolean;
@@ -588,9 +591,10 @@ export class FontBook {
   /**
    * Keeps, for the writer (`keptRun`), the glyphs `measure` shaped for a text that is drawn: `text` exactly as it is
    * drawn and was measured, in `face` at `size` with `features`, and `script` for a piece without a script of its
-   * own. Only a run held since it was shaped can be kept, never one with a shaping (a piece of a paragraph with
-   * right-to-left text is shaped again when it is drawn); a text drawn often is kept once. At most `maxKeptGlyphs`
-   * glyphs in all: once a run would pass it, nothing more is kept or held, and the writer shapes the rest itself.
+   * own. Called for the runs of each line as it is made, right after line breaking measured them. Only a run held
+   * since it was shaped can be kept, never one with a shaping (a piece of a paragraph with right-to-left text is
+   * shaped again when it is drawn); a text drawn often is kept once. At most `maxKeptGlyphs` glyphs in all: once a
+   * run would pass it, nothing more is kept or held, and the writer shapes the rest itself.
    * @internal
    */
   keepForDrawing(face: Face, text: string, size: number, features: readonly string[], script?: NeutralScript): void {
@@ -607,7 +611,9 @@ export class FontBook {
       this.#heldGlyphs = 0;
       return;
     }
-    this.#kept.set(key, run);
+    const positions: number[] = [];
+    for (const position of run.positions) positions.push(position.xAdvance, position.yAdvance, position.xOffset, position.yOffset);
+    this.#kept.set(key, { glyphs: run.glyphs, positions });
     this.#keptGlyphs += run.glyphs.length;
   }
 
