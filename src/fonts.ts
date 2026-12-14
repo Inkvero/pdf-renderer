@@ -46,6 +46,11 @@ export interface Face {
   ascent(size: number): number;
   /** Distance from the baseline to the bottom of the line, in points (positive). */
   descent(size: number): number;
+  /**
+   * Height of the capital letters above the baseline, in points: the font's OS/2 cap height; without one (or 0),
+   * the top of its `H` glyph if it has one, else the ascent.
+   */
+  capHeight(size: number): number;
   /** @internal The parsed font; opaque to callers. */
   readonly _font: unknown;
   /**
@@ -121,6 +126,21 @@ const invalid = (family: string, reason: string): RenderError =>
     family,
     reason,
   });
+
+/** The cap height in font units: OS/2, else the top of `H`, else the ascent. */
+const capHeightOf = (font: Font): number => {
+  const os2 = font['OS/2']?.capHeight;
+  if (typeof os2 === 'number' && Number.isFinite(os2) && os2 > 0) return os2;
+  try {
+    if (font.hasGlyphForCodePoint(0x48)) {
+      const top = font.glyphForCodePoint(0x48).bbox.maxY;
+      if (Number.isFinite(top) && top > 0) return top;
+    }
+  } catch {
+    // A glyph that cannot be read gives no height: the ascent stands in for it.
+  }
+  return font.ascent;
+};
 
 const parse = (input: FontInput): Font => {
   let parsed: ReturnType<typeof fontkit.create>;
@@ -363,11 +383,17 @@ export class FontBook {
       }
       const { font, draw } = options.memory ? options.memory.open(input) : { font: parse(input), draw: undefined };
       const upem = font.unitsPerEm;
+      // Read when first asked for: only the line-distance model between lines needs it.
+      let cap: number | undefined;
       const face: Face = {
         key,
         data: input.data,
         ascent: (size) => (font.ascent / upem) * size,
         descent: (size) => (Math.abs(font.descent) / upem) * size,
+        capHeight: (size) => {
+          cap ??= capHeightOf(font);
+          return (cap / upem) * size;
+        },
         _font: font,
         ...(draw ? { _draw: draw } : {}),
       };

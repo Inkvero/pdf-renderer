@@ -181,7 +181,14 @@ export interface DocumentNode {
     templateVersion?: string;
   };
   page: PageSetup;
-  /** The default style of all text; `font` is required. */
-  style: ParagraphStyle & { font: string };
+  /**
+   * The default style of all text; `font` is required. `leading` is set here only and holds for all text of the
+   * document, headers, footers and placed blocks included. `'around'` (the default): half of the extra line
+   * distance lies above and half below every line, and a line's box is its full line height. `'between'`: the
+   * extra line distance lies only between lines; a line's box runs from the cap height of its tallest run to its
+   * baseline, so a block runs from its first cap top to its last baseline and a line fits a page when its
+   * baseline fits.
+   */
+  style: ParagraphStyle & { font: string; leading?: 'around' | 'between' };
   content: Block[];
 }

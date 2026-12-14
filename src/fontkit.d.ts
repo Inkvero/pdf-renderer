@@ -8,6 +8,8 @@ declare module 'fontkit' {
     advanceWidth: number;
     /** The glyph's name from the font, for tests. */
     name: string;
+    /** The glyph's bounding box in font units. */
+    bbox: { maxY: number };
   }
 
   export interface GlyphRun {
@@ -21,6 +23,9 @@ declare module 'fontkit' {
     descent: number;
     directory: { tables: Record<string, unknown> };
     glyphForCodePoint(codePoint: number): Glyph;
+    hasGlyphForCodePoint(codePoint: number): boolean;
+    /** The OS/2 table; `capHeight` is absent before its version 2. */
+    readonly 'OS/2'?: { capHeight?: number };
     layout(text: string, features?: string[] | Record<string, boolean>): GlyphRun;
     /** With an explicit OpenType script tag; the direction follows from the script. */
     layout(text: string, features: string[] | undefined, script: string | undefined): GlyphRun;

@@ -57,7 +57,7 @@ Any other key is refused, symbol and non-enumerable keys included, so a misspelt
 ## What it does
 
 - **Blocks:** headings (two levels), paragraphs, tables, grids, boxes, lines, checkboxes, choices (check boxes with labels that flow in a line), PNG and SVG images, QR codes, placed blocks at a fixed position, groups, sections, page breaks and spacers.
-- **Text:** font, size, weight, italic, colour, line height, OpenType features (tabular figures, for example), language; left, right or centred lines; hyphenation for German, English, Turkish and Bosnian; page numbers and the page count anywhere in the text; fallback fonts for characters the font of the text lacks.
+- **Text:** font, size, weight, italic, colour, line height, two line-distance models (the extra distance around each line, or only between lines), OpenType features (tabular figures, for example), language; left, right or centred lines; hyphenation for German, English, Turkish and Bosnian; page numbers and the page count anywhere in the text; fallback fonts for characters the font of the text lacks.
 - **Pages:** any page size and margins, headers and footers (a different one on the first page if you like), widow and orphan control, keeps, table header rows repeated on every page, the last rows of a table kept together, and table rows that continue on the next page.
 - **Accessibility:** a tag tree that follows the content, alt text for images and QR codes, the language of the document and of sections in other languages.
 
@@ -72,6 +72,18 @@ Every node of the document tree is described in [docs/document-tree.md](docs/doc
 - Scripts: left-to-right scripts that need no reordering or complex shaping, such as Latin, Greek and Cyrillic, and [Hebrew and Arabic inside left-to-right paragraphs](docs/document-tree.md#right-to-left-text) (names and remarks in German or English text, say). A right-to-left paragraph or document direction, the other right-to-left scripts, CJK line breaking and Indic scripts are not supported.
 - Fonts: static TrueType or OpenType files only. Variable fonts are refused. A weight or style with no registered face is an error; it is never synthesised. A character the font of its text lacks is an error too, unless a [fallback font](docs/render.md#fallback-fonts) has it and may supply it (symbols, punctuation, Latin, Greek and Cyrillic, and Hebrew and Arabic in a paragraph that holds them; no other scripts).
 - Hyphenation is off by default, and only for the four languages above.
+
+## Line distance
+
+By default half of the extra line distance lies above the letters of each line and half below, and a line fits a page when its whole line height does. Set `style: { font, leading: 'between' }` on the document to put the extra distance only between lines instead: a line then runs from the cap height of its tallest run to its baseline, a block from its first cap top to its last baseline, and a line fits a page when its baseline does. For Inter at 10 pt with a line height of 13.775 pt:
+
+| | default (`'around'`) | `'between'` |
+| --- | --- | --- |
+| A paragraph of 1 and of 5 lines | 13.78 and 68.88 pt | 7.28 and 62.38 pt |
+| First baseline below the top of the body | 10.53 pt | 7.28 pt |
+| A table row of one line with `inset: 3` | 19.78 pt | 13.28 pt |
+
+Choose `'between'` when a document must match the positions and page breaks of a layout made with that model; otherwise keep the default, which lays out every document exactly as before. [docs/document-tree.md](docs/document-tree.md#line-distance-model) gives the rules for every kind of block.
 
 ## Known limits
 

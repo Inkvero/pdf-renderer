@@ -80,6 +80,13 @@ export interface BreakOptions {
    */
   bound?: TextBound;
   /**
+   * Set for the line-distance model between lines: each line counts against `bound` as its cap height (`capOf`),
+   * and inside an unbreakable block with `gap` before every line but the first. In the flow a page break drops
+   * the gap, so there the gaps are not counted and the bound stays one that the lines cannot pass and still fit.
+   * @internal
+   */
+  between?: { gap: number };
+  /**
    * For natural widths, with `maxWidth` Infinity: a line between forced breaks is never cut for its length.
    * One of up to `MAX_LINE` code units is measured whole; a longer one gets no runs and the width of
    * `chunkedWidth`.
@@ -632,7 +639,8 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
     lines.push(line);
     ends.push({ start: pos, end, hyphen });
     if (opts.bound) {
-      height += line.height;
+      if (opts.between) height += capOf(line, opts.fallback) + (lines.length > 1 && opts.bound.contained ? opts.between.gap : 0);
+      else height += line.height;
       if (height > opts.bound.height) throw opts.bound.fail();
     }
     pos = end;
@@ -640,6 +648,16 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
   if (lines.length === 0 || all.endsWith('\n')) lines.push(makeLine({ pieces: [], width: 0 }, maxWidth, opts));
   return { lines, text: all, breaks, ends, widthOf: (start, end, hyphen) => place(start, end, hyphen).width };
 }
+
+/**
+ * The height of a line in the line-distance model between lines: the largest cap height of its runs, each in its
+ * own face and size; a line with nothing drawn has the cap height of `fallback` (the paragraph's face and size).
+ */
+export const capOf = (line: Line, fallback: { face: Face; size: number }): number => {
+  let cap = -1;
+  for (const run of line.runs) if (run.text !== '' || run.token) cap = Math.max(cap, run.face.capHeight(run.size));
+  return cap === -1 ? fallback.face.capHeight(fallback.size) : cap;
+};
 
 const makeLine = (
   { pieces, width }: { pieces: Piece[]; width: number },

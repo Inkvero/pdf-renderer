@@ -7,14 +7,14 @@ import { multiply } from '../path.ts';
 import { qrRects } from '../qr.ts';
 import { bidiRuns, firstMissing } from '../text/bidi-runs.ts';
 import { checkRightToLeft, needsBidi, splitByFace } from '../text/faces.ts';
-import { breakLines, MAX_LINE } from '../text/lines.ts';
+import { breakLines, capOf, MAX_LINE } from '../text/lines.ts';
 import type { TextBound } from '../text/lines.ts';
 import type { Run } from '../text/lines.ts';
 import type { Block, DocumentNode, Inline, Inset } from '../tree.ts';
 import { EPSILON, mm } from '../units.ts';
 import { countItems, translate } from './items.ts';
 import type { Item, ResolvedAssets, Shape, TagNode, TagRef, TagType, TokenLine } from './items.ts';
-import { documentStyle, resolveStyle, spaceAfterOf } from './style.ts';
+import { documentStyle, resolveStyle, spaceAfterOf, toPoints } from './style.ts';
 import type { ResolvedStyle } from './style.ts';
 import { gridNaturalWidth, layoutGrid, layoutTable } from './table.ts';
 
@@ -121,6 +121,12 @@ export interface LayoutContext {
   textBound?: TextBound;
   /** The height of the page body, while the content is laid out for pagination. */
   pageBody?: number;
+  /**
+   * Set when the document's `style.leading` is `'between'`: a line is a fragment from the cap top of its tallest
+   * run to its baseline, and the extra line distance is the space after every line but the last. Absent for
+   * `'around'`, the default.
+   */
+  leading?: 'between';
 }
 
 /**
@@ -177,6 +183,7 @@ export function createLayoutContext(
     book,
     assets: options.assets ?? {},
     style: documentStyle(doc),
+    ...(doc.style.leading === 'between' ? { leading: 'between' as const } : {}),
     checkpoint: options.checkpoint ?? (() => {}),
     charge,
     budget,
@@ -397,6 +404,11 @@ function runsOf(block: TextBlock, ctx: LayoutContext, inlines: string): Run[] {
  * One fragment per line. The second and the last line avoid a break before them (no single first line at
  * the bottom of a page, no single last line at the top); a heading keeps with what follows. The tag is made
  * with the first item, so a paragraph without visible text has none.
+ *
+ * With `ctx.leading` `'between'` a line's fragment runs from the cap top of its tallest run to its baseline, and
+ * every line but the last is followed by the gap: the line height, `{ em }` taken against the paragraph's own
+ * size, less the cap height of the paragraph's face at that size, and never below 0. A line then fits a page
+ * when its baseline fits, and a page break drops the gap with the rest of the space after a fragment.
  */
 function layoutText(block: TextBlock, width: number, ctx: LayoutContext, inlines = `${ctx.path}.content`): Fragment[] {
   const { book } = ctx;
@@ -413,14 +425,17 @@ function layoutText(block: TextBlock, width: number, ctx: LayoutContext, inlines
     for (const run of all) book.assertGlyphs(run.face, run.token ? DIGITS : (run.shaping ? book.checkedText(run.text, run.shaping) : book.visibleText(run.text)).replace(/\n/g, ''));
     return fail();
   };
+  const fallback = { face: faceOf(book, style), size: style.size };
+  const gap = ctx.leading === 'between' ? Math.max(0, toPoints(style.lineHeight, style.size) - fallback.face.capHeight(style.size)) : 0;
   const lines = breakLines(runs, width, {
     align: style.align,
     lineHeight: style.lineHeight,
     hyphenate: style.hyphenate,
     book,
-    fallback: { face: faceOf(book, style), size: style.size },
+    fallback,
     checkpoint: ctx.checkpoint,
     ...(bound ? { bound: { ...bound, fail: () => missingGlyphFirst(runs, bound) } } : {}),
+    ...(ctx.leading === 'between' ? { between: { gap } } : {}),
   });
 
   let tag: number | undefined;
@@ -435,8 +450,8 @@ function layoutText(block: TextBlock, width: number, ctx: LayoutContext, inlines
   };
 
   const fragments = lines.map((line, index): Fragment => {
-    // Half the leading above the line box, half below.
-    const baseline = (line.height - line.ascent - line.descent) / 2 + line.ascent;
+    // Half the leading above the line box, half below; or, between lines only, the baseline at the bottom.
+    const baseline = ctx.leading === 'between' ? capOf(line, fallback) : (line.height - line.ascent - line.descent) / 2 + line.ascent;
     const tokenLine: TokenLine | undefined = line.runs.some((run) => run.token)
       ? { align: style.align, width }
       : undefined;
@@ -475,10 +490,10 @@ function layoutText(block: TextBlock, width: number, ctx: LayoutContext, inlines
     const last = index === lines.length - 1;
     const widowOrOrphan = index > 0 && (index === 1 || last);
     return {
-      height: line.height,
+      height: ctx.leading === 'between' ? baseline : line.height,
       items,
       breakBefore: widowOrOrphan ? 'avoid' : 'allowed',
-      spaceAfter: last ? spaceAfterOf(style) : 0,
+      spaceAfter: last ? spaceAfterOf(style) : gap,
       lang: style.lang,
       path: ctx.path,
       ...(widowOrOrphan ? { soft: true as const } : {}),
