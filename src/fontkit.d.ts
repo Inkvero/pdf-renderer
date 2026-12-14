@@ -5,6 +5,11 @@
 declare module 'fontkit' {
   export interface Glyph {
     id: number;
+    /**
+     * The characters the glyph was made for, from which pdfkit writes the text a PDF gives when it is copied (its
+     * ToUnicode map). Empty for a glyph made for none, unless the parse made another glyph of that id first.
+     */
+    codePoints: number[];
     advanceWidth: number;
     /** The glyph's name from the font, for tests. */
     name: string;

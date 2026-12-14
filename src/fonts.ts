@@ -132,8 +132,8 @@ const MAX_REMEMBERED = 1 << 20;
 
 /**
  * The most glyphs a font book keeps, in all, of the texts the layout shaped and the writer draws (see
- * `FontBook.keepForDrawing`): at about 40 bytes a glyph, about 10 MB. A form of 112 pages draws about 220,000.
- * Past it nothing more is kept, and the writer shapes the rest itself.
+ * `FontBook.keepForDrawing`): at about 50 bytes a glyph, about 15 MB at most. A form of 112 pages draws about
+ * 220,000. Past it nothing more is kept, and the writer shapes the rest itself.
  * @internal
  */
 export const MAX_KEPT_GLYPHS = 262_144;
@@ -143,6 +143,30 @@ export const MAX_KEPT_GLYPHS = 262_144;
  * runs not drawn are mostly collected while still young.
  */
 const MAX_HELD_GLYPHS = 4096;
+
+/**
+ * Whether each glyph has code points and, joined in order, they are exactly the code points of `text`: the test a
+ * run passes to be kept for the writer (`FontBook.keepForDrawing`). pdfkit writes the text a PDF gives when it is
+ * copied (its ToUnicode map) from the code points of the glyphs drawn, and the writer draws the layout's glyphs,
+ * from another parse of the same font file than pdfkit's own. fontkit gives a glyph made for characters exactly
+ * those, in any parse; a glyph made for none (any but the first of a multiple substitution, an inserted one) gets
+ * those of the glyph of its id that its parse made first, which another parse may have made otherwise. A run that
+ * passes has only glyphs made for its characters, in their order, so it writes the same map from either parse.
+ * Every other run fails: a multiple substitution, glyphs in another order (marks sorted, a right-to-left run),
+ * characters composed or decomposed, a default-ignorable character drawn as a space. One pass, over the glyphs.
+ */
+const spellsText = (glyphs: readonly Glyph[], text: string): boolean => {
+  let at = 0;
+  for (const glyph of glyphs) {
+    const codePoints = glyph.codePoints;
+    if (codePoints.length === 0) return false;
+    for (const codePoint of codePoints) {
+      if (text.codePointAt(at) !== codePoint) return false;
+      at += codePoint > 0xffff ? 2 : 1;
+    }
+  }
+  return at === text.length;
+};
 
 const keyOf = (family: string, weight: number, italic: boolean): string =>
   `${family}-${weight}-${italic ? 'italic' : 'normal'}`;
@@ -406,8 +430,11 @@ export class FontBook {
   readonly #kept = new Map<string, KeptRun>();
   #keptGlyphs = 0;
   readonly #maxKept: number;
-  /** Runs `measure` shaped lately, oldest first, until it is known whether their text is drawn. */
-  readonly #held = new Map<string, Pick<GlyphRun, 'glyphs' | 'positions'>>();
+  /**
+   * Runs `measure` shaped lately, oldest first, until it is known whether their text is drawn, each with the text
+   * it was shaped from: exactly the string handed to fontkit, the text of its key.
+   */
+  readonly #held = new Map<string, Pick<GlyphRun, 'glyphs' | 'positions'> & { text: string }>();
   #heldGlyphs = 0;
   /** Set once a run did not fit under `#maxKept` (or it is 0): from then on nothing is kept or held. */
   #full: boolean;
@@ -538,7 +565,7 @@ export class FontBook {
       const laid = script
         ? font.layout(visible, features.length > 0 ? features : undefined, script)
         : font.layout(visible, features.length > 0 ? features : undefined);
-      if (!this.#full) this.#hold(key, laid);
+      if (!this.#full) this.#hold(key, visible, laid);
       run = laid;
     }
     let units = 0;
@@ -569,9 +596,10 @@ export class FontBook {
 
   /**
    * Holds a run `measure` has just shaped until it is known whether its text is drawn (`keepForDrawing`): at most
-   * `MAX_HELD_GLYPHS` glyphs, the oldest let go first. Only its glyphs and positions, which nothing changes.
+   * `MAX_HELD_GLYPHS` glyphs, the oldest let go first. Only its glyphs and positions, which nothing changes, and
+   * `text`, the string fontkit shaped them from.
    */
-  #hold(key: string, run: GlyphRun): void {
+  #hold(key: string, text: string, run: GlyphRun): void {
     const glyphs = run.glyphs.length;
     if (glyphs > MAX_HELD_GLYPHS || this.#kept.has(key)) return;
     const known = this.#held.get(key);
@@ -579,7 +607,7 @@ export class FontBook {
       this.#held.delete(key);
       this.#heldGlyphs -= known.glyphs.length;
     }
-    this.#held.set(key, { glyphs: run.glyphs, positions: run.positions });
+    this.#held.set(key, { glyphs: run.glyphs, positions: run.positions, text });
     this.#heldGlyphs += glyphs;
     for (const [oldest, gone] of this.#held) {
       if (this.#heldGlyphs <= MAX_HELD_GLYPHS) break;
@@ -593,8 +621,11 @@ export class FontBook {
    * drawn and was measured, in `face` at `size` with `features`, and `script` for a piece without a script of its
    * own. Called for the runs of each line as it is made, right after line breaking measured them. Only a run held
    * since it was shaped can be kept, never one with a shaping (a piece of a paragraph with right-to-left text is
-   * shaped again when it is drawn); a text drawn often is kept once. At most `maxKeptGlyphs` glyphs in all: once a
-   * run would pass it, nothing more is kept or held, and the writer shapes the rest itself.
+   * shaped again when it is drawn), and only one whose glyphs' code points spell the string it was shaped from
+   * (`spellsText`): any other run is let go, and the writer shapes its text itself. That string is held with the
+   * run; it is the text of the run's key, and so the same as `text`. A text drawn often is kept once. At most
+   * `maxKeptGlyphs` glyphs in all: once a run would pass it, nothing more is kept or held, and the writer shapes the
+   * rest itself.
    * @internal
    */
   keepForDrawing(face: Face, text: string, size: number, features: readonly string[], script?: NeutralScript): void {
@@ -605,6 +636,7 @@ export class FontBook {
     if (run === undefined) return;
     this.#held.delete(key);
     this.#heldGlyphs -= run.glyphs.length;
+    if (!spellsText(run.glyphs, run.text)) return;
     if (this.#keptGlyphs + run.glyphs.length > this.#maxKept) {
       this.#full = true;
       this.#held.clear();

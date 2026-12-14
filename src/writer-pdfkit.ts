@@ -296,9 +296,12 @@ const scaleRun = (run: { glyphs: readonly { advanceWidth: number }[]; positions:
  * Given `runs`, a text the layout shaped and kept (`FontBook.keepForDrawing`) is not shaped again: when pdfkit lays
  * out the whole text drawn next (it does for every text drawn with `features`), the memory gives it a copy of the
  * kept run, scaled as pdfkit scales its own. The layout shaped the same text in another parse of the same font
- * file, without features where it has none where pdfkit passes `[]`; fontkit gives the same glyphs and positions
- * either way, so the copy is the run pdfkit would have made. A run of a paragraph with right-to-left text is shaped
- * here as before.
+ * file, without features where it has none where pdfkit passes `[]`; fontkit gives the same glyph ids and positions
+ * either way. The copy has the layout's glyph objects, and pdfkit writes the PDF's ToUnicode map (the text copied
+ * out of it) from their code points, which two parses give alike only to a glyph made for its characters. So a run
+ * is kept only when each of its glyphs has code points and, joined in order, they are exactly the code points of
+ * its text (`FontBook.keepForDrawing`); then the copy is the run pdfkit would have made. Any other text, and a run
+ * of a paragraph with right-to-left text, is shaped here as before.
  * @internal
  */
 export class LayoutMemory {
