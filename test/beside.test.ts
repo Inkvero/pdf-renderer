@@ -283,9 +283,7 @@ describe("beside, content taller than the side", () => {
     );
     expect(words(first)).not.toContain("T4");
     // The table's default inset of 2 pt puts its text below the block top; the side stands at the top.
-    expect(textOf(first, "T1").baseline - textOf(first, "S1").baseline).toBe(
-      2,
-    );
+    expect(textOf(first, "T1").baseline - textOf(first, "S1").baseline).toBe(2);
     expect(words(laid.pages[1]!)[0]).toBe("T4");
     // the content's left edge plus the table's default inset of 2 pt
     for (const t of textsOf(laid.pages[1]!)) expect(t.x).toBe(22);
@@ -665,8 +663,7 @@ describe("beside, reading order", () => {
 });
 
 describe("beside, spacers in the content", () => {
-  const filler = (n: number): Block[] =>
-    names(n, "B").map((name) => p(name));
+  const filler = (n: number): Block[] => names(n, "B").map((name) => p(name));
 
   it("moves the side with the first content when an ordinary spacer leads the content", async () => {
     // 8 lines before on a page of 11: the spacer fits, the side and the content's start do not.
@@ -711,10 +708,7 @@ describe("beside, spacers in the content", () => {
       [spacer(20), cell(3, "C")],
       [spacer(20), cell(1, "C")],
     ]) {
-      const laid = await lay([
-        ...filler(2),
-        withBeside(cell(2, "S"), content),
-      ]);
+      const laid = await lay([...filler(2), withBeside(cell(2, "S"), content)]);
       const theirs = await alone([...filler(2), ...content]);
       const page = laid.pages[0]!;
       expect(textOf(page, "C1").baseline).toBe(
@@ -787,8 +781,7 @@ describe("beside, spacers in the content", () => {
 });
 
 describe("beside, spacers around the side's first block", () => {
-  const filler = (n: number): Block[] =>
-    names(n, "B").map((name) => p(name));
+  const filler = (n: number): Block[] => names(n, "B").map((name) => p(name));
 
   it("drops a leading spacer that falls at the top of a page, the block starting there", async () => {
     // 11 lines fill the first page: the spacer would start the second one and is dropped.
@@ -827,7 +820,10 @@ describe("beside, spacers around the side's first block", () => {
 
   it("moves the whole block down by a spacer at the start of the content, the side too", async () => {
     for (const content of [cell(1, "C"), cell(5, "C")]) {
-      const without = await lay([...filler(2), withBeside(cell(2, "S"), [content])]);
+      const without = await lay([
+        ...filler(2),
+        withBeside(cell(2, "S"), [content]),
+      ]);
       const withSpacer = await lay([
         ...filler(2),
         withBeside(cell(2, "S"), [spacer(20), content]),
@@ -868,6 +864,38 @@ describe("beside, the rules of the flow under the block", () => {
     ];
     const laid = await lay([withBeside(cell(2, "S"), content), p("After")]);
     const theirs = await alone([...content, p("After")]);
+    expect(laid.pages.length).toBe(theirs.pages.length);
+    laid.pages.forEach((page, index) => {
+      const mine = textsOf(page).filter((t) => !/^S\d$/.test(t.text));
+      expect(mine.map((t) => [t.text, t.baseline])).toEqual(
+        textsOf(theirs.pages[index]!).map((t) => [t.text, t.baseline]),
+      );
+    });
+  });
+
+  it("gives up a keep-with-next run too tall for a page as it does alone, under leading 'between'", async () => {
+    const style = { ...STYLE, leading: "between" };
+    const layBetween = async (
+      content: Block[],
+      page: Partial<PageSetup> = {},
+    ) => {
+      const doc = validateDocument(documentOf(content, page, style));
+      return paginate(
+        doc,
+        createLayoutContext(doc, book, { assets: await resolveAssets({}) }),
+      );
+    };
+    const content = [
+      group([cell(7, "A")], { keepTogether: "ifFits", keepWithNext: true }),
+      group([cell(7, "D")], { keepTogether: "ifFits" }),
+    ];
+    const laid = await layBetween([
+      withBeside(cell(2, "S"), content),
+      p("After"),
+    ]);
+    const theirs = await layBetween([...content, p("After")], {
+      margins: { ...SMALL.margins, right: SMALL.margins.right + SIDE + GAP },
+    });
     expect(laid.pages.length).toBe(theirs.pages.length);
     laid.pages.forEach((page, index) => {
       const mine = textsOf(page).filter((t) => !/^S\d$/.test(t.text));
