@@ -21,6 +21,7 @@
 import { describe, expect, it } from "vitest";
 import { RenderError } from "../src/errors.ts";
 import { FontBook } from "../src/fonts.ts";
+import type { FontInput } from "../src/fonts.ts";
 import {
   beside,
   box,
@@ -46,7 +47,7 @@ import type { PaginateOptions } from "../src/layout/paginate.ts";
 import { resolveAssets } from "../src/render.ts";
 import type { Block, Column, DocumentNode } from "../src/tree.ts";
 import { validateDocument } from "../src/validate.ts";
-import { basicFixture } from "./support/fixtures.ts";
+import { basicFixture, loadFont } from "./support/fixtures.ts";
 import { encodePng } from "./support/png.ts";
 import { besideModel } from "./support/beside-model.ts";
 import type {
@@ -58,7 +59,20 @@ type TextItem = Extract<Item, { kind: "text" }>;
 type RectItem = Extract<Item, { kind: "rect" }>;
 
 const { fonts } = basicFixture();
-const book = new FontBook(fonts);
+const hebrewFont = (weight: 400 | 700, file: string): FontInput => ({
+  family: "Noto Sans Hebrew",
+  weight,
+  style: "normal",
+  data: loadFont(file),
+});
+const book = new FontBook(
+  [
+    ...fonts,
+    hebrewFont(400, "NotoSansHebrew-Regular.ttf"),
+    hebrewFont(700, "NotoSansHebrew-Bold.ttf"),
+  ],
+  { fallbackFonts: ["Noto Sans Hebrew"] },
+);
 
 const DOCUMENTS = 2000;
 const TOLERANCE = 1e-9;
@@ -141,13 +155,26 @@ function generate(seed: number): Made {
   const pick = <T>(values: readonly T[]): T =>
     values[int(0, values.length - 1)]!;
   const chance = (p: number): boolean => next() < p;
+  // The alignment and the direction of the paragraphs come from the seed alone, not from the generator's stream, so
+  // the documents keep their structure: left, centre and right in turn, and every second block of three in Hebrew
+  // letters (each Latin letter of a word replaced by one Hebrew letter), which lays out right to left.
+  const align = (["left", "center", "right"] as const)[seed % 3]!;
+  const rtl = Math.floor(seed / 3) % 2 === 1;
+  // Not in the long sample: Hebrew letters are wider than the Latin ones, and its twelve values of 2,000 characters
+  // would no longer lay out on the one tall page the checks measure on.
+  const script = (text: string): string =>
+    rtl && sample !== "long"
+      ? text.replace(/[A-Za-z]/g, (c) =>
+          String.fromCharCode(0x05d0 + ((c.toLowerCase().charCodeAt(0) - 97) % 27)),
+        )
+      : text;
   const phrase = (max: number): string =>
-    Array.from({ length: int(1, max) }, () => pick(WORDS)).join(" ");
+    script(Array.from({ length: int(1, max) }, () => pick(WORDS)).join(" "));
   /** About `chars` characters of words. */
   const long = (chars: number): string => {
     let out = "";
     while (out.length < chars) out += `${pick(WORDS)} `;
-    return out.trim();
+    return script(out.trim());
   };
 
   const size = pick([
@@ -167,12 +194,12 @@ function generate(seed: number): Made {
     { fr: 1, ...(chance(0.2) ? { align: "right" as const } : {}) },
   ];
   const valueCell = (chars: number): Block => {
-    const value = paragraph([long(chars)]);
+    const value = paragraph([long(chars)], { align });
     if (!chance(0.5)) return value;
     // A value cell: the value, then a smaller grey note, the value's space after setting the distance.
     return group([
-      paragraph([long(chars)], { spaceAfter: pick([0, 2, 4]) }),
-      paragraph([{ text: phrase(4), color: "#666666" }], { size: 9 }),
+      paragraph([long(chars)], { spaceAfter: pick([0, 2, 4]), align }),
+      paragraph([{ text: phrase(4), color: "#666666" }], { size: 9, align }),
     ]);
   };
   const tableOf = (count: number, chars: number): Block =>
@@ -208,16 +235,16 @@ function generate(seed: number): Made {
     // A long page: twelve values of 2,000 characters.
     content.push(tableOf(12, 2000));
   } else if (sample === "ordinary") {
-    if (chance(0.3)) content.push(heading(2, [phrase(2)]));
+    if (chance(0.3)) content.push(heading(2, [phrase(2)], { align }));
     if (chance(0.2)) content.push(ordinarySpacer());
     content.push(tableOf(int(5, 8), int(3, 14)));
   } else {
     for (let b = int(1, 4); b > 0; b -= 1) {
       if (b < 4 && chance(0.2)) content.push(ordinarySpacer());
       const kind = next();
-      if (kind < 0.3) content.push(paragraph([long(int(10, 400))]));
+      if (kind < 0.3) content.push(paragraph([long(int(10, 400))], { align }));
       else if (kind < 0.42)
-        content.push(heading(pick([1, 2] as const), [phrase(3)]));
+        content.push(heading(pick([1, 2] as const), [phrase(3)], { align }));
       else if (kind < 0.5) content.push(spacer(int(2, 30), { keep: true }));
       else if (kind < 0.58) {
         if (chance(0.5)) content.push(ordinarySpacer());
@@ -225,16 +252,16 @@ function generate(seed: number): Made {
           // A spacer taller than the body that a keep ties to the line before it: the flow drops it where it
           // stands, so the content may end above the side.
           content.push(
-            group([paragraph([phrase(3)])], { keepWithNext: true }),
+            group([paragraph([phrase(3)], { align })], { keepWithNext: true }),
             spacer(int(Math.ceil(size.height), 2 * Math.ceil(size.height))),
           );
-          if (chance(0.5)) content.push(paragraph([phrase(3)]));
+          if (chance(0.5)) content.push(paragraph([phrase(3)], { align }));
         }
       } else if (kind < 0.66) content.push(tableOf(int(2, 6), int(300, 2000)));
       else if (kind < 0.78)
         content.push(
           group(
-            [paragraph([long(int(10, 120))]), paragraph([long(int(10, 120))])],
+            [paragraph([long(int(10, 120))], { align }), paragraph([long(int(10, 120))], { align })],
             chance(0.3) ? { keepTogether: "ifFits" } : {},
           ),
         );
@@ -257,7 +284,7 @@ function generate(seed: number): Made {
               }),
             ]
           : []),
-        paragraph([{ text: "SIDE0", weight: 700 }], { align: "center" }),
+        paragraph([{ text: "SIDE0", weight: 700 }], { align }),
         spacer(pick([0, 4])),
         paragraph(
           [
@@ -265,7 +292,7 @@ function generate(seed: number): Made {
               "\n",
             ),
           ],
-          { align: "center" },
+          { align },
         ),
       ],
       {
