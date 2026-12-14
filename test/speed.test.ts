@@ -709,7 +709,7 @@ describe('the cost of choices', () => {
     expect(withChoices.calls).toBeLessThanOrEqual(perLabel.calls * 1.2);
   });
 
-  it('renders 100 choices with labels of 200 characters with at most 1.5 times the shaping of the same labels as paragraphs', { timeout: 120_000 }, async () => {
+  it('renders 100 choices with labels of 200 characters with at most 1.7 times the shaping of the same labels as paragraphs', { timeout: 120_000 }, async () => {
     const next = random(156);
     const words = (): string => {
       let value = WORDS[Math.floor(next() * WORDS.length)]!;
@@ -726,8 +726,10 @@ describe('the cost of choices', () => {
     console.log(`100 choices of 200 characters: ${JSON.stringify(withChoices)}, as paragraphs ${JSON.stringify(plain)} shaped`);
     expect(plain.calls).toBeGreaterThan(0);
     // Above the paragraphs, which are only laid out: each label here wraps, so it is measured whole once to
-    // find that it does not fit, then laid out in pieces.
-    expect(withChoices.chars).toBeLessThanOrEqual(plain.chars * 1.5);
+    // find that it does not fit, then laid out in pieces. Neither shapes its text again when it is drawn: the
+    // writer draws the runs the layout shaped, so that measurement weighs more than when both shaped the drawn
+    // text a second time.
+    expect(withChoices.chars).toBeLessThanOrEqual(plain.chars * 1.7);
     expect(withChoices.calls).toBeLessThanOrEqual(plain.calls * 1.5);
   });
 });

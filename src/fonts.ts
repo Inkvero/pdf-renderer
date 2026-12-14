@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import * as fontkit from 'fontkit';
-import type { Font } from 'fontkit';
+import type { Font, Glyph, GlyphRun } from 'fontkit';
 import { refuseCharacter, RenderError } from './errors.ts';
 import { fontKey } from './font-key.ts';
 import type { NeutralScript } from './text/neutral-script.ts';
@@ -28,6 +28,16 @@ export interface Shaping {
 export interface ShapedRun {
   glyphs: readonly { id: number; name: string; advanceWidth: number }[];
   positions: readonly { xAdvance: number; yAdvance: number; xOffset: number; yOffset: number }[];
+}
+
+/**
+ * The glyphs and positions, in font units, that the shaper gave for a text the layout measured and the writer
+ * draws (see `FontBook.keptRun`). Never changed: the writer draws a copy.
+ * @internal
+ */
+export interface KeptRun {
+  readonly glyphs: readonly Glyph[];
+  readonly positions: readonly GlyphRun['positions'][number][];
 }
 
 export interface FontInput {
@@ -117,6 +127,19 @@ export const MAX_SHAPED = 4096;
  * word twice.
  */
 const MAX_REMEMBERED = 1 << 20;
+
+/**
+ * The most glyphs a font book keeps, in all, of the texts the layout shaped and the writer draws (see
+ * `FontBook.keepForDrawing`): at about 78 bytes a glyph, about 20 MB. A form of 112 pages draws about 220,000.
+ * Past it nothing more is kept, and the writer shapes the rest itself.
+ * @internal
+ */
+export const MAX_KEPT_GLYPHS = 262_144;
+/**
+ * The most glyphs of runs just shaped that a font book holds until it is known whether their text is drawn: what
+ * the line breaking of a paragraph shapes before its lines are made, but for very long paragraphs.
+ */
+const MAX_HELD_GLYPHS = 32_768;
 
 const keyOf = (family: string, weight: number, italic: boolean): string =>
   `${family}-${weight}-${italic ? 'italic' : 'normal'}`;
@@ -332,6 +355,11 @@ export interface FontBookOptions {
    */
   maxShapedCharacters?: number;
   /**
+   * The most glyphs kept for the writer (`MAX_KEPT_GLYPHS`), replaced for tests; 0 keeps none.
+   * @internal
+   */
+  maxKeptGlyphs?: number;
+  /**
    * The families of the fallback fonts, in order, as `readOptions` read them: at most `MAX_FALLBACK_FONTS`
    * strings, none twice.
    */
@@ -343,8 +371,9 @@ export const MAX_FALLBACK_FONTS = 8;
 
 /**
  * Registered faces, with measuring and glyph checks. Remembers the widths it has measured, so the same
- * text in the same style is shaped once; that memory is bounded and changes no result. Made once per
- * render, so renders share nothing but the parsed fonts of a `FontMemory`, which hold nothing of a render.
+ * text in the same style is shaped once; that memory is bounded and changes no result. Keeps the glyphs it
+ * shaped for the texts that are drawn, for the writer (`keepForDrawing`), within a bound of its own. Made once
+ * per render, so renders share nothing but the parsed fonts of a `FontMemory`, which hold nothing of a render.
  */
 export class FontBook {
   readonly #faces = new Map<string, Face>();
@@ -367,11 +396,25 @@ export class FontBook {
   /** Characters handed to the shaper so far, and the most this render may hand to it. */
   #shaped = 0;
   readonly #maxShaped: number;
+  /**
+   * The runs of drawn texts as `measure` shaped them, by the key of their width, for the writer (`keptRun`), and
+   * their glyphs in all. Held as long as the book, which is made for one render.
+   */
+  readonly #kept = new Map<string, KeptRun>();
+  #keptGlyphs = 0;
+  readonly #maxKept: number;
+  /** Runs `measure` shaped lately, oldest first, until it is known whether their text is drawn. */
+  readonly #held = new Map<string, KeptRun>();
+  #heldGlyphs = 0;
+  /** Set once a run did not fit under `#maxKept` (or it is 0): from then on nothing is kept or held. */
+  #full: boolean;
 
   /** `checkpoint` is called before each font is read, and may throw to stop. */
   constructor(fonts: FontInput[], options: FontBookOptions = {}) {
     this.#maxRemembered = options.remember ?? MAX_REMEMBERED;
     this.#maxShaped = options.maxShapedCharacters ?? Infinity;
+    this.#maxKept = options.maxKeptGlyphs ?? MAX_KEPT_GLYPHS;
+    this.#full = !(this.#maxKept > 0);
     for (const input of fonts) {
       options.checkpoint?.();
       const key = keyOf(input.family, input.weight, input.style === 'italic');
@@ -470,16 +513,7 @@ export class FontBook {
     if (visible.length > MAX_SHAPED) {
       throw new Error(`internal error: ${visible.length} characters handed to the shaper at once, more than ${MAX_SHAPED}`);
     }
-    let faceId = this.#faceIds.get(face);
-    if (faceId === undefined) {
-      faceId = this.#faceIds.size;
-      this.#faceIds.set(face, faceId);
-    }
-    // No part before the text holds a NUL (JSON escapes it), so the key names one measurement.
-    // A shaped piece has its shaping in the key, a piece with a script that script after a `=` (which begins no
-    // shaping); other text keeps the key it always had.
-    const shaped = shaping ? `\0${shaping.script ?? ''}\0${shaping.direction}` : script ? `\0=${script}` : '';
-    const key = `${faceId}\0${Object.is(size, -0) ? '-0' : size}\0${JSON.stringify(features)}${shaped}\0${visible}`;
+    const key = this.#keyOf(face, size, features, shaping, script, visible, true)!;
     const recent = this.#recent.get(key);
     if (recent !== undefined) return recent;
     const older = this.#older.get(key);
@@ -495,16 +529,102 @@ export class FontBook {
       });
     }
     const font = face._font as Font;
-    const run = shaping
-      ? shapeRun(font, visible, features, shaping)
-      : script
+    let run: ShapedRun;
+    if (shaping) run = shapeRun(font, visible, features, shaping);
+    else {
+      const laid = script
         ? font.layout(visible, features.length > 0 ? features : undefined, script)
         : font.layout(visible, features.length > 0 ? features : undefined);
+      if (!this.#full) this.#hold(key, laid);
+      run = laid;
+    }
     let units = 0;
     for (const position of run.positions) units += position.xAdvance;
     const width = (units / font.unitsPerEm) * size;
     this.#remember(key, width);
     return width;
+  }
+
+  /**
+   * The key of a measurement: the face (by its number in `#faceIds`), the size, the features, the shaping or the
+   * script, and the text exactly as it is handed to the shaper. For a face that was never measured, `undefined`,
+   * unless `assign` gives it its number.
+   */
+  #keyOf(face: Face, size: number, features: readonly string[], shaping: Shaping | undefined, script: NeutralScript | undefined, text: string, assign: boolean): string | undefined {
+    let faceId = this.#faceIds.get(face);
+    if (faceId === undefined) {
+      if (!assign) return undefined;
+      faceId = this.#faceIds.size;
+      this.#faceIds.set(face, faceId);
+    }
+    // No part before the text holds a NUL (JSON escapes it), so the key names one measurement.
+    // A shaped piece has its shaping in the key, a piece with a script that script after a `=` (which begins no
+    // shaping); other text keeps the key it always had.
+    const shaped = shaping ? `\0${shaping.script ?? ''}\0${shaping.direction}` : script ? `\0=${script}` : '';
+    return `${faceId}\0${Object.is(size, -0) ? '-0' : size}\0${JSON.stringify(features)}${shaped}\0${text}`;
+  }
+
+  /**
+   * Holds a run `measure` has just shaped until it is known whether its text is drawn (`keepForDrawing`): at most
+   * `MAX_HELD_GLYPHS` glyphs, the oldest let go first. Only its glyphs and positions, which nothing changes.
+   */
+  #hold(key: string, run: GlyphRun): void {
+    const glyphs = run.glyphs.length;
+    if (glyphs > MAX_HELD_GLYPHS || this.#kept.has(key)) return;
+    const known = this.#held.get(key);
+    if (known !== undefined) {
+      this.#held.delete(key);
+      this.#heldGlyphs -= known.glyphs.length;
+    }
+    this.#held.set(key, { glyphs: run.glyphs, positions: run.positions });
+    this.#heldGlyphs += glyphs;
+    for (const [oldest, gone] of this.#held) {
+      if (this.#heldGlyphs <= MAX_HELD_GLYPHS) break;
+      this.#held.delete(oldest);
+      this.#heldGlyphs -= gone.glyphs.length;
+    }
+  }
+
+  /**
+   * Keeps, for the writer (`keptRun`), the glyphs `measure` shaped for a text that is drawn: `text` exactly as it is
+   * drawn and was measured, in `face` at `size` with `features`, and `script` for a piece without a script of its
+   * own. Only a run held since it was shaped can be kept, never one with a shaping (a piece of a paragraph with
+   * right-to-left text is shaped again when it is drawn); a text drawn often is kept once. At most `maxKeptGlyphs`
+   * glyphs in all: once a run would pass it, nothing more is kept or held, and the writer shapes the rest itself.
+   * @internal
+   */
+  keepForDrawing(face: Face, text: string, size: number, features: readonly string[], script?: NeutralScript): void {
+    if (this.#full) return;
+    const key = this.#keyOf(face, size, features, undefined, script, text, false);
+    if (key === undefined || this.#kept.has(key)) return;
+    const run = this.#held.get(key);
+    if (run === undefined) return;
+    this.#held.delete(key);
+    this.#heldGlyphs -= run.glyphs.length;
+    if (this.#keptGlyphs + run.glyphs.length > this.#maxKept) {
+      this.#full = true;
+      this.#held.clear();
+      this.#heldGlyphs = 0;
+      return;
+    }
+    this.#kept.set(key, run);
+    this.#keptGlyphs += run.glyphs.length;
+  }
+
+  /**
+   * The glyphs kept for `text` (`keepForDrawing`) in `face` at `size` with `features` and with `shaping` or `script`:
+   * `undefined` unless each of these is what it was kept with, the face the same object and `text` the same to the
+   * code unit. The one check that a kept run is the run of the text drawn.
+   * @internal
+   */
+  keptRun(face: Face, text: string, size: number, features: readonly string[], shaping?: Shaping, script?: NeutralScript): KeptRun | undefined {
+    const key = this.#keyOf(face, size, features, shaping, script, text, false);
+    return key === undefined ? undefined : this.#kept.get(key);
+  }
+
+  /** Glyphs kept for the writer so far (`keepForDrawing`), for tests. @internal */
+  get keptGlyphs(): number {
+    return this.#keptGlyphs;
   }
 
   /** Puts a width into the recent generation, and starts a new one when it holds half the bound. */
