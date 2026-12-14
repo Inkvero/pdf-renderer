@@ -538,25 +538,28 @@ const HEADING_HEIGHT = ((): number => {
 })();
 
 describe("beside, generated documents", () => {
-  it(`checks ${DOCUMENTS} documents`, { timeout: 900_000 }, () => {
-    const count = {
-      checked: 0,
-      refused: 0,
-      moved: 0,
-      continued: 0,
-      longContent: 0,
-      shortContent: 0,
-      empty: 0,
-      onePiece: 0,
-      flowing: 0,
-      leadingSpacer: 0,
-      innerSpacer: 0,
-      droppedSpacer: 0,
-      modelled: 0,
-      modelledLines: 0,
-    };
-    const disagreements: string[] = [];
-    for (let seed = 1; seed <= DOCUMENTS; seed += 1) {
+  const count = {
+    checked: 0,
+    refused: 0,
+    moved: 0,
+    continued: 0,
+    longContent: 0,
+    shortContent: 0,
+    empty: 0,
+    onePiece: 0,
+    flowing: 0,
+    leadingSpacer: 0,
+    innerSpacer: 0,
+    droppedSpacer: 0,
+    modelled: 0,
+    modelledLines: 0,
+  };
+  const disagreements: string[] = [];
+  let partsRun = 0;
+
+  /** Checks the documents of seeds `first` to `last`, adding to the shared counts. */
+  const checkSeeds = (first: number, last: number): void => {
+    for (let seed = first; seed <= last; seed += 1) {
       const made = generate(seed);
       const say = (what: string): string => `seed ${seed}: ${what}`;
       let laid: LaidOut;
@@ -889,12 +892,33 @@ describe("beside, generated documents", () => {
       }
       void variant;
     }
-    console.info(`beside, generated: ${JSON.stringify(count)}`);
-    console.info(
-      `beside, model disagreements: ${disagreements.length}\n${disagreements.join("\n")}`,
+  };
+
+  // The documents are checked in slices of equal size, each its own test with its own time limit.
+  const PARTS = 4;
+  const PER_PART = DOCUMENTS / PARTS;
+  for (let part = 1; part <= PARTS; part += 1) {
+    it(
+      `checks documents ${(part - 1) * PER_PART + 1} to ${part * PER_PART} (part ${part} of ${PARTS})`,
+      { timeout: 300_000 },
+      () => {
+        const before = disagreements.length;
+        checkSeeds((part - 1) * PER_PART + 1, part * PER_PART);
+        partsRun += 1;
+        const mine = disagreements.slice(before);
+        console.info(
+          `beside, model disagreements in part ${part}: ${mine.length}\n${mine.join("\n")}`,
+        );
+        // The library places every part where the model of the rules does, wherever the model gives a value.
+        expect(mine, "disagreements with the model").toEqual([]);
+      },
     );
-    // The library places every part where the model of the rules does, wherever the model gives a value.
-    expect(disagreements, "disagreements with the model").toEqual([]);
+  }
+
+  it(`has seen the cases of all ${DOCUMENTS} documents`, ({ skip }) => {
+    if (partsRun !== PARTS) skip();
+    console.info(`beside, generated: ${JSON.stringify(count)}`);
+    expect(count.checked + count.refused).toBe(DOCUMENTS);
     expect(count.checked).toBeGreaterThan(DOCUMENTS * 0.8);
     expect(count.continued).toBeGreaterThan(100);
     expect(count.moved).toBeGreaterThan(20);
