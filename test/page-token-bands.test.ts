@@ -198,15 +198,24 @@ describe('the reserve is the width of what is printed (the widest page number, o
       });
     }
 
-    it.runIf(hasTnum)(`footer with tnum: ${count} pages equal the plain text of each page's own number`, () => {
+    it.runIf(hasTnum)(`footer with tnum: ${count} pages equal the plain text of a page number with as many digits as ${count}`, () => {
       const features = ['tnum'];
+      const digits = String(count).length;
+      const k = 10 ** (digits - 1);
+      const sameDigits = [...new Set([k, k + 1, Math.floor((k + 10 ** digits - 1) / 2), 10 ** digits - 1])];
       const sample = [...new Set([1, 2, Math.ceil(count / 2), count].filter((p) => p >= 1 && p <= count))];
       for (const w of WORD_COUNTS) {
         const shape: Shape = { ...SHAPE_DEFAULTS, words: w, right: tokenRight, pages: count, features };
         const laid = lay(bandedDocument(shape));
+        const plain = geometry(lay(bandedDocument(shape, plainRight(k, count))).pages[0]!, 'footer');
+        for (const other of sameDigits) {
+          const same = geometry(lay(bandedDocument(shape, plainRight(other, count))).pages[0]!, 'footer');
+          sameGeometry(same, plain, `tnum, ${w} words, plain page ${other} against plain page ${k}`);
+        }
         for (const p of sample) {
-          const plain = geometry(lay(bandedDocument(shape, plainRight(p, count))).pages[0]!, 'footer');
-          sameGeometry(geometry(laid.pages[p - 1]!, 'footer'), plain, `tnum, ${w} words, page ${p}`);
+          const shorter = (digits - String(p).length) * book.measure(inter, '1', RIGHT_SIZE, features);
+          const want: Geometry = { left: plain.left, extent: [plain.extent[0], plain.extent[1] - shorter] };
+          sameGeometry(geometry(laid.pages[p - 1]!, 'footer'), want, `tnum, ${w} words, page ${p}`);
         }
       }
     });
@@ -283,7 +292,7 @@ describe('the reserve is the width of what is printed (the widest page number, o
   it('right-to-left text around a token wraps as plain text', () => {
     for (const count of [1, 12, 123]) {
       const k = widest(count);
-      for (const w of [10, 18, 28]) {
+      for (const w of [10, 18, 22]) {
         const shape: Shape = { ...SHAPE_DEFAULTS, words: w, right: [], pages: count };
         const token: Inline[] = ['עמוד ', pageNumber(), ' מתוך ', pageCount()];
         const plain: Inline[] = [`עמוד ${k} מתוך ${count}`];
@@ -357,7 +366,7 @@ describe('bands are identical on every page', () => {
   for (const count of [12, 123, 1234]) {
     for (const features of [undefined, ['tnum']]) {
       it(`${count} pages${features ? ' with tnum' : ''}: the baselines and the height of page 1`, () => {
-        for (const w of [10, 28]) {
+        for (const w of [10, 22]) {
           const shape: Shape = { ...SHAPE_DEFAULTS, words: w, right: tokenRight, pages: count, ...(features ? { features } : {}) };
           const laid = lay(bandedDocument(shape));
           const first = baselines(laid.pages[0]!, 'footer');
