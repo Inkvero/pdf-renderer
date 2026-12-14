@@ -136,7 +136,7 @@ Blocks that are not text (tables, grids, boxes, lines, checkboxes, choices, imag
 | `leading` | A line's box | A block runs from | A line fits a page when |
 | --- | --- | --- | --- |
 | `'around'` (default) | its full line height, with half of the extra distance above the letters and half below | the top of its first line box to the bottom of its last | its whole line box fits, the lower half of the extra distance included |
-| `'between'` | from the cap height of its tallest run to its baseline; the extra distance lies only between one line's baseline and the next line's cap top | its first cap top to its last baseline | its baseline fits |
+| `'between'` | from the cap height of its tallest run, in the font its style names, to its baseline; the extra distance lies only between one line's baseline and the next line's cap top | its first cap top to its last baseline | its baseline fits |
 
 The figures for Inter at 10 pt with `lineHeight: 13.775` (cap height 7.28 pt, so 6.50 pt between lines with `'between'`) and `spaceAfter: 11`:
 

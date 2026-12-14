@@ -7,7 +7,7 @@
 //   "A line takes its ascent, descent and cap height from the face its text's style names, at the run's size, also
 //    for a character drawn from a fallback font (a Hebrew or Arabic stretch included), so a fallback glyph never
 //    moves its line or the lines after it."
-//   "A larger run in the face of the text, or a run whose style names another font, still raises its line."
+//   "A larger run in the face of the text, or a run whose style names another font, still counts for its line as before."
 //
 // The fallback face is made here from DejaVu Sans Mono with metrics much larger than Inter's.
 

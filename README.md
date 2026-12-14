@@ -75,7 +75,7 @@ Every node of the document tree is described in [docs/document-tree.md](docs/doc
 
 ## Line distance
 
-By default half of the extra line distance lies above the letters of each line and half below, and a line fits a page when its whole line height does. Set `style: { font, leading: 'between' }` on the document to put the extra distance only between lines instead: a line then runs from the cap height of its tallest run to its baseline, a block from its first cap top to its last baseline, and a line fits a page when its baseline does. For Inter at 10 pt with a line height of 13.775 pt:
+By default half of the extra line distance lies above the letters of each line and half below, and a line fits a page when its whole line height does. Set `style: { font, leading: 'between' }` on the document to put the extra distance only between lines instead: a line then runs from the cap height of its tallest run (in the font its style names) to its baseline, a block from its first cap top to its last baseline, and a line fits a page when its baseline does. For Inter at 10 pt with a line height of 13.775 pt:
 
 | | default (`'around'`) | `'between'` |
 | --- | --- | --- |
