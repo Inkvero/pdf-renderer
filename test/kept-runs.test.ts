@@ -455,15 +455,15 @@ describe('kept runs belong to the render that shaped them', () => {
     expect(report.bookAliveNow).toBe(false);
 
     // The memory in use after a collection, once each render is over, and the peak of the process, which a render
-    // that starts from what the one before left would raise. A kept bound is about 20 MB (78 bytes a glyph at
-    // 262,144). Without any kept run, three renders of this document leave the heap within 1 MB of each other after
-    // a collection and the peak exactly where the first render put it (measured, three times). The margins are a
-    // fraction of one bound over that: 4 MB of heap, the sharp check, and 20 MB of peak, a coarse one, which the
-    // allocator and the machine's load move by 10 MB or so from run to run.
+    // that starts from what the one before left would raise. A kept bound is about 15 MB at most (about 50 bytes a
+    // glyph at 262,144). Without any kept run, three renders of this document leave the heap within 1 MB of each
+    // other after a collection and the peak exactly where the first render put it (measured, three times). The
+    // margins are a fraction of one bound over that: 4 MB of heap, the sharp check, and 20 MB of peak, a coarse one,
+    // which the allocator and the machine's load move by 10 MB or so from run to run.
     // Straight after a render resolves, with no turn in between and a collection at once, the document of the writer
     // is still finishing its output and is reachable. Nothing it reaches may lead to the kept runs: the heap then is
     // within a few MB of what it is once the process has settled (about 5 MB measured, from the document itself),
-    // where holding the runs of the render showed about 41 MB more (measured, 80979ad). The margin, 16 MB, is
+    // where holding the runs of the render showed about 41 MB more (measured). The margin, 16 MB, is
     // between the two and under a kept bound.
     for (const [i, now] of report.heapNow.entries()) expect(now - report.heap[i]!).toBeLessThan(16 * 2 ** 20);
     const [first, second, third] = report.heap as [number, number, number];
