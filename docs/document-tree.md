@@ -500,7 +500,7 @@ const summary = section([heading(2, ['Zusammenfassung']), paragraph(['Die wichti
 
 ### beside
 
-`beside({ side, width, gap?, content })`. Content that flows beside one fixed block. `side` is a block laid out whole in a column `width` points wide at the right edge of the page body (0 to 14,400, greater than 0); `gap` (default `0`) is the space between the content and the side; `content` is an array of blocks, laid out in the width that is left (the body width less `width` and `gap`) and paginated like the body: its paragraphs, headings, groups, spacers and tables break across pages as they do anywhere else, with the same keeps, widow and orphan control and repeated table headers, only at the narrower width. The content is the part that runs over pages; the side stands once.
+`beside({ side, width, gap?, content })`. Content that flows beside one fixed block. `side` is a block laid out whole in a column `width` points wide at the right edge of the page body (0 to 14,400, greater than 0); `gap` (default `0`, 0 to 14,400 points) is the space between the content and the side; `content` is an array of blocks, laid out in the width that is left (the body width less `width` and `gap`) and paginated like the body: its paragraphs, headings, groups, spacers and tables break across pages as they do anywhere else, with the same keeps, widow and orphan control and repeated table headers, only at the narrower width. The content is the part that runs over pages; the side stands once.
 
 The side stands at the top of the block, on the page where the content starts, and **its column stays reserved for the whole flow**: on every page after the first, the content is still laid out in the narrow width, so its lines do not change width and nothing else is placed in the side's column; it is empty there. What follows the block starts below the taller of the side and the content.
 
@@ -511,7 +511,7 @@ The side stands at the top of the block, on the page where the content starts, a
 - **Where it may stand.** In the main flow only: in `content`, in a group, in a section. It is refused with `DOCUMENT_INVALID`, naming the path, inside a table or grid cell, a box, a placed block, a header or a footer. A group with `keepWithNext` that ends with a `beside` block whose content ends with a table with `splitRows` is refused with `DOCUMENT_INVALID`, naming the group's path, as a group with `keepWithNext` ending with such a table is.
 - **Tags.** The content's tags are those it has laid out alone; the side's follow them, in reading order.
 
-A list of labelled values beside a framed block. The value is a paragraph and the note below it a smaller one, in a group in the value cell; the value's `spaceAfter` sets the distance from the value to the note. A spacer is refused in a cell that is cut across pages, and the note has no space before it, so use `spaceAfter` there. A row can be cut between the value and the note, or inside the note where its widow and orphan rule allows; the distance from one line of a paragraph to the next is the paragraph's line height.
+A list of labelled values beside a framed block. The value is a paragraph and the note below it a smaller one, in a group in the value cell; the value's `spaceAfter` sets the distance from the value to the note. A spacer is refused in a cell that is cut across pages, and the note has no space before it, so use `spaceAfter` there. A row can be cut between the value and the note, or inside the note where its widow and orphan rule allows. `lineHeight` is the height of a whole line (here in points, with the default `leading`), not the gap between two lines: a `lineHeight` of 6.5 on 10 pt text would draw the note over the value.
 
 ```ts
 const details = beside({
@@ -519,7 +519,7 @@ const details = beside({
   gap: mm(8),
   side: box(
     [
-      image({ asset: 'badge', maxWidth: mm(30), align: 'center', alt: 'Badge' }),
+      image({ asset: 'badge', maxWidth: mm(30), maxHeight: mm(20), align: 'center', alt: 'Badge' }),
       paragraph(['Membership'], { weight: 700, align: 'center' }),
       spacer(mm(1)),
       paragraph(['Valid until 2027-12-31'], { align: 'center' }),
@@ -535,8 +535,8 @@ const details = beside({
       rows: values.map(({ label, value, note }) => [
         paragraph([label], { weight: 600 }),
         group([
-          paragraph([value], { lineHeight: 6.5, spaceAfter: 0.3638 }),
-          paragraph([{ text: note, color: '#666666' }], { size: 9, lineHeight: 6.5 }),
+          paragraph([value], { lineHeight: 14, spaceAfter: 2 }),
+          paragraph([{ text: note, color: '#666666' }], { size: 9, lineHeight: 12 }),
         ]),
       ]),
     }),
@@ -544,7 +544,10 @@ const details = beside({
 });
 ```
 
-With Inter at 10 pt and a 9 pt note, `spaceAfter: 0.3638` puts the baseline of the note 6.50 pt below the value's (0.36 gives 6.496). The offset depends on the font: the 9 pt line sits higher in its line box than the 10 pt one by half the difference of ascent less descent (0.364 pt for Inter), and the value's `spaceAfter` is where it is folded in.
+Limits of the width:
+
+- **A part wider than its column is refused.** As in table and grid cells, content or a side that is wider than its column is `LAYOUT_IMPOSSIBLE` ('the content beside a block is wider than its column', 'the side of a beside block is wider than its column'), with the path of the part, instead of being drawn over the other column or past the body.
+- **Strokes and ink.** The stroke of a frame lies half its width outside the column (stroke width / 2), so a frame that fills its column reaches that far past it. The ink of a glyph may overhang the column slightly, by less than a point. No figure beyond stroke width / 2 is promised.
 
 ### pageBreak
 
