@@ -6,6 +6,7 @@
 
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { RenderError } from '../src/errors.ts';
 import { FontBook } from '../src/fonts.ts';
 import { beside, box, group, image, mm, paragraph, spacer, table } from '../src/index.ts';
 import { createLayoutContext } from '../src/layout/blocks.ts';
@@ -56,15 +57,18 @@ const layOut = async (block: Block): Promise<TextItem[]> => {
   return laid.pages.flatMap((page) => page.items.filter((i): i is TextItem => i.kind === 'text'));
 };
 
-/** Every note stands with its ink (cap height of its size) below the baseline of its value. */
-const CAP = 0.728;
+/**
+ * Every note stands with its ink (cap top) below the descender line of its value. Both come from the font itself
+ * through the face of each text item: `descent` is the font's hhea descender (fontkit `descent`), `capHeight` its
+ * OS/2 cap height, so a note that reaches into the p or g of the value fails.
+ */
 const gaps = (texts: TextItem[]): number[] =>
   values.map(({ value, note }) => {
     const v = texts.find((t) => t.text === value);
     const n = texts.find((t) => t.text === note);
     expect(v, value).toBeDefined();
     expect(n, note).toBeDefined();
-    return n!.baseline - n!.size * CAP - v!.baseline;
+    return n!.baseline - n!.face.capHeight(n!.size) - (v!.baseline + v!.face.descent(v!.size));
   });
 
 describe('the beside example of the docs', () => {
@@ -85,6 +89,12 @@ describe('the beside example of the docs', () => {
   it('the old example without maxHeight on the image is refused', async () => {
     const old = exampleOf(docs).replace(' maxHeight: mm(20),', '');
     expect(old).not.toBe(exampleOf(docs));
-    await expect(layOut(build(old))).rejects.toThrow();
+    const error = await layOut(build(old)).then(
+      () => undefined,
+      (e: unknown) => e as RenderError,
+    );
+    expect(error).toBeInstanceOf(RenderError);
+    expect(error!.code).toBe('DOCUMENT_INVALID');
+    expect(error!.details.path).toMatch(/maxHeight$/);
   });
 });
