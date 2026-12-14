@@ -17,7 +17,7 @@ import type { Item, ResolvedAssets, Shape, TagNode, TagRef, TagType, TokenLine }
 import { documentStyle, resolveStyle, spaceAfterOf, toPoints } from './style.ts';
 import type { ResolvedStyle } from './style.ts';
 import type { TokenReserve } from './page-tokens.ts';
-import { gridNaturalWidth, layoutGrid, layoutTable } from './table.ts';
+import { CELL_SLACK, gridNaturalWidth, layoutGrid, layoutTable, rightEdge } from './table.ts';
 
 /**
  * A piece of a block that pagination places as a whole: a line of a paragraph, a table row, an image.
@@ -793,6 +793,21 @@ function layoutBeside(block: Extract<Block, { type: 'beside' }>, width: number, 
   const side = stack(layoutBlock(block.side, block.width, onOnePage({ ...ctx, path: sidePath }, sidePath)));
   if (ctx.pageBody !== undefined && side.height > ctx.pageBody + EPSILON) {
     throw new RenderError('LAYOUT_IMPOSSIBLE', 'a part of the content is taller than the page body', { path: sidePath });
+  }
+  // As in a table cell: a glyph or shape wider than its column would be drawn over the other column or past the body.
+  for (const fragment of fragments) {
+    for (const item of fragment.items) {
+      ctx.checkpoint();
+      if (rightEdge(item, ctx.book) > narrow + CELL_SLACK) {
+        throw new RenderError('LAYOUT_IMPOSSIBLE', 'the content beside a block is wider than its column', { path: fragment.path });
+      }
+    }
+  }
+  for (const item of side.items) {
+    ctx.checkpoint();
+    if (rightEdge(item, ctx.book) > block.width + CELL_SLACK) {
+      throw new RenderError('LAYOUT_IMPOSSIBLE', 'the side of a beside block is wider than its column', { path: sidePath });
+    }
   }
   const sideItems = side.items.map((item) => translate(item, narrow + gap, 0));
   const spaceAfter = spaceAfterOf(ctx.style);

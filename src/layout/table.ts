@@ -163,7 +163,7 @@ export function columnGeometry(
 }
 
 /** The right edge of what an item draws. */
-function rightEdge(item: Item | Shape, book: FontBook): number {
+export function rightEdge(item: Item | Shape, book: FontBook): number {
   switch (item.kind) {
     case 'text':
       return item.x + book.measure(item.face, item.text, item.size, item.features, item.shaping, item.script);
@@ -188,7 +188,7 @@ function rightEdge(item: Item | Shape, book: FontBook): number {
  * How far content may reach past the right edge of its cell: the slack a line may take when it is fitted,
  * and the same again for the rounding of moving it right (beside a checkbox's square, inside a box's inset).
  */
-const CELL_SLACK = 2 * EPSILON;
+export const CELL_SLACK = 2 * EPSILON;
 
 /**
  * Refuses a line with a page token laid out with the numbers the document prints (in a header or footer, see
