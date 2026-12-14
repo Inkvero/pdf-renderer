@@ -3,7 +3,7 @@
 
 // Renders a large generated document three times in this process and prints, as JSON, the memory in use after each
 // render (heap, after a full garbage collection) and the peak resident memory of the process so far, and whether
-// anything is left of the glyph runs the layout kept for the writer once a further render has ended: the runs and
+// anything is left of the glyph runs the layout kept for the writer once a further render has ended (at once, and after the process settled): the runs and
 // the font book, held only weakly, while the fonts of the font memory (`rememberFonts`) are still held. Run with
 // `--expose-gc` in a new process by the kept-runs test, so that the numbers belong to these renders alone.
 
@@ -56,12 +56,18 @@ const settle = async (): Promise<void> => {
 };
 
 const document = generated();
+/** Heap in use after each render: right after it resolved (immediately collected), and once the process settled. */
+const heapNow: number[] = [];
 const heap: number[] = [];
 const peak: number[] = [];
 let pages = 0;
 for (let i = 0; i < 3; i += 1) {
   const result = await render(document, { fonts: formFonts(), fallbackFonts: ['Mono'] });
   pages = result.pageCount;
+  // Straight after the render resolved: no timer or other await in between, so whatever the document of the writer
+  // still reaches while its output ends is still reachable.
+  gc();
+  heapNow.push(process.memoryUsage().heapUsed);
   await settle();
   heap.push(process.memoryUsage().heapUsed);
   // maxRSS is in kilobytes, and is the highest so far.
@@ -72,8 +78,13 @@ for (let i = 0; i < 3; i += 1) {
 const refs: WeakRef<KeptRun>[] = [];
 const seen = new Set<KeptRun>();
 let keptGlyphs = 0;
-const bookRef = await (async (): Promise<WeakRef<FontBook>> => {
+let bookRef!: WeakRef<FontBook>;
+await (async (): Promise<void> => {
   const book = new FontBook(formFonts(), { fallbackFonts: ['Mono'], memory: fontMemory });
+  // Made, and let go of by the engine's rule for a weak reference, in a turn of its own: one made in the turn that
+  // is collected in would be held until the turn ends.
+  bookRef = new WeakRef(book);
+  await new Promise((resolve) => setTimeout(resolve, 20));
   const doc = validateDocument(structuredClone(document));
   const laidOut = paginate(doc, createLayoutContext(doc, book));
   const runs = {
@@ -88,18 +99,21 @@ const bookRef = await (async (): Promise<WeakRef<FontBook>> => {
   };
   await new PdfkitWriter({ runs }).write(laidOut, { title: 't', author: 'a', lang: 'de', creationDate: '2026-12-01', producer: 'p' });
   keptGlyphs = book.keptGlyphs;
-  return new WeakRef(book);
 })();
 const keptRuns = refs.length;
 seen.clear();
+gc();
+const bookAliveNow = bookRef.deref() !== undefined;
 await settle();
 console.log(
   JSON.stringify({
     pages,
     keptGlyphs,
     keptRuns,
+    bookAliveNow,
     runsAlive: refs.filter((ref) => ref.deref() !== undefined).length,
     bookAlive: bookRef.deref() !== undefined,
+    heapNow,
     heap,
     peak,
     fontsKept: fontMemory.size,

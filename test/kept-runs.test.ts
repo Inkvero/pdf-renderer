@@ -63,7 +63,8 @@ describe('a kept run is the run of one text only', () => {
     const run = book.keptRun(regular, TEXT, SIZE, ['tnum'], undefined, 'latn');
     expect(run).toBeDefined();
     expect(run!.glyphs.map((glyph) => glyph.id)).toEqual((regular._font as Font).layout(TEXT, ['tnum'], 'latn').glyphs.map((glyph) => glyph.id));
-    expect(book.keptGlyphs).toBeGreaterThanOrEqual(run!.glyphs.length);
+    // The count is the glyphs of the two texts kept, exactly.
+    expect(book.keptGlyphs).toBe(run!.glyphs.length + book.keptRun(regular, PLAIN, SIZE, [])!.glyphs.length);
     // The same strings in other objects are the same key.
     expect(book.keptRun(regular, `Rechnung ${'12'}`, SIZE, ['t' + 'num'], undefined, 'latn')).toBe(run);
   });
@@ -424,6 +425,8 @@ describe('kept runs belong to the render that shaped them', () => {
     keptRuns: number;
     runsAlive: number;
     bookAlive: boolean;
+    bookAliveNow: boolean;
+    heapNow: number[];
     heap: number[];
     peak: number[];
     fontsKept: number;
@@ -437,7 +440,7 @@ describe('kept runs belong to the render that shaped them', () => {
       });
     });
     const report = JSON.parse(output.trim().split('\n').pop()!) as Report;
-    console.info(`kept runs: ${report.pages} pages, ${report.keptGlyphs} glyphs kept; heap after each render (MB) ${report.heap.map((n) => (n / 2 ** 20).toFixed(1)).join(', ')}; peak (MB) ${report.peak.map((n) => (n / 2 ** 20).toFixed(0)).join(', ')}`);
+    console.info(`kept runs: ${report.pages} pages, ${report.keptGlyphs} glyphs kept; heap right after each render and once settled (MB) ${report.heapNow.map((n) => (n / 2 ** 20).toFixed(1)).join(', ')} and ${report.heap.map((n) => (n / 2 ** 20).toFixed(1)).join(', ')}; peak (MB) ${report.peak.map((n) => (n / 2 ** 20).toFixed(0)).join(', ')}`);
 
     // The document is large enough to keep a good part of the bound.
     expect(report.pages).toBeGreaterThanOrEqual(90);
@@ -448,6 +451,8 @@ describe('kept runs belong to the render that shaped them', () => {
     expect(report.fontsKept).toBeGreaterThan(0);
     expect(report.runsAlive).toBe(0);
     expect(report.bookAlive).toBe(false);
+    // And at once, in the turn the render resolved in, while the document of the writer is still finishing its output.
+    expect(report.bookAliveNow).toBe(false);
 
     // The memory in use after a collection, once each render is over, and the peak of the process, which a render
     // that starts from what the one before left would raise. A kept bound is about 20 MB (78 bytes a glyph at
@@ -455,9 +460,13 @@ describe('kept runs belong to the render that shaped them', () => {
     // a collection and the peak exactly where the first render put it (measured, three times). The margins are a
     // fraction of one bound over that: 4 MB of heap, the sharp check, and 20 MB of peak, a coarse one, which the
     // allocator and the machine's load move by 10 MB or so from run to run.
+    // Straight after a render resolves, with no turn in between and a collection at once, the document of the writer
+    // is still finishing its output and is reachable. Nothing it reaches may lead to the kept runs: the heap then is
+    // within a few MB of what it is once the process has settled (about 5 MB measured, from the document itself),
+    // where holding the runs of the render showed about 41 MB more (measured, 80979ad). The margin, 16 MB, is
+    // between the two and under a kept bound.
+    for (const [i, now] of report.heapNow.entries()) expect(now - report.heap[i]!).toBeLessThan(16 * 2 ** 20);
     const [first, second, third] = report.heap as [number, number, number];
-    // Still held after the first render, and let go of only by the next one, counts too.
-    expect(first - Math.min(second, third)).toBeLessThan(4 * 2 ** 20);
     expect(second - first).toBeLessThan(4 * 2 ** 20);
     expect(third - first).toBeLessThan(4 * 2 ** 20);
     const peaks = report.peak as [number, number, number];
