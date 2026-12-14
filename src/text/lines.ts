@@ -15,6 +15,12 @@ import type { NeutralScript } from './neutral-script.ts';
 export interface Run {
   text: string;
   face: Face;
+  /**
+   * @internal The face the run's style names, set only when `face` is a fallback face that supplies its
+   * characters. The line's ascent, descent and cap height are taken from it (see `makeLine`, `capOf`); measuring,
+   * shaping and drawing use `face`.
+   */
+  styleFace?: Face;
   size: number;
   color: string;
   features: string[];
@@ -655,7 +661,8 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
  */
 export const capOf = (line: Line, fallback: { face: Face; size: number }): number => {
   let cap = -1;
-  for (const run of line.runs) if (run.text !== '' || run.token) cap = Math.max(cap, run.face.capHeight(run.size));
+  // A run in a fallback face counts with the face its style names, so a fallback glyph never moves its line.
+  for (const run of line.runs) if (run.text !== '' || run.token) cap = Math.max(cap, (run.styleFace ?? run.face).capHeight(run.size));
   return cap === -1 ? fallback.face.capHeight(fallback.size) : cap;
 };
 
@@ -664,7 +671,9 @@ const makeLine = (
   maxWidth: number,
   opts: BreakOptions,
 ): Line => {
-  const sized = pieces.length > 0 ? pieces.map((p) => p.run) : [opts.fallback];
+  // A line's metrics are those of the face its text's style names, at the run's size: a piece drawn from a
+  // fallback face counts as if its characters were in that face, so a fallback glyph never moves its line.
+  const sized = pieces.length > 0 ? pieces.map(({ run }) => ({ face: run.styleFace ?? run.face, size: run.size })) : [opts.fallback];
   let ascent = 0;
   let descent = 0;
   let size = 0;

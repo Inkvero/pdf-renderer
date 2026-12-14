@@ -396,7 +396,8 @@ function runsOf(block: TextBlock, ctx: LayoutContext, inlines: string): Run[] {
     if (book.chain(run.face).length === 1) return [{ ...run, text }];
     const pieces = splitByFace(book, run.face, text, ctx.checkpoint, pieceLimit);
     if (pieces.length === 0) return [{ ...run, text }];
-    return pieces.map((piece) => ({ ...run, ...piece }));
+    // A piece in a fallback face keeps the face its style names for the line's metrics (`Run.styleFace`).
+    return pieces.map((piece) => (piece.face === run.face ? { ...run, ...piece } : { ...run, ...piece, styleFace: run.face }));
   });
 }
 

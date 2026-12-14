@@ -174,7 +174,10 @@ export function bidiRuns(typedRuns: Run[], book: FontBook, path: string, inlines
           drawn += image.length === ch.length ? image : ch;
         }
       }
-      pieces.push({ ...run, ...(run.token ? {} : { text: drawn, source }), face: faces[first]!, shaping });
+      const face = faces[first]!;
+      // A stretch from a fallback face (a Hebrew or Arabic one included) takes its style face's metrics for its
+      // line (`Run.styleFace`). This is the place to leave right-to-left stretches out of that rule.
+      pieces.push({ ...run, ...(run.token ? {} : { text: drawn, source }), face, ...(face === run.face ? {} : { styleFace: run.face }), shaping });
       start = k;
     }
     offset += text.length;
