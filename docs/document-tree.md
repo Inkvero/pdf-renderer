@@ -391,7 +391,9 @@ const rule = line({ thickness: 0.75, color: '#777777' });
 
 ### checkbox
 
-`checkbox({ size?, checked?, label?, gap? })`. A square to tick by hand, drawn with a cross when `checked` is `true`. `size` defaults to `mm(4)` and is 0 to 14,400 points. The optional `label` (a list of inlines) stands to the right of the square, `gap` points away (default: half the square's size; 0 to 14,400), with its first line on the bottom edge of the square; it is tagged `P`. The square itself is decoration. In an `auto` column a checkbox is the square, the gap and its label on one line wide.
+`checkbox({ size?, checked?, label?, gap?, drop?, thickness?, markThickness? })`. A square to tick by hand, drawn with a cross when `checked` is `true`. `size` defaults to `mm(4)` and is 0 to 14,400 points. The optional `label` (a list of inlines) stands to the right of the square, `gap` points away (default: half the square's size; 0 to 14,400), with its first baseline on the bottom edge of the square (`drop` below it, when given); it is tagged `P`. The square itself is decoration. In an `auto` column a checkbox is the square, the gap and its label on one line wide.
+
+`drop` is how far the bottom edge of the square sits below the first baseline of the label, in points: 0 to the square's `size`, `0` by default, which puts the square on the baseline. `thickness` is the stroke width of the square, above 0 and at most 10 points, `0.5` by default. `markThickness` is the stroke width of the cross of a checked square, above 0 and at most 10 points; the cross follows `thickness` unless `markThickness` is given. The block is as tall as the square and the label need together, so it grows when a dropped square reaches below the label. A `drop` up to the descent of the label's first line leaves the height of the block as the square and the label give it: the lower of the square's bottom edge and the label's last line. Under the default leading (`'around'`), when the square is taller than the room above the label's first baseline, a dropped square lets the label move up, and the block can then be shorter than without the drop. Without these keys, or with them at their defaults, the output is unchanged.
 
 ```ts
 const consent = checkbox({ label: ['I agree to be contacted by email.'] });
@@ -399,7 +401,7 @@ const consent = checkbox({ label: ['I agree to be contacted by email.'] });
 
 ### choices
 
-`choices({ items, size?, gap?, spacing?, rowGap? })`. Squares with their labels that flow in a line and wrap onto the next one like words: the answers of one question on a form.
+`choices({ items, size?, gap?, spacing?, rowGap?, drop?, thickness?, markThickness? })`. Squares with their labels that flow in a line and wrap onto the next one like words: the answers of one question on a form.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -408,10 +410,13 @@ const consent = checkbox({ label: ['I agree to be contacted by email.'] });
 | `gap` | number, 0 to 14,400 | half the size | From a square to its label. |
 | `spacing` | number, 0 to 14,400 | the size | Between the items of a line. |
 | `rowGap` | number, 0 to 14,400 | `0` | Between lines. |
+| `drop` | number, 0 to the size | `0` | How far the bottom edge of each square sits below the first baseline of its label. |
+| `thickness` | number, above 0 to 10 | `0.5` | The stroke width of each square. |
+| `markThickness` | number, above 0 to 10 | `thickness` | The stroke width of the cross of a checked square: it follows `thickness` unless `markThickness` is given. |
 
 Each item is the square, the gap and its label on one line wide (a label that draws nothing leaves the square alone). Items are placed from left to right, `spacing` apart. An item goes on the current line when it fits the width that is left; otherwise it starts a new line, `rowGap` below. An item wider than the whole width has a line of its own, and its label wraps in the width to the right of its square, as a checkbox label does; when there is no room there at all, the block is `LAYOUT_IMPOSSIBLE`. When the block is laid out, a label of more than 2,048 UTF-16 code units is not measured: it counts as wider than any line, so its item stands alone and its label wraps. (The natural width of a block in an `auto` column measures every label like the text of any cell, and refuses a line of more than 20,000 code units, see table.)
 
-In a line, the first lines of all labels share one baseline, and every square sits on it with its bottom edge, as in a checkbox; a line is as tall as what it holds. In an `auto` column a choices block is all its items on one line wide.
+In a line, the first lines of all labels share one baseline, and every square sits on it with its bottom edge, `drop` below it when given, as in a checkbox; a line is as tall as what it holds, so it grows when a dropped square reaches below its labels. The height rule for a `drop` up to the descent, given under checkbox, holds for a line of choices. In an `auto` column a choices block is all its items on one line wide.
 
 A choices block is one piece for pagination, like a grid or a box: it never splits across pages, and one taller than the page body is `LAYOUT_IMPOSSIBLE`. Each label is tagged `P`, in the order of the items; the squares and crosses are decoration. Allowed wherever a checkbox is: in table and grid cells, boxes, placed blocks, headers and footers, but not in a body cell of a table with `splitRows`.
 
