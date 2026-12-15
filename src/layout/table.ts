@@ -190,6 +190,26 @@ function rightEdge(item: Item | Shape, book: FontBook): number {
  */
 const CELL_SLACK = 2 * EPSILON;
 
+/**
+ * Refuses a line with a page token laid out with the numbers the document prints (in a header or footer, see
+ * `LayoutContext.tokenReserve`) whose items leave `width` from 0 on either side by more than `CELL_SLACK`: a number
+ * wider than its column would otherwise be drawn past the left edge where its line is aligned right or centred, or set
+ * right to left. Other content, and lines with a page token measured as `000`, keep the check of the right edge alone.
+ */
+export function checkTokenLines(items: readonly Item[], width: number, ctx: LayoutContext, message: string, path: string): void {
+  if (!ctx.tokenReserve) return;
+  for (const item of items) {
+    if (item.kind !== 'text' || item.line === undefined) continue;
+    ctx.checkpoint();
+    if (item.x < -CELL_SLACK || rightEdge(item, ctx.book) > width + CELL_SLACK) {
+      throw new RenderError('LAYOUT_IMPOSSIBLE', message, { path });
+    }
+  }
+}
+
+/** The error of content wider than its cell. */
+const CELL_TOO_WIDE = 'the content of a cell is wider than its column';
+
 /** A cell's block laid out in `inner` width, its fragments stacked: items relative to the content box. */
 function layoutCell(block: Block, inner: number, ctx: LayoutContext): { items: Item[]; height: number } {
   // A cell is never split: breaks and keeps inside it do not apply.
@@ -197,9 +217,10 @@ function layoutCell(block: Block, inner: number, ctx: LayoutContext): { items: I
   for (const item of items) {
     // A glyph wider than a narrow column would be drawn across its edge.
     if (rightEdge(item, ctx.book) > inner + CELL_SLACK) {
-      throw new RenderError('LAYOUT_IMPOSSIBLE', 'the content of a cell is wider than its column', { path: ctx.path });
+      throw new RenderError('LAYOUT_IMPOSSIBLE', CELL_TOO_WIDE, { path: ctx.path });
     }
   }
+  checkTokenLines(items, inner, ctx, CELL_TOO_WIDE, ctx.path);
   return { items, height };
 }
 
@@ -281,9 +302,10 @@ function layoutRowParts(cells: Block[], geometry: Geometry, ctx: LayoutContext, 
       y += fragment.height;
       for (const item of fragment.items) {
         if (rightEdge(item, ctx.book) > inner[c]! + CELL_SLACK) {
-          throw new RenderError('LAYOUT_IMPOSSIBLE', 'the content of a cell is wider than its column', { path: cellCtx.path });
+          throw new RenderError('LAYOUT_IMPOSSIBLE', CELL_TOO_WIDE, { path: cellCtx.path });
         }
       }
+      checkTokenLines(fragment.items, inner[c]!, ctx, CELL_TOO_WIDE, cellCtx.path);
     });
     return { fragments, top, x: x[c]! + insetX };
   });

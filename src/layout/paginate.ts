@@ -10,6 +10,8 @@ import { EPSILON } from '../units.ts';
 import { avoidBreak, layoutBlock, layoutBlocks, levelsOf } from './blocks.ts';
 import type { Fragment, LayoutContext, SplitFragment } from './blocks.ts';
 import { asLayoutArtifact, countItems, translate } from './items.ts';
+import { createTokenReserve } from './page-tokens.ts';
+import { checkTokenLines } from './table.ts';
 import type { Item, LaidOut, Page, TokenLine } from './items.ts';
 
 /** Share of the margin used as the band offset when a band sets none. */
@@ -71,10 +73,19 @@ export function* paginateSteps(doc: DocumentNode, ctx: LayoutContext, options: P
   const bodyWidth = pageWidth - margins.left - margins.right;
   const bodyHeight = pageHeight - margins.top - margins.bottom;
 
+  // The bands are laid out first with page tokens as `000`, so that their errors come before those of the content,
+  // in the same order as when that was their only layout. A band with a page token is laid out again once the page
+  // count is known (below); one without keeps these items.
+  const bandKeys = ['header', 'footer', 'firstHeader', 'firstFooter'] as const;
   const bands: Partial<Record<BandKey, Item[]>> = {};
-  for (const key of ['header', 'footer', 'firstHeader', 'firstFooter'] as const) {
+  const charged: Partial<Record<BandKey, { items: number; segments: number }>> = {};
+  for (const key of bandKeys) {
     const band = doc.page[key];
-    if (band) bands[key] = layoutBand(doc, band, key, bodyWidth, ctx);
+    if (band) {
+      const before = { items: ctx.budget.items, segments: ctx.budget.segments };
+      bands[key] = layoutBand(doc, band, key, bodyWidth, ctx);
+      charged[key] = { items: ctx.budget.items - before.items, segments: ctx.budget.segments - before.segments };
+    }
     yield;
   }
 
@@ -114,6 +125,32 @@ export function* paginateSteps(doc: DocumentNode, ctx: LayoutContext, options: P
   const bodies = yield* flow(fragments, reach, bodyHeight, ctx, maxPages);
   if (bodies.length > maxPages) throw tooManyPages(maxPages);
 
+  // The page count is final: the content never depends on the bands. Each band with a page token is laid out again
+  // with its tokens as wide as the numbers the document prints, the same items on every page. It is charged only
+  // for what it makes beyond its first layout.
+  const reserve = createTokenReserve(bodies.length, ctx.book, ctx.checkpoint);
+  for (const key of bandKeys) {
+    const band = doc.page[key];
+    const first = bands[key];
+    if (band && first?.some(hasToken)) {
+      let items = 0;
+      let segments = 0;
+      const reserveCtx: LayoutContext = {
+        ...ctx,
+        tokenReserve: reserve,
+        charge: (more: number, moreSegments = 0): void => {
+          items += more;
+          segments += moreSegments;
+        },
+      };
+      const laidOut = layoutBand(doc, band, key, bodyWidth, reserveCtx);
+      const before = charged[key]!;
+      ctx.charge(Math.max(0, items - before.items), Math.max(0, segments - before.segments));
+      bands[key] = laidOut;
+    }
+    yield;
+  }
+
   const pages: Page[] = [];
   for (const [index, placed] of bodies.entries()) {
     ctx.checkpoint();
@@ -144,6 +181,12 @@ export function* paginateSteps(doc: DocumentNode, ctx: LayoutContext, options: P
   return { pages, tags: ctx.tags };
 }
 
+/** Whether an item shows a page number or count. */
+const hasToken = (item: Item): boolean => item.kind === 'text' && item.token !== undefined;
+
+/** The placeholder at the start of a page token run's text. */
+const PLACEHOLDER = /^[0-9]+/;
+
 const tooManyPages = (maxPages: number): RenderError =>
   new RenderError('LIMIT_EXCEEDED', `the document has more than ${maxPages} pages`, { limit: 'maxPages', value: maxPages });
 
@@ -171,6 +214,8 @@ function layoutBand(doc: DocumentNode, band: Band, key: BandKey, width: number, 
     for (const item of fragment.items) items.push(translate(item, 0, y));
     y += fragment.height;
   });
+  // A page number or count wider than the band, at either side, outside a cell (which checks its own column).
+  checkTokenLines(items, width, bandCtx, `the ${key} is wider than the page body`, path);
 
   let top: number;
   if (header) {
@@ -502,8 +547,9 @@ function resolveTokens(items: Item[], pageNumber: number, pageCount: number, boo
     const left = runs[0]!.x - offset(oldWidth);
     const texts = runs.map((run) => {
       if (!run.token) return run.text;
-      // The placeholder is `000`, followed by a hyphen when the line was hyphenated right after it.
-      return String(run.token === 'pageNumber' ? pageNumber : pageCount) + run.text.slice(3);
+      // The placeholder is digits (`000`, or the reserve of a header or footer), followed by a hyphen when the line
+      // was hyphenated right after it.
+      return String(run.token === 'pageNumber' ? pageNumber : pageCount) + run.text.replace(PLACEHOLDER, '');
     });
     const widths = runs.map((run, k) => widthOf(run, texts[k]!));
     let x = left + offset(widths.reduce((sum, w) => sum + w, 0));

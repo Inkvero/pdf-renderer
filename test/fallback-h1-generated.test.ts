@@ -32,14 +32,14 @@ import {
 } from "./support/fallback-documents.ts";
 import { pinnedHash } from "./support/pinned.ts";
 
-/** The sha256 of the pinned hashes (or refusals) of the documents of one part, in order; the same on 0.11.0. */
+/** The sha256 of the pinned hashes (or refusals) of the documents of one part, in order. */
 const PINNED = [
-  "a4d22d7882a46f5cdb2104332ab3d6d2c6f1415e1364f07bcaf7e204c3636158",
-  "9e2b936ece3f284218932467acaf76f0f16ea8e1df97cf94a311d143e7d696e5",
-  "c33e1f50cbe65674c8b41e3030433656ed42f92dd8e69ade185a76f87df40b3f",
+  "b8fa80a29d1431e2b33b5534a25bb8dca3a53b4953594bb25e2ffc879295b28d",
+  "461e2155f771b478660ad11beafb6774093e3e42f8ada06b072f66a42a613ec4",
+  "fcd2c7e13877bf6e0f516095883f710c2ae543cff199f996d848a3d8ed1222b5",
 ];
 const PINNED_SHORT =
-  "cb62401a9edd11c4ee37119b7ed3ba9e684fcf99d48129b911d50a83386cd2c9";
+  "bcec9c25ee85e924365f8bf6e0b1ac19ea5984e8aa97b5f98704465d58f7b7aa";
 
 const books = new Map<string, FontBook>();
 const bookFor = (

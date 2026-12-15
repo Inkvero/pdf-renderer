@@ -25,7 +25,10 @@ export interface Run {
   color: string;
   features: string[];
   lang: string;
-  /** Replaced by the page number or page count later; laid out as `'000'`. */
+  /**
+   * Replaced by the page number or page count later; laid out as its placeholder: `'000'`, or what
+   * `BreakOptions.tokenText` gives.
+   */
   token?: 'pageNumber' | 'pageCount';
   /** Set on a run in a fallback face without a hyphen: no hyphen is added at a line break after it. */
   noHyphen?: true;
@@ -99,6 +102,12 @@ export interface BreakOptions {
    * @internal
    */
   natural?: true;
+  /**
+   * The placeholder a page token run is laid out as, in place of `'000'`: digits only, given the run and the shaping
+   * and script it is measured with (those of the piece it becomes). Set only where the numbers are known.
+   * @internal
+   */
+  tokenText?: (run: Run, shaping: Shaping | undefined, script: NeutralScript | undefined) => string;
 }
 
 /** A height that the lines of one paragraph cannot pass without the paragraph failing anyway. */
@@ -109,13 +118,18 @@ export interface TextBound {
   contained?: true;
 }
 
-/** What a token run is measured and drawn as until the real number is known. */
+/** What a token run is measured and drawn as until the real number is known, unless `BreakOptions.tokenText` is set. */
 const TOKEN_TEXT = '000';
 /**
- * A page token in the typed text of a line (`Line.logical`): as long as `TOKEN_TEXT`, made of a control character
- * that cleaned text never holds, so that pagination can put in the digits.
+ * A page token in the typed text of a line (`Line.logical`): as long as its placeholder, made of control characters
+ * that cleaned text never holds, so that pagination can put in the digits: a mark for the token, then a filler.
  */
-export const TYPED_TOKEN = { pageNumber: '\u0001\u0001\u0001', pageCount: '\u0002\u0002\u0002' } as const;
+const TYPED_MARK = { pageNumber: '\u0001', pageCount: '\u0002' } as const;
+const TYPED_FILL = '\u0003';
+const typedToken = (token: 'pageNumber' | 'pageCount', length: number): string => TYPED_MARK[token] + TYPED_FILL.repeat(length - 1);
+/** Finds each page token in the typed text of a line, whatever the length of its placeholder. */
+// oxlint-disable-next-line no-control-regex -- the marks and filler are control characters
+export const TYPED_TOKEN: { readonly pageNumber: RegExp; readonly pageCount: RegExp } = { pageNumber: /\u0001\u0003*/g, pageCount: /\u0002\u0003*/g };
 const SOFT_HYPHEN = '\u00ad';
 /**
  * A first segment of a line longer than this many code units is first measured only a little past where
@@ -158,6 +172,34 @@ interface Piece {
 }
 
 /**
+ * The placeholder of each page token run (undefined for other runs), from `tokenText` with the shaping and script
+ * the run is measured with in `breakLinesTraced`: its own shaping, and where that names no script, the script of
+ * the text around it (`NeutralScripts`). Digits have no script of their own, so that script does not depend on
+ * how many digits the placeholders have, and is found here on the text with every token as `TOKEN_TEXT`.
+ */
+function tokenPlaceholders(runs: Run[], tokenText: NonNullable<BreakOptions['tokenText']>, book: FontBook, checkpoint: () => void): (string | undefined)[] | undefined {
+  if (!runs.some((run) => run.token)) return undefined;
+  let text = '';
+  const tokens: { index: number; start: number; end: number }[] = [];
+  for (const [index, run] of runs.entries()) {
+    const piece = run.token ? TOKEN_TEXT : book.cleanText(run.text);
+    if (run.token) tokens.push({ index, start: text.length, end: text.length + piece.length });
+    text += piece;
+  }
+  const neutral = new NeutralScripts(text, checkpoint);
+  const out: (string | undefined)[] = new Array<string | undefined>(runs.length);
+  for (const { index, start, end } of tokens) {
+    checkpoint();
+    const run = runs[index]!;
+    const given = run.shaping;
+    const script = given?.script === undefined ? neutral.at(start, end, run.lang) : undefined;
+    const shaping = given && script ? { ...given, script } : given;
+    out[index] = tokenText(run, shaping, shaping ? undefined : script);
+  }
+  return out;
+}
+
+/**
  * First-fit line breaking of styled runs into lines no wider than `maxWidth` where at all possible. Every
  * width in the result is measured exactly as the text is drawn; where a line ends is found from estimates
  * and confirmed by exact measurement, which gives first fit whenever a line grows wider with every piece
@@ -189,19 +231,23 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
   const checkpoint = opts.checkpoint ?? ((): void => {});
 
   // The text of all runs in one string, so break opportunities ignore run boundaries.
+  const placeholders = opts.tokenText ? tokenPlaceholders(runs, opts.tokenText, book, checkpoint) : undefined;
+  const placeholderOf = (index: number): string => placeholders?.[index] ?? TOKEN_TEXT;
   let all = '';
   const spans: Span[] = [];
-  for (const run of runs) {
-    const text = run.token ? TOKEN_TEXT : book.cleanText(run.text);
+  for (const [index, run] of runs.entries()) {
+    const text = run.token ? placeholderOf(index) : book.cleanText(run.text);
     if (text === '') continue;
     spans.push({ run, start: all.length, end: all.length + text.length });
     all += text;
   }
   // A paragraph with right-to-left text: its text as typed (mirroring keeps every offset), for each line's
   // text in the tag tree.
-  // A page token stands as three control characters there (never in typed text, which is cleaned of them),
-  // replaced by its digits once they are known (`TYPED_TOKEN`).
-  const typed = runs.some((run) => run.shaping) ? runs.map((run) => (run.token ? TYPED_TOKEN[run.token] : book.cleanText(run.source ?? run.text))).join('') : undefined;
+  // A page token stands as control characters there, as many as its placeholder has digits (never in typed text,
+  // which is cleaned of them), replaced by its digits once they are known (`TYPED_TOKEN`).
+  const typed = runs.some((run) => run.shaping)
+    ? runs.map((run, index) => (run.token ? typedToken(run.token, placeholderOf(index).length) : book.cleanText(run.source ?? run.text))).join('')
+    : undefined;
 
   /** Index of the first span that ends after `pos`: spans are in order and do not overlap. */
   const spanAfter = (pos: number): number => {
