@@ -13,7 +13,7 @@ import type { Example } from './files.ts';
 const NUMBER = '2026-0193';
 /** A made-up account: the check digits 00 make it invalid on purpose. */
 const IBAN = 'DE00 0000 0000 0000 0000 00';
-const VAT_PERCENT = 20;
+const VAT_PERCENT = 19;
 
 /** An amount written the English way, `1,234.56`. */
 const money = (cents: number): string => euros(cents).replace(/[.,]/g, (mark) => (mark === '.' ? ',' : '.'));
@@ -113,7 +113,7 @@ export function invoice(): Example {
                 detail('Invoice number', paragraph([NUMBER])),
                 detail('Invoice date', paragraph(['31.12.2026'])),
                 detail('Customer number', paragraph(['C-0012'])),
-                detail('Period', paragraph(['1.1.–31.12.2026'])),
+                detail('Period', paragraph(['01.01.–31.12.2026'])),
               ],
             }),
           ],
@@ -156,7 +156,7 @@ export function invoice(): Example {
             columns: [{ fr: 1 }, { width: mm(35), align: 'right' }],
             cells: [
               [paragraph(['Net total']), paragraph([money(net)], figures)],
-              [paragraph([`VAT ${VAT_PERCENT} %`]), paragraph([money(vat)], figures)],
+              [paragraph([`VAT ${VAT_PERCENT}%`]), paragraph([money(vat)], figures)],
             ],
           }),
           line({ thickness: 0.75 }),

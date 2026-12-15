@@ -20,9 +20,9 @@ import { pinnedHash } from "./support/pinned.ts";
 /** The fixture, then the letter, the invoice and the form. */
 const PINNED_EXAMPLES: string[] = [
   "ee25d77a92df54855078b66187e9ea394cf51d59c111381108e7739b714aa2f7",
-  "ed4a49b550c749d079c5b487d98390d569e049d08246f333dadfb0c7ef9a6c41",
-  "4611371fb671b596027b1f240f132a0088435c03c0bc6c5f2d5d19bd4337ca90",
-  "6d25513f55a4c4f8af2e99f7d7b0c97cf7836789693d5658f53ab19eb3949a96",
+  "9cc955a18c2df6a3489ffce6208c5574257079ade6a36496776ee7f5061aa1ce",
+  "c1af68fc990130f83fa474193729fc69e422643a2063b63e9d084028b67c7952",
+  "8d0fa549ec96d66d7af3eff7dac83efe6093882ffb5bc131424c53ebf194acea",
 ];
 
 /** One digest per run of 500 generated documents. */

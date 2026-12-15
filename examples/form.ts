@@ -64,7 +64,8 @@ export function form(): Example {
       heading(1, ['Workshop Day Registration']),
       paragraph([
         'Please fill in the form and hand it in at the front desk of the centre, or send it to the address above. ',
-        'Registration is open until 15 March; places are given in the order in which forms arrive.',
+        'Registration is open until 15 March 2027; places are given in the order in which forms arrive. ',
+        'The workshop day is Saturday, 17 April 2027.',
       ]),
       field('Name'),
       field('Address'),

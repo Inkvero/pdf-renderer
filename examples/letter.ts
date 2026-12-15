@@ -102,7 +102,7 @@ export function letter(): Example {
         height: mm(40),
         content: [
           paragraph(
-            ['Your contact\n', text('Alex Sample', { weight: 600 }), '\nalex.sample@example.org\nOpen Mon–Thu 9–12'],
+            ['Your contact\n', text('Alex Sample', { weight: 600 }), '\nalex.sample@example.org\nAvailable Mon–Thu 9–12'],
             { size: 8, lineHeight: 11 },
           ),
         ],
@@ -114,8 +114,8 @@ export function letter(): Example {
       heading(1, [`Quotation ${REFERENCE}`]),
       paragraph(['Dear Ms Sample,']),
       paragraph([
-        'thank you for your enquiry of 24.11.2026. We are pleased to offer you the workshop furnishings you asked ',
-        'about: twelve height-adjustable workbenches with the matching storage cabinets and lighting. The prices ',
+        'Thank you for your enquiry of 24.11.2026. We are pleased to offer you the workshop furnishings you asked ',
+        'about: twelve height-adjustable workbenches with the matching storage cabinets. The prices ',
         'are valid until the end of January and include the installation by our own team.',
       ]),
       paragraph([
@@ -130,7 +130,7 @@ export function letter(): Example {
           [paragraph(['Items']), paragraph(['24 units'])],
           [paragraph(['Price of the goods']), amount(goods)],
           [paragraph(['Delivery and installation']), amount(delivery)],
-          [paragraph(['Discount, 5 %']), amount(-discount)],
+          [paragraph(['Discount, 5%']), amount(-discount)],
           [paragraph([text('Total', { weight: 700 })]), paragraph([text(`${english(total)} €`, { weight: 700 })], { features: ['tnum'] })],
         ],
         rules: true,
@@ -166,14 +166,14 @@ export function letter(): Example {
         [
           heading(2, ['Zusammenfassung auf Deutsch']),
           paragraph([
-            'Dieses Angebot umfasst zwölf höhenverstellbare Werkbänke mit passenden Lagerschränken und Beleuchtung. ',
-            `Der Warenwert beträgt EUR ${euros(goods)}, hinzu kommen EUR ${euros(delivery)} für Lieferung und Montage. `,
-            `Bei einer Bestellung bis zum Jahresende gewähren wir einen Preisnachlass von EUR ${euros(discount)}, `,
-            `der Gesamtbetrag beträgt somit EUR ${euros(total)}.`,
+            'Dieses Angebot umfasst zwölf höhenverstellbare Werkbänke mit passenden Lagerschränken. ',
+            `Der Warenwert beträgt EUR\u00a0${euros(goods)}, hinzu kommen EUR\u00a0${euros(delivery)} für Lieferung und Montage. `,
+            `Bei einer Bestellung bis zum Jahresende gewähren wir einen Preisnachlass von EUR\u00a0${euros(discount)}, `,
+            `der Gesamtbetrag beträgt somit EUR\u00a0${euros(total)}.`,
           ]),
           paragraph([
             'Die Lieferzeitvereinbarung treffen wir nach Ihrer Bestellung gemeinsam mit Ihnen. Die Zahlungsbedingungen, ',
-            'die Gewährleistungsfristen und die Montagevoraussetzungen finden Sie in den beigefügten Geschäftsbedingungen; ',
+            'die Gewährleistungsfristen und die Montagevoraussetzungen finden Sie in unseren Geschäftsbedingungen auf example.org; ',
             'Rückfragen beantwortet Ihnen unser Kundenbetreuungsteam gern.',
           ]),
         ],

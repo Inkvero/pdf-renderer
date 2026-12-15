@@ -161,10 +161,10 @@ describe('compression', () => {
   it('writes the bytes it wrote before it compressed by itself', { timeout: 120_000 }, async () => {
     const pinned: Record<string, string> = {
       basic: 'ee25d77a92df54855078b66187e9ea394cf51d59c111381108e7739b714aa2f7',
-      letter: 'ed4a49b550c749d079c5b487d98390d569e049d08246f333dadfb0c7ef9a6c41',
-      invoice: '4611371fb671b596027b1f240f132a0088435c03c0bc6c5f2d5d19bd4337ca90',
-      form: '6d25513f55a4c4f8af2e99f7d7b0c97cf7836789693d5658f53ab19eb3949a96',
-      'form-112': '5346ab43b3bae47c644f3b7aad14a53a9743d25ab44a4ee1070510d311cbf030',
+      letter: '9cc955a18c2df6a3489ffce6208c5574257079ade6a36496776ee7f5061aa1ce',
+      invoice: 'c1af68fc990130f83fa474193729fc69e422643a2063b63e9d084028b67c7952',
+      form: '8d0fa549ec96d66d7af3eff7dac83efe6093882ffb5bc131424c53ebf194acea',
+      'form-112': '3bcc09f3d1f0544ebedfcad07180eb02801eaa64dde93e1456bc9780ca991023',
       'every-kind-0': '91a5d51003a0e8936946e3dfd3389c3c9618e97590a71f750fd8b162a7f3ca90',
     };
     for (const sample of [...samples(), longForm(), everyKind(0)]) {
