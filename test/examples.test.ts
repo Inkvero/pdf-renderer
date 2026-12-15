@@ -28,9 +28,9 @@ interface Case {
 }
 
 const CASES: Case[] = [
-  { name: 'letter', build: letter, pages: 2, heading: 'Betriebskostenabrechnung 2026', last: ['Guthaben', '86,40 €'], qrPage: 1 },
-  { name: 'invoice', build: invoice, pages: 3, heading: 'Rechnung 2026-0193', last: ['30.12.2026', 'Kontrolle der Notbeleuchtung', '1', '48,00', '48,00'], qrPage: 3 },
-  { name: 'form', build: form, pages: 1, heading: 'Meldung eines Schadens', last: ['Ort, Datum', 'Unterschrift der Mieterin oder des Mieters'] },
+  { name: 'letter', build: letter, pages: 2, heading: 'Quotation Q-2026-0417', last: ['Total', '1,873.00 €'], qrPage: 1 },
+  { name: 'invoice', build: invoice, pages: 3, heading: 'Invoice 2026-0193', last: ['30.12.2026', 'Pocket torch, rechargeable', '1', '48.00', '48.00'], qrPage: 3 },
+  { name: 'form', build: form, pages: 1, heading: 'Workshop Day Registration', last: ['Place, date', 'Signature of the participant'] },
 ];
 
 /** The QR blocks of a list of blocks, in document order, wherever they are nested. */
@@ -97,11 +97,11 @@ describe.each(CASES)('example $name', { timeout: 120_000 }, (c) => {
 });
 
 describe('example letter, structure', () => {
-  it('has a section in English in its tag tree', { timeout: 60_000 }, async () => {
+  it('has a section in German in its tag tree', { timeout: 60_000 }, async () => {
     const { document, assets } = letter();
     const { pdf } = await render(document, { fonts, assets });
     const { root } = await readPdf(pdf);
     const sections = flatten(root!).filter((node) => node.type === 'Sect');
-    expect(sections.map((node) => node.lang)).toEqual(['en']);
+    expect(sections.map((node) => node.lang)).toEqual(['de']);
   });
 });

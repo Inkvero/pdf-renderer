@@ -936,16 +936,41 @@ function layoutLine(block: Extract<Block, { type: 'line' }>, width: number, ctx:
   return [{ height: thickness, items: [item], breakBefore: 'allowed', spaceAfter: spaceAfterOf(ctx.style), path: ctx.path }];
 }
 
+/** How a square is placed and drawn: its side, the gap to its label, its drop and its strokes, defaults filled in. */
+interface SquareMetrics {
+  size: number;
+  gap: number;
+  /** How far the bottom edge of the square sits below the first baseline of the label. */
+  drop: number;
+  /** The stroke of the square; the default is the very object drawn when no thickness is given. */
+  stroke: { width: number; color: string };
+  /** The thickness of the two diagonals of a checked square. */
+  markThickness: number;
+}
+
+/** The metrics of the square of a checkbox or of choices: `drop` 0 and strokes of 0.5 unless the block says otherwise. */
+const squareMetrics = (block: { size?: number; gap?: number; drop?: number; thickness?: number; markThickness?: number }): SquareMetrics => {
+  const size = block.size ?? CHECKBOX_SIZE;
+  const thickness = block.thickness ?? DRAWING.width;
+  return {
+    size,
+    gap: block.gap ?? size * CHECKBOX_GAP,
+    drop: block.drop ?? 0,
+    stroke: thickness === DRAWING.width ? DRAWING : { width: thickness, color: DRAWING.color },
+    markThickness: block.markThickness ?? thickness,
+  };
+};
+
 /**
  * A stroked square `size` wide, with two diagonals when checked, and a label `gap` to its right, laid out in
- * `room`. The first baseline of the label sits on the bottom edge of the square: the square moves down when
- * the label's first line needs more room above its baseline than the square is tall, otherwise the label
- * moves down. `baseline` is where that edge is, from the top; a label that draws nothing leaves the square
- * alone, with its bottom edge as the baseline. `ctx` is the context of the unbreakable fragment it goes into.
+ * `room`. The first baseline of the label sits `drop` above the bottom edge of the square: the square moves
+ * down when the label's first line needs more room above that point than the square is tall, otherwise the
+ * label moves down. The fragment is tall enough for both. `baseline` is where the label's first baseline is,
+ * from the top; a label that draws nothing leaves the square alone, with the baseline `drop` above its bottom
+ * edge. `ctx` is the context of the unbreakable fragment it goes into.
  */
 function squareWithLabel(
-  size: number,
-  gap: number,
+  { size, gap, drop, stroke, markThickness }: SquareMetrics,
   checked: boolean,
   content: Inline[] | undefined,
   room: number,
@@ -959,12 +984,12 @@ function squareWithLabel(
   }
   const first = label?.items.find((item): item is Extract<Item, { kind: 'text' }> => item.kind === 'text');
   const baseline = first?.baseline ?? 0;
-  const squareY = Math.max(0, baseline - size);
-  const labelY = Math.max(0, size - baseline);
+  const squareY = Math.max(0, baseline + drop - size);
+  const labelY = Math.max(0, size - drop - baseline);
 
-  const mark = { thickness: DRAWING.width, color: DRAWING.color, ...artifactOf(ctx) };
+  const mark = { thickness: markThickness, color: stroke.color, ...artifactOf(ctx) };
   ctx.charge(checked ? 3 : 1);
-  const items: Item[] = [{ kind: 'rect', x: 0, y: squareY, width: size, height: size, stroke: DRAWING, ...artifactOf(ctx) }];
+  const items: Item[] = [{ kind: 'rect', x: 0, y: squareY, width: size, height: size, stroke, ...artifactOf(ctx) }];
   if (checked) {
     const [near, far] = [squareY + 0.2 * size, squareY + 0.8 * size];
     items.push({ kind: 'line', x1: 0.2 * size, y1: near, x2: 0.8 * size, y2: far, ...mark });
@@ -972,25 +997,24 @@ function squareWithLabel(
   }
   if (label) for (const item of label.items) items.push(translate(item, size + gap, labelY));
   const height = Math.max(squareY + size, label ? labelY + label.height : 0);
-  return { items, height, baseline: squareY + size };
+  return { items, height, baseline: squareY + size - drop };
 }
 
 /** A square with an optional label to its right, half the square's size away unless `gap` says otherwise. */
 function layoutCheckbox(block: Extract<Block, { type: 'checkbox' }>, width: number, ctx: LayoutContext): Fragment[] {
-  const size = block.size ?? CHECKBOX_SIZE;
-  const gap = block.gap ?? size * CHECKBOX_GAP;
-  const room = width - size - gap;
+  const metrics = squareMetrics(block);
+  const room = width - metrics.size - metrics.gap;
   if (block.label && room <= 0) throw new RenderError('LAYOUT_IMPOSSIBLE', 'a checkbox label has no room next to its square', { path: ctx.path });
-  const { items, height } = squareWithLabel(size, gap, block.checked === true, block.label, room, onOnePage(ctx, ctx.path), `${ctx.path}.label`);
+  const { items, height } = squareWithLabel(metrics, block.checked === true, block.label, room, onOnePage(ctx, ctx.path), `${ctx.path}.label`);
   return [{ height, items, breakBefore: 'allowed', spaceAfter: spaceAfterOf(ctx.style), path: ctx.path }];
 }
 
 type ChoicesBlock = Extract<Block, { type: 'choices' }>;
 
-/** The size, gap, spacing and gap between lines of a `choices` block, defaults filled in. */
-const choicesMetrics = (block: ChoicesBlock): { size: number; gap: number; spacing: number; rowGap: number } => {
-  const size = block.size ?? CHECKBOX_SIZE;
-  return { size, gap: block.gap ?? size * CHECKBOX_GAP, spacing: block.spacing ?? size, rowGap: block.rowGap ?? 0 };
+/** The square, spacing and gap between lines of a `choices` block, defaults filled in. */
+const choicesMetrics = (block: ChoicesBlock): SquareMetrics & { spacing: number; rowGap: number } => {
+  const square = squareMetrics(block);
+  return { ...square, spacing: block.spacing ?? square.size, rowGap: block.rowGap ?? 0 };
 };
 
 /** The UTF-16 code units of a label as written, a page number or count as three digits, counted without shaping. */
@@ -1021,7 +1045,8 @@ const choiceWidth = (size: number, gap: number, label: Inline[], natural: number
  * once; one of more than `MAX_LINE` code units is not measured and counts as wider than the line.
  */
 function layoutChoices(block: ChoicesBlock, width: number, ctx: LayoutContext): Fragment[] {
-  const { size, gap, spacing, rowGap } = choicesMetrics(block);
+  const metrics = choicesMetrics(block);
+  const { size, gap, spacing, rowGap } = metrics;
   const inner = onOnePage(ctx, ctx.path);
   const items: Item[] = [];
   /** The items of the line being filled, each with its left edge; `bottom` is where the lines above end. */
@@ -1058,7 +1083,7 @@ function layoutChoices(block: ChoicesBlock, width: number, ctx: LayoutContext): 
       room = width - size - gap;
       if (room <= 0) throw new RenderError('LAYOUT_IMPOSSIBLE', 'a choice label has no room next to its square', { path: ctx.path });
     }
-    line.push({ x: left, laid: squareWithLabel(size, gap, choice.checked === true, choice.label, room, inner, `${ctx.path}.items[${index}].label`) });
+    line.push({ x: left, laid: squareWithLabel(metrics, choice.checked === true, choice.label, room, inner, `${ctx.path}.items[${index}].label`) });
     x = left + itemWidth;
     // An item wider than a line stands alone on its own.
     if (wraps) endLine();

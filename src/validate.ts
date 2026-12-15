@@ -3,6 +3,7 @@
 
 import { RenderError } from './errors.ts';
 import type { DocumentNode } from './tree.ts';
+import { mm } from './units.ts';
 
 type Obj = Record<string, unknown>;
 
@@ -18,6 +19,8 @@ const MAX_NESTING = 64;
 const MAX_LENGTH = 14_400;
 /** The widest line a table's `rules` may ask for, in points. */
 const MAX_RULE_WIDTH = 10;
+/** The side of a checkbox square when `size` is not given; a drop may be at most the side. */
+const SQUARE_SIZE = mm(4);
 /** The smallest page side PDF/A allows, in points. */
 const MIN_PAGE = 3;
 const MIN_FONT_SIZE = 0.1;
@@ -196,6 +199,17 @@ function inset(value: unknown, path: string): void {
 function optional(o: Obj, key: string, path: string, check: (value: unknown, path: string) => void): void {
   reading = join(path, key);
   if (has(o, key)) check(o[key], join(path, key));
+}
+
+/**
+ * The square of a checkbox or of choices, after its `size` is checked: a drop from 0 to the side, and strokes
+ * greater than 0 and at most `MAX_RULE_WIDTH`.
+ */
+function square(o: Obj, path: string): void {
+  const size = has(o, 'size') ? (o.size as number) : SQUARE_SIZE;
+  optional(o, 'drop', path, (v, p) => between(v, p, 0, size));
+  optional(o, 'thickness', path, (v, p) => positive(v, p, MAX_RULE_WIDTH));
+  optional(o, 'markThickness', path, (v, p) => positive(v, p, MAX_RULE_WIDTH));
 }
 
 function textStyle(o: Obj, path: string): void {
@@ -419,15 +433,16 @@ function blockFields(value: Obj, path: string, enclosing: Enclosing, inCell: boo
       return;
     }
     case 'checkbox': {
-      const o = object(value, path, ['type', 'size', 'checked', 'label', 'gap']);
+      const o = object(value, path, ['type', 'size', 'checked', 'label', 'gap', 'drop', 'thickness', 'markThickness']);
       optional(o, 'size', path, length);
       optional(o, 'checked', path, bool);
       optional(o, 'label', path, inlines);
       optional(o, 'gap', path, length);
+      square(o, path);
       return;
     }
     case 'choices': {
-      const o = object(value, path, ['type', 'items', 'size', 'gap', 'spacing', 'rowGap']);
+      const o = object(value, path, ['type', 'items', 'size', 'gap', 'spacing', 'rowGap', 'drop', 'thickness', 'markThickness']);
       const itemsPath = join(path, 'items');
       const list = array(required(o, 'items', path), itemsPath);
       if (list.length < 1 || list.length > MAX_CHOICES) fail(itemsPath, `must have 1 to ${MAX_CHOICES} items`);
@@ -438,6 +453,7 @@ function blockFields(value: Obj, path: string, enclosing: Enclosing, inCell: boo
         optional(choice, 'checked', p, bool);
       });
       for (const key of ['size', 'gap', 'spacing', 'rowGap']) optional(o, key, path, length);
+      square(o, path);
       return;
     }
     case 'image': {
