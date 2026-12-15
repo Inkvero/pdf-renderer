@@ -16,6 +16,7 @@ import { countItems, translate } from './items.ts';
 import type { Item, ResolvedAssets, Shape, TagNode, TagRef, TagType, TokenLine } from './items.ts';
 import { documentStyle, resolveStyle, spaceAfterOf, toPoints } from './style.ts';
 import type { ResolvedStyle } from './style.ts';
+import type { TokenReserve } from './page-tokens.ts';
 import { gridNaturalWidth, layoutGrid, layoutTable } from './table.ts';
 
 /**
@@ -127,6 +128,12 @@ export interface LayoutContext {
    * `'around'`, the default.
    */
   leading?: 'between';
+  /**
+   * Set for headers and footers laid out once the page count is known: page tokens are measured as the numbers
+   * the document prints (see `TokenReserve`) instead of `'000'`.
+   * @internal
+   */
+  tokenReserve?: TokenReserve;
 }
 
 /**
@@ -271,7 +278,7 @@ export function naturalWidth(block: Block, ctx: LayoutContext, forColumn = false
     case 'heading': {
       const style = resolveStyle(ctx.style, block);
       const runs = runsOf(block, ctx, inlines);
-      if (forColumn) refuseLongLine(runs, ctx.path);
+      if (forColumn) refuseLongLine(runs, ctx.path, ctx.tokenReserve?.longest ?? 3);
       const lines = breakLines(runs, Infinity, {
         align: 'left',
         lineHeight: style.lineHeight,
@@ -280,6 +287,7 @@ export function naturalWidth(block: Block, ctx: LayoutContext, forColumn = false
         fallback: { face: faceOf(ctx.book, style), size: style.size },
         checkpoint: ctx.checkpoint,
         natural: true,
+        ...(ctx.tokenReserve ? { tokenText: ctx.tokenReserve.text } : {}),
       });
       return Math.max(0, ...lines.map((line) => line.width));
     }
@@ -318,8 +326,11 @@ export function naturalWidth(block: Block, ctx: LayoutContext, forColumn = false
   }
 }
 
-/** Throws when a line of the runs (between forced breaks) is longer than `MAX_MEASURED_LINE`. */
-function refuseLongLine(runs: Run[], path: string): void {
+/**
+ * Throws when a line of the runs (between forced breaks) is longer than `MAX_MEASURED_LINE`; a page token counts as
+ * `tokenLength` code units, the most its placeholder has.
+ */
+function refuseLongLine(runs: Run[], path: string, tokenLength: number): void {
   const tooLong = (): RenderError =>
     new RenderError(
       'LAYOUT_IMPOSSIBLE',
@@ -328,7 +339,7 @@ function refuseLongLine(runs: Run[], path: string): void {
     );
   let length = 0;
   for (const run of runs) {
-    const text = run.token ? '000' : run.text;
+    const text = run.token ? '0'.repeat(tokenLength) : run.text;
     let from = 0;
     for (let newline = text.indexOf('\n'); newline !== -1; newline = text.indexOf('\n', from)) {
       if (length + newline - from > MAX_MEASURED_LINE) throw tooLong();
@@ -350,6 +361,8 @@ export const avoidBreak = (fragment: Pick<Fragment, 'breakBefore' | 'soft'>): vo
 type TextBlock = Extract<Block, { type: 'paragraph' | 'heading' }>;
 
 const DIGITS = '0123456789';
+/** The placeholder at the start of a page token run's text: any hyphen added at a break after it follows. */
+const PLACEHOLDER = /^[0-9]+/;
 
 const faceOf = (book: FontBook, style: ResolvedStyle) => book.face(style.font, style.weight, style.italic);
 
@@ -435,6 +448,7 @@ function layoutText(block: TextBlock, width: number, ctx: LayoutContext, inlines
     book,
     fallback,
     checkpoint: ctx.checkpoint,
+    ...(ctx.tokenReserve ? { tokenText: ctx.tokenReserve.text } : {}),
     ...(bound ? { bound: { ...bound, fail: () => missingGlyphFirst(runs, bound) } } : {}),
     ...(ctx.leading === 'between' ? { between: { gap } } : {}),
   });
@@ -462,7 +476,7 @@ function layoutText(block: TextBlock, width: number, ctx: LayoutContext, inlines
     for (const run of line.runs) {
       if (run.text === '') continue;
       // Exactly the text that is drawn; a page token may show any digits.
-      book.assertGlyphs(run.face, run.token ? DIGITS + run.text.slice(3) : run.shaping ? book.checkedText(run.text, run.shaping) : run.text);
+      book.assertGlyphs(run.face, run.token ? DIGITS + run.text.replace(PLACEHOLDER, '') : run.shaping ? book.checkedText(run.text, run.shaping) : run.text);
       ctx.charge(1);
       items.push({
         kind: 'text',
