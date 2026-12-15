@@ -1,5 +1,11 @@
 # @inkvero/pdf-renderer
 
+## 0.14.1
+
+### Patch Changes
+
+- 626fc05: Replace the example letter, invoice and form, and their images, with generic documents. No change in behaviour.
+
 ## 0.14.0
 
 ### Minor Changes
