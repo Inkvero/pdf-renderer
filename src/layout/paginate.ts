@@ -11,6 +11,7 @@ import { avoidBreak, layoutBlock, layoutBlocks, levelsOf } from './blocks.ts';
 import type { Fragment, LayoutContext, SplitFragment } from './blocks.ts';
 import { asLayoutArtifact, countItems, translate } from './items.ts';
 import { createTokenReserve } from './page-tokens.ts';
+import { checkTokenLines } from './table.ts';
 import type { Item, LaidOut, Page, TokenLine } from './items.ts';
 
 /** Share of the margin used as the band offset when a band sets none. */
@@ -213,6 +214,8 @@ function layoutBand(doc: DocumentNode, band: Band, key: BandKey, width: number, 
     for (const item of fragment.items) items.push(translate(item, 0, y));
     y += fragment.height;
   });
+  // A page number or count wider than the band, at either side, outside a cell (which checks its own column).
+  checkTokenLines(items, width, bandCtx, `the ${key} is wider than the page body`, path);
 
   let top: number;
   if (header) {
