@@ -239,6 +239,20 @@ interface LayoutFont {
   scale: number;
 }
 
+/**
+ * Whether pdfkit's font for the text drawn next is the one it made from what the writer registered for `face`
+ * (`face._draw ?? face.data`): that parsed font itself, or fontkit's parse of that very array. pdfkit 0.21 draws a
+ * face in the font it opened earlier for another face whenever it takes the two for one font (the same `head`
+ * checksum adjustment and `name` records, its `isEqualFont`), whatever else differs between the files: a character
+ * map, a glyph's advance. Only in the face's own font is a kept run the run pdfkit would make. Fails closed: without
+ * fontkit's `stream.buffer`, a face without `_draw` is laid out by pdfkit, as without kept runs.
+ */
+const isOwnFont = (font: Partial<LayoutFont>, face: Face): boolean => {
+  const source = face._draw ?? face.data;
+  const parsed = font.font as { stream?: { buffer?: unknown } } | undefined;
+  return parsed === source || parsed?.stream?.buffer === source;
+};
+
 /** Where the writer finds the runs the layout shaped for the texts it draws (`FontBook.keptRun`). @internal */
 export type KeptRuns = Pick<FontBook, 'keptRun'>;
 
@@ -341,7 +355,10 @@ export class LayoutMemory {
     }
     this.next = shaping;
     this.nextScript = shaping ? undefined : script;
-    this.drawing = drawn && typeof font === 'object' && font !== null ? { font, face: drawn.face, size: drawn.size } : undefined;
+    // A kept run is drawn only in the face's own font: pdfkit draws a face in the font it opened for another one
+    // when it takes the two for the same font (see `isOwnFont`), and that font lays the text out from another file.
+    this.drawing =
+      drawn && typeof font === 'object' && font !== null && isOwnFont(font, drawn.face) ? { font, face: drawn.face, size: drawn.size } : undefined;
   }
 
   /** Lays out what is drawn next as pdfkit would. */
