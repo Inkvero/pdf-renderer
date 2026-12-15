@@ -382,20 +382,26 @@ export function* flow(
     // A spacer taller than the page body that a keep ties to its neighbours cannot take a break: it is dropped
     // where it stands, so a keep never makes its height an error.
     if (fragment.discardable && fragment.breakBefore === 'avoid' && fragment.height > bodyHeight + EPSILON) {
-      put({ fragment, index: i, y: 0, height: 0 });
+      if (fragment.clearsSide && last) {
+        // The end of a beside block's content: what follows still starts below the side.
+        const at = last.y + last.height + last.fragment.spaceAfter;
+        put({ fragment, index: i, y: at, height: clearedHeight(page, fragment, at, 0) });
+      } else put({ fragment, index: i, y: 0, height: 0 });
       i += 1;
       continue;
     }
     // Nothing is added at the top of a page: the gap counts only after content.
     const y = last ? last.y + last.height + last.fragment.spaceAfter : 0;
-    if (y + fragment.height <= bodyHeight + EPSILON) {
-      put({ fragment, index: i, y, height: fragment.height });
+    // A fragment may need more room on the page than its own height (`reserve`); what follows it does not.
+    const needs = fragment.reserve === undefined ? fragment.height : Math.max(fragment.height, fragment.reserve);
+    if (y + needs <= bodyHeight + EPSILON) {
+      put({ fragment, index: i, y, height: fragment.clearsSide ? clearedHeight(page, fragment, y, fragment.height) : fragment.height });
       i += 1;
       continue;
     }
     // Too tall for any page: named by its own path, whatever it is kept with. A spacer is dropped at the top
     // of the next page instead. This also covers every fragment that does not fit on an empty page.
-    if (!fragment.discardable && !fragment.split && fragment.height > bodyHeight + EPSILON) {
+    if (!fragment.discardable && !fragment.split && needs > bodyHeight + EPSILON) {
       throw impossible('a part of the content is taller than the page body', fragment.path);
     }
     // A row that may be split is cut in the room left. One kept with what stands before it moves first, as
@@ -473,6 +479,20 @@ export function* flow(
   // A page that ended up holding only page breaks or dropped spacers, after the last content.
   while (pages.length > 1 && !pages[pages.length - 1]!.some(isContent)) pages.pop();
   return pages;
+}
+
+/**
+ * The height a fragment placed at `y` takes on its page when what follows must start below every reserve placed
+ * before it there: `height` (its own, or 0 where it is dropped), or more, down to the lowest bottom of those reserves.
+ */
+function clearedHeight(page: Placed[], fragment: Fragment, y: number, height: number): number {
+  let bottom = y + height;
+  for (const placed of page) {
+    const { reserve } = placed.fragment;
+    if (reserve !== undefined) bottom = Math.max(bottom, placed.y + reserve);
+  }
+  if (fragment.reserve !== undefined) bottom = Math.max(bottom, y + fragment.reserve);
+  return bottom - y;
 }
 
 /** The height of kept fragments stacked, with the gaps between them and without the spacers. */
