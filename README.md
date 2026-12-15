@@ -123,7 +123,7 @@ Pass `limits` to `render` to change them, and `timeoutMs` or `signal` to stop a 
 
 [`examples/`](examples) holds three made-up documents, built the way an application would build them:
 
-- [`letter.ts`](examples/letter.ts): a two-page letter with an address field for a window envelope, a table of facts, a QR code, a footer with page numbers and a summary in English on its own page;
+- [`letter.ts`](examples/letter.ts): a two-page letter with an address field for a window envelope, a table of facts, a QR code, a footer with page numbers and a section in German on its own page;
 - [`invoice.ts`](examples/invoice.ts): a three-page invoice whose table repeats its header row on every page, with totals and a payment box with a QR code;
 - [`form.ts`](examples/form.ts): a one-page form with lines to write on, checkboxes, a framed area and two signature lines.
 
@@ -137,13 +137,13 @@ This builds the package and runs `examples/run.ts`, which writes `letter.pdf`, `
 
 ## Timings
 
-Measured with `scripts/measure-examples.mjs` on 1 December 2026, on an Apple M2 (8 cores), macOS 27.2, Node 26.13.1. The machine was busy with other work at the time (a load average of about 8 to 16). These are measurements on one development machine, not guarantees.
+Measured with `scripts/measure-examples.mjs` on 15 December 2026, on an Apple M1 (8 cores), macOS 27.2, Node 26.13.1, with a load average of about 4 to 8 from other work. These are measurements on one development machine, not guarantees.
 
 | Example | Pages | Median of 20 renders | Peak memory of one render in a new process |
 | --- | --- | --- | --- |
-| letter | 2 | 157 ms | 214 MB |
-| invoice | 3 | 200 ms | 231 MB |
-| form | 1 | 109 ms | 191 MB |
+| letter | 2 | 83 ms | 186 MB |
+| invoice | 3 | 107 ms | 218 MB |
+| form | 1 | 29 ms | 184 MB |
 
 The times are for `render` alone, in a process that has rendered the document three times before; the memory is the maximum resident set size of the whole Node process.
 
