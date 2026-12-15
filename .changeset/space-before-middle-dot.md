@@ -1,5 +1,0 @@
----
-'@inkvero/pdf-renderer': minor
----
-
-A line may now break at a space directly before a middle dot (U+00B7), so text joined with ` · ` wraps before the dot, as it does in other common engines. A paragraph without a space directly before a middle dot is laid out exactly as before. In a paragraph with one, lines may break before the dot, and the text on each side of the pair is hyphenated as a piece of its own, so a long word before or after the dot may now be hyphenated where it was cut or left whole before. An existing document with a space before a middle dot may therefore lay out differently after the update: its lines, its page count and the hyphenation beside the dot may change. To keep the dot with the word before it, write a no-break space (U+00A0) before the dot instead of a space: the line then never breaks before the dot, unless the word, the no-break space and the dot together are wider than a line. This is not the earlier layout: the no-break space keeps its width where a line starts.
