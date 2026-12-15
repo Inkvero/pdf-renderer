@@ -6,7 +6,7 @@ import type { FontBook } from '../fonts.ts';
 import { pathBounds } from '../path.ts';
 import type { AutoShrink, Block, Column, Inset, TableRules } from '../tree.ts';
 import { EPSILON } from '../units.ts';
-import { avoidBreak, insetAxes, layoutBlock, naturalWidth, onOnePage, stack } from './blocks.ts';
+import { avoidBreak, checkColumn, insetAxes, layoutBlock, naturalWidth, onOnePage, stack } from './blocks.ts';
 import type { Fragment, LayoutContext, SplitFragment, TagParent } from './blocks.ts';
 import { asLayoutArtifact, countItems, translate } from './items.ts';
 import type { Item, Shape } from './items.ts';
@@ -163,24 +163,43 @@ export function columnGeometry(
 }
 
 /** The right edge of what an item draws. */
-function rightEdge(item: Item | Shape, book: FontBook): number {
+export function rightEdge(item: Item | Shape, book: FontBook): number {
+  return extent(item, book).maxX;
+}
+
+/** The left and right edges of what an item draws: text by its advance, shapes by their box. */
+export function extent(item: Item | Shape, book: FontBook): { minX: number; maxX: number } {
   switch (item.kind) {
     case 'text':
-      return item.x + book.measure(item.face, item.text, item.size, item.features, item.shaping, item.script);
+      return { minX: item.x, maxX: item.x + book.measure(item.face, item.text, item.size, item.features, item.shaping, item.script) };
     case 'rect':
     case 'png':
-      return item.x + item.width;
+      return { minX: item.x, maxX: item.x + item.width };
     case 'line':
-      return Math.max(item.x1, item.x2);
+      return { minX: Math.min(item.x1, item.x2), maxX: Math.max(item.x1, item.x2) };
     case 'path': {
       // What is drawn lies inside the path widened by half its stroke, and inside every clip path.
-      const right = (d: string): number => pathBounds(d, item.transform)?.maxX ?? -Infinity;
+      const bounds = (d: string): { minX: number; maxX: number } => {
+        const box = pathBounds(d, item.transform);
+        return box ? { minX: box.minX, maxX: box.maxX } : { minX: Infinity, maxX: -Infinity };
+      };
       const [a = 1, b = 0, c = 0, d = 1] = item.transform;
       const half = item.stroke ? (item.stroke.width * Math.max(Math.hypot(a, b), Math.hypot(c, d))) / 2 : 0;
-      return Math.min(right(item.d) + half, ...(item.clip ?? []).map((clip) => right(clip.d)));
+      const own = bounds(item.d);
+      const clips = (item.clip ?? []).map((clip) => bounds(clip.d));
+      return {
+        minX: Math.max(own.minX - half, ...clips.map((clip) => clip.minX)),
+        maxX: Math.min(own.maxX + half, ...clips.map((clip) => clip.maxX)),
+      };
     }
     case 'group':
-      return item.items.reduce((edge, shape) => Math.max(edge, rightEdge(shape, book)), -Infinity);
+      return item.items.reduce(
+        (edges, shape) => {
+          const { minX, maxX } = extent(shape, book);
+          return { minX: Math.min(edges.minX, minX), maxX: Math.max(edges.maxX, maxX) };
+        },
+        { minX: Infinity, maxX: -Infinity },
+      );
   }
 }
 
@@ -188,23 +207,18 @@ function rightEdge(item: Item | Shape, book: FontBook): number {
  * How far content may reach past the right edge of its cell: the slack a line may take when it is fitted,
  * and the same again for the rounding of moving it right (beside a checkbox's square, inside a box's inset).
  */
-const CELL_SLACK = 2 * EPSILON;
+export const CELL_SLACK = 2 * EPSILON;
 
 /**
  * Refuses a line with a page token laid out with the numbers the document prints (in a header or footer, see
- * `LayoutContext.tokenReserve`) whose items leave `width` from 0 on either side by more than `CELL_SLACK`: a number
- * wider than its column would otherwise be drawn past the left edge where its line is aligned right or centred, or set
- * right to left. Other content, and lines with a page token measured as `000`, keep the check of the right edge alone.
+ * `LayoutContext.tokenReserve`) whose items leave `width` from 0 on either side by more than `CELL_SLACK`, with the
+ * same check as a column of a beside block: a number wider than its column would otherwise be drawn past the left
+ * edge where its line is aligned right or centred, or set right to left. Other content, and lines with a page token
+ * measured as `000`, keep the check of the right edge alone.
  */
 export function checkTokenLines(items: readonly Item[], width: number, ctx: LayoutContext, message: string, path: string): void {
   if (!ctx.tokenReserve) return;
-  for (const item of items) {
-    if (item.kind !== 'text' || item.line === undefined) continue;
-    ctx.checkpoint();
-    if (item.x < -CELL_SLACK || rightEdge(item, ctx.book) > width + CELL_SLACK) {
-      throw new RenderError('LAYOUT_IMPOSSIBLE', message, { path });
-    }
-  }
+  checkColumn(items.filter((item) => item.kind === 'text' && item.line !== undefined), width, ctx, message, path);
 }
 
 /** The error of content wider than its cell. */

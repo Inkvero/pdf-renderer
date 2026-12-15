@@ -137,6 +137,24 @@ export type Block =
       keepWithNext?: boolean;
     }
   | { type: 'section'; lang?: string; content: Block[] }
+  | {
+      type: 'beside';
+      /**
+       * One block, laid out whole at the right in a column `width` wide, at the top of the page the content starts
+       * on. It holds what a table or grid cell may hold; it is never split.
+       */
+      side: Block;
+      /** The width of the side's column, in points, greater than 0. */
+      width: number;
+      /** From the content to the side, in points. Default `0`. */
+      gap?: number;
+      /**
+       * Laid out in the width left of the side and the gap, and paginated like the body: the side's column stays
+       * reserved, and empty after the first page, for as long as the content runs. Page breaks, sections, placed
+       * blocks and other `beside` blocks are refused here.
+       */
+      content: Block[];
+    }
   | { type: 'pageBreak' }
   | {
       type: 'spacer';
