@@ -3,8 +3,9 @@
 
 // Renders a large generated document three times in this process and prints, as JSON, the memory in use after each
 // render (heap, after a full garbage collection) and the peak resident memory of the process so far, and whether
-// anything is left of the glyph runs the layout kept for the writer once a further render has ended (at once, and after the process settled): the runs and
-// the font book, held only weakly, while the fonts of the font memory (`rememberFonts`) are still held. Run with
+// anything is left of the glyph runs the layout kept for the writer once a further render has ended (at once, and after the process settled): the runs,
+// their typed arrays of positions and the font book, held only weakly, while the fonts of the font memory
+// (`rememberFonts`) are still held. The memory outside the heap (`arrayBuffers`) is read the same two ways. Run with
 // `--expose-gc` in a new process by the kept-runs test, so that the numbers belong to these renders alone.
 
 import { choices, heading, paragraph, render, text } from '../../src/index.ts';
@@ -59,6 +60,9 @@ const document = generated();
 /** Heap in use after each render: right after it resolved (immediately collected), and once the process settled. */
 const heapNow: number[] = [];
 const heap: number[] = [];
+/** The same for the memory of array buffers, which lies outside the heap. */
+const buffersNow: number[] = [];
+const buffers: number[] = [];
 const peak: number[] = [];
 let pages = 0;
 for (let i = 0; i < 3; i += 1) {
@@ -66,16 +70,24 @@ for (let i = 0; i < 3; i += 1) {
   pages = result.pageCount;
   // Straight after the render resolved: no timer or other await in between, so whatever the document of the writer
   // still reaches while its output ends is still reachable.
+  // Two collections, in the same turn: V8 frees the array buffers of what a collection finds dead on another thread,
+  // so after one the figure still holds some that are dead.
   gc();
-  heapNow.push(process.memoryUsage().heapUsed);
+  gc();
+  const now = process.memoryUsage();
+  heapNow.push(now.heapUsed);
+  buffersNow.push(now.arrayBuffers);
   await settle();
-  heap.push(process.memoryUsage().heapUsed);
+  const settled = process.memoryUsage();
+  heap.push(settled.heapUsed);
+  buffers.push(settled.arrayBuffers);
   // maxRSS is in kilobytes, and is the highest so far.
   peak.push(process.resourceUsage().maxRSS * 1024);
 }
 
 // One more render by the same steps `render` takes, with the runs and the book held weakly.
 const refs: WeakRef<KeptRun>[] = [];
+const positionRefs: WeakRef<KeptRun['positions']>[] = [];
 const seen = new Set<KeptRun>();
 let keptGlyphs = 0;
 let bookRef!: WeakRef<FontBook>;
@@ -93,6 +105,7 @@ await (async (): Promise<void> => {
       if (run && !seen.has(run)) {
         seen.add(run);
         refs.push(new WeakRef(run));
+        positionRefs.push(new WeakRef(run.positions));
       }
       return run;
     },
@@ -112,9 +125,13 @@ console.log(
     keptRuns,
     bookAliveNow,
     runsAlive: refs.filter((ref) => ref.deref() !== undefined).length,
+    positionsKept: positionRefs.length,
+    positionsAlive: positionRefs.filter((ref) => ref.deref() !== undefined).length,
     bookAlive: bookRef.deref() !== undefined,
     heapNow,
     heap,
+    buffersNow,
+    buffers,
     peak,
     fontsKept: fontMemory.size,
   }),

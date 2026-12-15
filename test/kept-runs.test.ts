@@ -424,10 +424,14 @@ describe('kept runs belong to the render that shaped them', () => {
     keptGlyphs: number;
     keptRuns: number;
     runsAlive: number;
+    positionsKept: number;
+    positionsAlive: number;
     bookAlive: boolean;
     bookAliveNow: boolean;
     heapNow: number[];
     heap: number[];
+    buffersNow: number[];
+    buffers: number[];
     peak: number[];
     fontsKept: number;
   }
@@ -440,7 +444,7 @@ describe('kept runs belong to the render that shaped them', () => {
       });
     });
     const report = JSON.parse(output.trim().split('\n').pop()!) as Report;
-    console.info(`kept runs: ${report.pages} pages, ${report.keptGlyphs} glyphs kept; heap right after each render and once settled (MB) ${report.heapNow.map((n) => (n / 2 ** 20).toFixed(1)).join(', ')} and ${report.heap.map((n) => (n / 2 ** 20).toFixed(1)).join(', ')}; peak (MB) ${report.peak.map((n) => (n / 2 ** 20).toFixed(0)).join(', ')}`);
+    console.info(`kept runs: ${report.pages} pages, ${report.keptGlyphs} glyphs kept; heap right after each render and once settled (MB) ${report.heapNow.map((n) => (n / 2 ** 20).toFixed(1)).join(', ')} and ${report.heap.map((n) => (n / 2 ** 20).toFixed(1)).join(', ')}; array buffers right after each render and once settled (MB) ${report.buffersNow.map((n) => (n / 2 ** 20).toFixed(2)).join(', ')} and ${report.buffers.map((n) => (n / 2 ** 20).toFixed(2)).join(', ')}; peak (MB) ${report.peak.map((n) => (n / 2 ** 20).toFixed(0)).join(', ')}`);
 
     // The document is large enough to keep a good part of the bound.
     expect(report.pages).toBeGreaterThanOrEqual(90);
@@ -450,6 +454,9 @@ describe('kept runs belong to the render that shaped them', () => {
     // font book is reachable.
     expect(report.fontsKept).toBeGreaterThan(0);
     expect(report.runsAlive).toBe(0);
+    // Nor the typed arrays that hold their positions, whose memory is outside the heap.
+    expect(report.positionsKept).toBe(report.keptRuns);
+    expect(report.positionsAlive).toBe(0);
     expect(report.bookAlive).toBe(false);
     // And at once, in the turn the render resolved in, while the document of the writer is still finishing its output.
     expect(report.bookAliveNow).toBe(false);
@@ -478,5 +485,17 @@ describe('kept runs belong to the render that shaped them', () => {
     // the heap checks above are the sharp ones.
     const peaks = report.peak as [number, number, number];
     expect(peaks[2] - peaks[1]).toBeLessThan(20 * 2 ** 20);
+
+    // The positions of the kept runs are typed arrays, whose memory (`arrayBuffers`) is not in the heap, so the
+    // heap checks above do not see it. A render that keeps its font book alive keeps those too: the settled figure then
+    // rises by about 5.6 MB for each render (measured: 8.24, 13.87 and 19.51 MB over three renders), where without
+    // that it stays where it is (4.24 MB, the same three times). The margin of that rise is 2 MB, between the two and
+    // well above what the reading varies by. V8 frees array buffers on a thread of its own, so right after a render
+    // the figure is read after two collections in one turn: then it is 0.80 MB above the settled one (measured),
+    // where after one collection it is 4.6 to 9.5 MB above (measured). The margin there is 2.5 MB, between the two.
+    const [firstBuffers, secondBuffers, thirdBuffers] = report.buffers as [number, number, number];
+    expect(secondBuffers - firstBuffers).toBeLessThan(2 * 2 ** 20);
+    expect(thirdBuffers - firstBuffers).toBeLessThan(2 * 2 ** 20);
+    for (const [i, now] of report.buffersNow.entries()) expect(now - report.buffers[i]!).toBeLessThan(2.5 * 2 ** 20);
   });
 });

@@ -9,7 +9,7 @@ import type { FontBook, FontMemory, KeptRun } from '../../src/fonts.ts';
 import { FontBook as Book } from '../../src/fonts.ts';
 import { choices, grid, heading, paragraph, spacer, table, text } from '../../src/index.ts';
 import type { Block, DocumentNode } from '../../src/index.ts';
-import type { Face } from '../../src/fonts.ts';
+import type { Face, FontInput } from '../../src/fonts.ts';
 import { createLayoutContext } from '../../src/layout/blocks.ts';
 import type { LaidOut } from '../../src/layout/items.ts';
 import { paginate } from '../../src/layout/paginate.ts';
@@ -41,6 +41,10 @@ export interface PipelineOptions {
   runs?: boolean;
   /** The cap on the glyphs kept (`FontBook`'s `maxKeptGlyphs`); default the library's. */
   maxKeptGlyphs?: number;
+  /** The fonts of the document; default Inter and DejaVu Sans Mono (`formFonts`). */
+  fonts?: FontInput[];
+  /** The fallback families; default `['Mono']`. */
+  fallbackFonts?: string[];
   /** Fonts remembered across renders, as `rememberFonts` does. */
   memory?: FontMemory;
   /** Called with the kept run of every look-up that found one. */
@@ -49,8 +53,8 @@ export interface PipelineOptions {
 
 /** Lays `document` out and writes it, as `render` does, in Inter and DejaVu Sans Mono (the fallback). */
 export async function pipeline(document: DocumentNode, options: PipelineOptions = {}): Promise<Rendered> {
-  const book = new Book(formFonts(), {
-    fallbackFonts: ['Mono'],
+  const book = new Book(options.fonts ?? formFonts(), {
+    fallbackFonts: options.fallbackFonts ?? ['Mono'],
     ...(options.maxKeptGlyphs !== undefined ? { maxKeptGlyphs: options.maxKeptGlyphs } : {}),
     ...(options.memory ? { memory: options.memory } : {}),
   });
