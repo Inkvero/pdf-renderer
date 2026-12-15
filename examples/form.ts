@@ -1,8 +1,8 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// A one-page form to print and fill in by hand: labelled lines to write on, checkboxes, a boxed area for
-// the office and two signature lines side by side. The sender is made up.
+// A one-page registration form to print and fill in by hand: labelled lines to write on, checkboxes, a
+// boxed area for the office and two signature lines side by side. The organiser is made up.
 
 import { A4, box, checkbox, grid, group, heading, image, line, mm, paragraph, spacer, text } from '@inkvero/pdf-renderer';
 import type { Block, DocumentNode } from '@inkvero/pdf-renderer';
@@ -37,7 +37,7 @@ const choices = (labels: string[], columns: number): Block =>
 
 export function form(): Example {
   const document: DocumentNode = {
-    meta: { title: 'Meldung eines Schadens', author: 'Beispiel Hausverwaltung', lang: 'de-AT', creationDate: '2026-12-01' },
+    meta: { title: 'Workshop Day Registration', author: 'Example Community Centre', lang: 'en', creationDate: '2026-12-01' },
     page: {
       ...A4,
       margins: { top: mm(32), right: mm(20), bottom: mm(20), left: mm(25) },
@@ -48,8 +48,8 @@ export function form(): Example {
             gutter: mm(3),
             cells: [
               [
-                image({ asset: 'house', maxWidth: mm(10), maxHeight: mm(10), decorative: true }),
-                paragraph([text('Beispiel Hausverwaltung', { weight: 700, size: 12 }), '\nMusterplatz 3 · 9999 Musterort'], {
+                image({ asset: 'picture', maxWidth: mm(10), maxHeight: mm(10), decorative: true }),
+                paragraph([text('Example Community Centre', { weight: 700, size: 12 }), '\n3 Sample Square · Sampletown 99999'], {
                   size: 8,
                   color: '#0b2e4a',
                 }),
@@ -61,30 +61,30 @@ export function form(): Example {
     },
     style: { font: 'Inter', size: 10, lineHeight: 14, spaceAfter: 8 },
     content: [
-      heading(1, ['Meldung eines Schadens']),
+      heading(1, ['Workshop Day Registration']),
       paragraph([
-        'Bitte füllen Sie das Formular aus und werfen Sie es in den Briefkasten der Hausverwaltung im Erdgeschoß. ',
-        'Bei Wasserrohrbruch, Gasgeruch oder Stromausfall rufen Sie bitte sofort den Notdienst an.',
+        'Please fill in the form and hand it in at the front desk of the centre, or send it to the address above. ',
+        'Registration is open until 15 March; places are given in the order in which forms arrive.',
       ]),
       field('Name'),
-      field('Wohnung (Stiege, Top)'),
-      field('Telefon'),
-      field('E-Mail'),
-      heading(2, ['Art des Schadens']),
-      choices(['Wasser', 'Heizung', 'Elektrik', 'Fenster oder Türen', 'Aufzug', 'Sonstiges'], 3),
-      heading(2, ['Beschreibung']),
-      paragraph(['Wo ist der Schaden, seit wann besteht er, und was ist passiert?'], { size: 9, color: '#555555', spaceAfter: 0 }),
+      field('Address'),
+      field('Phone'),
+      field('Email'),
+      heading(2, ['Workshops']),
+      choices(['Pottery', 'Photography', 'Coding for beginners', 'Gardening', 'Choir', 'Other'], 3),
+      heading(2, ['Notes']),
+      paragraph(['Anything we should know, such as access needs or food allergies?'], { size: 9, color: '#555555', spaceAfter: 0 }),
       writingLines(5),
-      heading(2, ['Zugang zur Wohnung']),
-      checkbox({ label: ['Ich möchte bei der Besichtigung anwesend sein. Bitte vereinbaren Sie einen Termin mit mir.'] }),
-      checkbox({ label: ['Die Hausverwaltung darf die Wohnung in meiner Abwesenheit mit dem Generalschlüssel betreten.'] }),
+      heading(2, ['Consent']),
+      checkbox({ label: ['I would like to receive a reminder by email one week before the workshop day.'] }),
+      checkbox({ label: ['The centre may take photographs at the event and use them in its newsletter.'] }),
       // A framed area; a box never splits over two pages.
       box(
         [
-          paragraph([text('Nur für die Hausverwaltung', { weight: 600 })], { size: 9 }),
-          field('Eingang am', mm(38)),
-          field('Bearbeitet von', mm(38)),
-          field('Auftrag an', mm(38)),
+          paragraph([text('For office use only', { weight: 600 })], { size: 9 }),
+          field('Received on', mm(38)),
+          field('Processed by', mm(38)),
+          field('Group assigned', mm(38)),
         ],
         { stroke: { width: 0.75, color: '#555555' }, radius: 4, inset: mm(4) },
       ),
@@ -92,10 +92,10 @@ export function form(): Example {
       grid({
         columns: [{ fr: 1 }, { fr: 1 }],
         gutter: mm(15),
-        cells: [[signature('Ort, Datum'), signature('Unterschrift der Mieterin oder des Mieters')]],
+        cells: [[signature('Place, date'), signature('Signature of the participant')]],
       }),
     ],
   };
 
-  return { document, assets: { house: { type: 'png', data: readAsset('house.png') } } };
+  return { document, assets: { picture: { type: 'png', data: readAsset('picture.png') } } };
 }

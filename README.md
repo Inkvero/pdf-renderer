@@ -123,7 +123,7 @@ Pass `limits` to `render` to change them, and `timeoutMs` or `signal` to stop a 
 
 [`examples/`](examples) holds three made-up documents, built the way an application would build them:
 
-- [`letter.ts`](examples/letter.ts): a two-page letter with an address field for a window envelope, a table of facts, a QR code, a footer with page numbers and a summary in English on its own page;
+- [`letter.ts`](examples/letter.ts): a two-page letter with an address field for a window envelope, a table of facts, a QR code, a footer with page numbers and a section in German on its own page;
 - [`invoice.ts`](examples/invoice.ts): a three-page invoice whose table repeats its header row on every page, with totals and a payment box with a QR code;
 - [`form.ts`](examples/form.ts): a one-page form with lines to write on, checkboxes, a framed area and two signature lines.
 

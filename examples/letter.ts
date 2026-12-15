@@ -1,8 +1,8 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// A two-page letter from a (made-up) property manager: an address window for a window envelope, a facts
-// table, a QR code and, on its own page, a short summary in English. Sender, people, addresses and amounts
+// A two-page business letter from a (made-up) company: an address window for a window envelope, a facts
+// table, a QR code and, on its own page, a short summary in German. Sender, people, addresses and amounts
 // are invented.
 
 import {
@@ -26,23 +26,25 @@ import type { DocumentNode } from '@inkvero/pdf-renderer';
 import { euros, readAsset } from './files.ts';
 import type { Example } from './files.ts';
 
-const REFERENCE = 'NH-2026-0417';
-
-/** Money in a table column: tabular figures, so that the digits of all rows line up. */
-const amount = (cents: number): ReturnType<typeof paragraph> => paragraph([`${euros(cents)} €`], { features: ['tnum'] });
+const REFERENCE = 'Q-2026-0417';
 
 /** An amount written the English way, `2,160.00`. */
-const inEnglish = (cents: number): string => euros(cents).replace(/[.,]/g, (mark) => (mark === '.' ? ',' : '.'));
+const english = (cents: number): string => euros(cents).replace(/[.,]/g, (mark) => (mark === '.' ? ',' : '.'));
+
+/** Money in a table column: tabular figures, so that the digits of all rows line up. */
+const amount = (cents: number): ReturnType<typeof paragraph> => paragraph([`${english(cents)} €`], { features: ['tnum'] });
 
 export function letter(): Example {
-  const prepaid = 216_000;
-  const costs = 207_360;
+  const goods = 184_000;
+  const delivery = 12_500;
+  const discount = 9_200;
+  const total = goods + delivery - discount;
 
   const document: DocumentNode = {
     meta: {
-      title: `Betriebskostenabrechnung 2026, ${REFERENCE}`,
-      author: 'Beispiel Hausverwaltung',
-      lang: 'de-AT',
+      title: `Quotation ${REFERENCE}`,
+      author: 'Sample Trading Ltd',
+      lang: 'en',
       creationDate: '2026-12-01',
     },
     page: {
@@ -55,7 +57,7 @@ export function letter(): Example {
             columns: [{ fr: 1 }, { auto: true }],
             cells: [
               [
-                paragraph([text('Beispiel Hausverwaltung', { weight: 700, size: 12 }), '\nMusterplatz 3 · 9999 Musterort'], {
+                paragraph([text('Sample Trading Ltd', { weight: 700, size: 12 }), '\n1 Sample Street · Sampletown 99999'], {
                   size: 8,
                   color: '#0b2e4a',
                 }),
@@ -71,8 +73,8 @@ export function letter(): Example {
             columns: [{ fr: 1 }, { fr: 1 }],
             cells: [
               [
-                paragraph([`Zeichen ${REFERENCE}`], { size: 8 }),
-                paragraph(['Seite ', pageNumber(), ' von ', pageCount()], { size: 8, align: 'right' }),
+                paragraph([`Our reference ${REFERENCE}`], { size: 8 }),
+                paragraph(['Page ', pageNumber(), ' of ', pageCount()], { size: 8, align: 'right' }),
               ],
             ],
           }),
@@ -89,8 +91,8 @@ export function letter(): Example {
         width: mm(80),
         height: mm(40),
         content: [
-          paragraph(['Beispiel Hausverwaltung · Musterplatz 3 · 9999 Musterort'], { size: 7, spaceAfter: 6 }),
-          paragraph(['Frau\nJohanna Beispiel\nBeispielgasse 12/7\n9999 Musterort'], { size: 10, lineHeight: 13 }),
+          paragraph(['Sample Trading Ltd · 1 Sample Street · Sampletown 99999'], { size: 7, spaceAfter: 6 }),
+          paragraph(['Ms\nJane Sample\nExample Workshop Ltd\n2 Sample Road\nSampletown 99999'], { size: 10, lineHeight: 13 }),
         ],
       }),
       placed({
@@ -100,7 +102,7 @@ export function letter(): Example {
         height: mm(40),
         content: [
           paragraph(
-            ['Ihre Ansprechpartnerin\n', text('Erika Musterfrau', { weight: 600 }), '\nerika.musterfrau@example.org\nSprechzeiten Mo–Do 9–12 Uhr'],
+            ['Your contact\n', text('Alex Sample', { weight: 600 }), '\nalex.sample@example.org\nOpen Mon–Thu 9–12'],
             { size: 8, lineHeight: 11 },
           ),
         ],
@@ -108,28 +110,28 @@ export function letter(): Example {
       // ... so a kept spacer holds the text of the first page below them. An ordinary spacer would be dropped
       // here, at the top of the page.
       spacer(mm(45), { keep: true }),
-      paragraph(['Musterort, 1. Dezember 2026'], { align: 'right' }),
-      heading(1, ['Betriebskostenabrechnung 2026']),
-      paragraph(['Sehr geehrte Frau Beispiel,']),
+      paragraph(['Sampletown, 01.12.2026'], { align: 'right' }),
+      heading(1, [`Quotation ${REFERENCE}`]),
+      paragraph(['Dear Ms Sample,']),
       paragraph([
-        'wir haben die Betriebskosten des Hauses Beispielgasse 12 für das Jahr 2026 abgerechnet. Die Kosten werden ',
-        'nach der Nutzfläche auf die Wohnungen verteilt; Ihr Anteil beträgt 68,5 von 1.142,0 Quadratmetern. Die ',
-        'Belege liegen bis Ende Februar in unserem Büro zur Einsicht auf.',
+        'thank you for your enquiry of 24.11.2026. We are pleased to offer you the workshop furnishings you asked ',
+        'about: twelve height-adjustable workbenches with the matching storage cabinets and lighting. The prices ',
+        'are valid until the end of January and include the installation by our own team.',
       ]),
       paragraph([
-        'Ihre Vorauszahlungen waren höher als Ihr Anteil an den Kosten. Das Guthaben überweisen wir bis 15. Jänner ',
-        'auf Ihr Konto; die monatliche Vorauszahlung bleibt unverändert.',
+        'For an order placed before the end of the year we grant a discount of five per cent on the price of the ',
+        'goods. Delivery is expected within six weeks of the order; we will agree the exact date with you.',
       ]),
       // Key and value. The last two rows stay on one page, so the result never stands alone.
       table({
         columns: [{ fr: 1 }, { width: mm(40), align: 'right' }],
         rows: [
-          [paragraph(['Abrechnungszeitraum']), paragraph(['1. 1. – 31. 12. 2026'])],
-          [paragraph(['Wohnung']), paragraph(['Top 7'])],
-          [paragraph(['Nutzfläche']), paragraph(['68,5 m²'])],
-          [paragraph(['Ihre Vorauszahlungen']), amount(prepaid)],
-          [paragraph(['Ihr Anteil an den Kosten']), amount(costs)],
-          [paragraph([text('Guthaben', { weight: 700 })]), paragraph([text(`${euros(prepaid - costs)} €`, { weight: 700 })], { features: ['tnum'] })],
+          [paragraph(['Offer valid until']), paragraph(['31.01.2027'])],
+          [paragraph(['Items']), paragraph(['24 units'])],
+          [paragraph(['Price of the goods']), amount(goods)],
+          [paragraph(['Delivery and installation']), amount(delivery)],
+          [paragraph(['Discount, 5 %']), amount(-discount)],
+          [paragraph([text('Total', { weight: 700 })]), paragraph([text(`${english(total)} €`, { weight: 700 })], { features: ['tnum'] })],
         ],
         rules: true,
         keepLastRows: 2,
@@ -140,14 +142,13 @@ export function letter(): Example {
         cells: [
           [
             paragraph([
-              'Die Aufstellung aller Kosten nach Kostenart finden Sie online. Scannen Sie dazu den Code oder geben ',
-              'Sie auf example.org Ihr Zeichen ',
+              'The full list of items and the terms of delivery are online. Scan the code, or enter our reference ',
               text(REFERENCE, { font: 'DejaVu Sans Mono', size: 9 }),
-              ' ein.',
+              ' at example.org.',
             ]),
             group([
-              qr({ payload: `https://example.org/beispiel/abrechnung/${REFERENCE}`, size: mm(28), alt: 'QR-Code: Abrechnung online ansehen' }),
-              paragraph(['Abrechnung online'], { size: 7, align: 'center' }),
+              qr({ payload: `https://example.org/sample/quotation/${REFERENCE}`, size: mm(28), alt: 'QR code: view the quotation online' }),
+              paragraph(['Quotation online'], { size: 7, align: 'center' }),
             ]),
           ],
         ],
@@ -155,26 +156,28 @@ export function letter(): Example {
       // The closing never splits over two pages.
       group(
         [
-          paragraph(['Mit freundlichen Grüßen'], { spaceAfter: mm(8) }),
-          paragraph(['Erika Musterfrau\nBeispiel Hausverwaltung']),
+          paragraph(['Kind regards'], { spaceAfter: mm(8) }),
+          paragraph(['Alex Sample\nSample Trading Ltd']),
         ],
         { keepTogether: true },
       ),
       // A section starts a new page; its language is written into the tag tree.
       section(
         [
-          heading(2, ['Summary in English']),
+          heading(2, ['Zusammenfassung auf Deutsch']),
           paragraph([
-            'This letter is the statement of the service charges for 2026 for flat 7 at Beispielgasse 12. Your ',
-            `advance payments of EUR ${inEnglish(prepaid)} were higher than your share of the costs of `,
-            `EUR ${inEnglish(costs)}, so you are due a credit of EUR ${inEnglish(prepaid - costs)}.`,
+            'Dieses Angebot umfasst zwölf höhenverstellbare Werkbänke mit passenden Lagerschränken und Beleuchtung. ',
+            `Der Warenwert beträgt EUR ${euros(goods)}, hinzu kommen EUR ${euros(delivery)} für Lieferung und Montage. `,
+            `Bei einer Bestellung bis zum Jahresende gewähren wir einen Preisnachlass von EUR ${euros(discount)}, `,
+            `der Gesamtbetrag beträgt somit EUR ${euros(total)}.`,
           ]),
           paragraph([
-            'We will transfer the credit to your account by 15 January. Your monthly advance payment stays the ',
-            'same. The receipts can be inspected at our office until the end of February.',
+            'Die Lieferzeitvereinbarung treffen wir nach Ihrer Bestellung gemeinsam mit Ihnen. Die Zahlungsbedingungen, ',
+            'die Gewährleistungsfristen und die Montagevoraussetzungen finden Sie in den beigefügten Geschäftsbedingungen; ',
+            'Rückfragen beantwortet Ihnen unser Kundenbetreuungsteam gern.',
           ]),
         ],
-        { lang: 'en' },
+        { lang: 'de' },
       ),
     ],
   };
