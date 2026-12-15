@@ -764,7 +764,7 @@ function layoutSection(block: Extract<Block, { type: 'section' }>, width: number
  * `CELL_SLACK`: a glyph or shape wider than its column would be drawn over the other column or past the body, at the
  * right or, aligned right or centred or set right to left, at the left.
  */
-function checkColumn(items: readonly Item[], width: number, ctx: LayoutContext, message: string, path: string): void {
+export function checkColumn(items: readonly Item[], width: number, ctx: LayoutContext, message: string, path: string): void {
   for (const item of items) {
     ctx.checkpoint();
     const { minX, maxX } = extent(item, ctx.book);

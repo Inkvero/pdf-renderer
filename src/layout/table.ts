@@ -6,7 +6,7 @@ import type { FontBook } from '../fonts.ts';
 import { pathBounds } from '../path.ts';
 import type { AutoShrink, Block, Column, Inset, TableRules } from '../tree.ts';
 import { EPSILON } from '../units.ts';
-import { avoidBreak, insetAxes, layoutBlock, naturalWidth, onOnePage, stack } from './blocks.ts';
+import { avoidBreak, checkColumn, insetAxes, layoutBlock, naturalWidth, onOnePage, stack } from './blocks.ts';
 import type { Fragment, LayoutContext, SplitFragment, TagParent } from './blocks.ts';
 import { asLayoutArtifact, countItems, translate } from './items.ts';
 import type { Item, Shape } from './items.ts';
@@ -211,19 +211,14 @@ export const CELL_SLACK = 2 * EPSILON;
 
 /**
  * Refuses a line with a page token laid out with the numbers the document prints (in a header or footer, see
- * `LayoutContext.tokenReserve`) whose items leave `width` from 0 on either side by more than `CELL_SLACK`: a number
- * wider than its column would otherwise be drawn past the left edge where its line is aligned right or centred, or set
- * right to left. Other content, and lines with a page token measured as `000`, keep the check of the right edge alone.
+ * `LayoutContext.tokenReserve`) whose items leave `width` from 0 on either side by more than `CELL_SLACK`, with the
+ * same check as a column of a beside block: a number wider than its column would otherwise be drawn past the left
+ * edge where its line is aligned right or centred, or set right to left. Other content, and lines with a page token
+ * measured as `000`, keep the check of the right edge alone.
  */
 export function checkTokenLines(items: readonly Item[], width: number, ctx: LayoutContext, message: string, path: string): void {
   if (!ctx.tokenReserve) return;
-  for (const item of items) {
-    if (item.kind !== 'text' || item.line === undefined) continue;
-    ctx.checkpoint();
-    if (item.x < -CELL_SLACK || rightEdge(item, ctx.book) > width + CELL_SLACK) {
-      throw new RenderError('LAYOUT_IMPOSSIBLE', message, { path });
-    }
-  }
+  checkColumn(items.filter((item) => item.kind === 'text' && item.line !== undefined), width, ctx, message, path);
 }
 
 /** The error of content wider than its cell. */
