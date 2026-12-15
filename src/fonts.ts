@@ -32,14 +32,16 @@ export interface ShapedRun {
 
 /**
  * The glyphs and positions, in font units, that the shaper gave for a text the layout measured and the writer
- * draws (see `FontBook.keptRun`). The positions are four numbers a glyph in turn, `xAdvance`, `yAdvance`, `xOffset`
- * and `yOffset`, each exactly as the shaper gave it: an array of numbers takes less memory than an object a glyph.
- * Never changed: the writer draws a copy.
+ * draws (see `FontBook.keptRun`). The glyphs are the shaper's own objects. The positions are four numbers a glyph
+ * in turn, `xAdvance`, `yAdvance`, `xOffset` and `yOffset`, each exactly as the shaper gave it, in a typed array of
+ * the run's own whose memory is outside the JavaScript heap (see `packPositions`): an `Int32Array` when every one
+ * of them is a whole number within its range, as they are with most fonts, and a `Float64Array` otherwise. Never
+ * changed: the writer draws a copy.
  * @internal
  */
 export interface KeptRun {
   readonly glyphs: readonly Glyph[];
-  readonly positions: readonly number[];
+  readonly positions: Int32Array | Float64Array;
 }
 
 export interface FontInput {
@@ -132,8 +134,9 @@ const MAX_REMEMBERED = 1 << 20;
 
 /**
  * The most glyphs a font book keeps, in all, of the texts the layout shaped and the writer draws (see
- * `FontBook.keepForDrawing`): at about 50 bytes a glyph, about 15 MB at most. A form of 112 pages draws about
- * 220,000. Past it nothing more is kept, and the writer shapes the rest itself.
+ * `FontBook.keepForDrawing`): in runs of about 20 characters, about 37 bytes a glyph, 21 of them in the heap and
+ * the 16 of the positions outside it, so about 10 MB at most. A form of 112 pages draws about 220,000. Past it
+ * nothing more is kept, and the writer shapes the rest itself.
  * @internal
  */
 export const MAX_KEPT_GLYPHS = 262_144;
@@ -166,6 +169,35 @@ const spellsText = (glyphs: readonly Glyph[], text: string): boolean => {
     }
   }
   return at === text.length;
+};
+
+/** Whether an `Int32Array` holds `value` and reads it back as itself: a whole number within its range, and not -0. */
+const isInt32 = (value: number): boolean => Object.is(value | 0, value);
+
+/**
+ * The positions of a run as a kept run holds them (`KeptRun`), four numbers a glyph: in an `Int32Array` (16 bytes a
+ * glyph) when every value is one it reads back as itself (`isInt32`), else in a `Float64Array` (32 bytes a glyph),
+ * which reads back every number as itself; decided for each run. The array is made over an `ArrayBuffer` of its
+ * own, which V8 always allocates outside its heap (a typed array made from a length alone is allocated in the heap
+ * when it is small), so that kept positions do not grow the heap. `undefined` when a value is not a number at all
+ * (fontkit gives none such): such a run is neither held nor kept.
+ */
+const packPositions = (positions: GlyphRun['positions']): Int32Array | Float64Array | undefined => {
+  let whole = true;
+  for (const { xAdvance, yAdvance, xOffset, yOffset } of positions) {
+    if (typeof xAdvance !== 'number' || typeof yAdvance !== 'number' || typeof xOffset !== 'number' || typeof yOffset !== 'number') return undefined;
+    whole &&= isInt32(xAdvance) && isInt32(yAdvance) && isInt32(xOffset) && isInt32(yOffset);
+  }
+  const packed = whole ? new Int32Array(new ArrayBuffer(positions.length * 16)) : new Float64Array(new ArrayBuffer(positions.length * 32));
+  let at = 0;
+  for (const position of positions) {
+    packed[at] = position.xAdvance;
+    packed[at + 1] = position.yAdvance;
+    packed[at + 2] = position.xOffset;
+    packed[at + 3] = position.yOffset;
+    at += 4;
+  }
+  return packed;
 };
 
 const keyOf = (family: string, weight: number, italic: boolean): string =>
@@ -387,6 +419,14 @@ export interface FontBookOptions {
    */
   maxKeptGlyphs?: number;
   /**
+   * Called with the positions of each run `measure` shaped and may keep for the writer (`keepForDrawing`), the
+   * shaper's own objects, and the text they were shaped from, once its width is read and before the positions are
+   * packed: the run is held, and kept, with the values they have when it returns. For tests, to plant a value the
+   * shaper gives with none of their fonts, such as one that is not a whole number; it changes no width.
+   * @internal
+   */
+  beforeKeeping?: (positions: GlyphRun['positions'], text: string) => void;
+  /**
    * The families of the fallback fonts, in order, as `readOptions` read them: at most `MAX_FALLBACK_FONTS`
    * strings, none twice.
    */
@@ -430,11 +470,15 @@ export class FontBook {
   readonly #kept = new Map<string, KeptRun>();
   #keptGlyphs = 0;
   readonly #maxKept: number;
+  readonly #beforeKeeping: FontBookOptions['beforeKeeping'];
   /**
    * Runs `measure` shaped lately, oldest first, until it is known whether their text is drawn, each with the text
-   * it was shaped from: exactly the string handed to fontkit, the text of its key.
+   * it was shaped from: exactly the string handed to fontkit, the text of its key. Their positions are packed as a
+   * kept run holds them (`packPositions`) as soon as they are held: a run is often held across two collections of
+   * the young generation, and the shaper's objects for its positions, about 60 bytes a glyph, would then be moved
+   * to the old one, which grows by that much for every run held, kept or not, until the next full collection.
    */
-  readonly #held = new Map<string, Pick<GlyphRun, 'glyphs' | 'positions'> & { text: string }>();
+  readonly #held = new Map<string, KeptRun & { text: string }>();
   #heldGlyphs = 0;
   /** Set once a run did not fit under `#maxKept` (or it is 0): from then on nothing is kept or held. */
   #full: boolean;
@@ -445,6 +489,7 @@ export class FontBook {
     this.#maxShaped = options.maxShapedCharacters ?? Infinity;
     this.#maxKept = options.maxKeptGlyphs ?? MAX_KEPT_GLYPHS;
     this.#full = !(this.#maxKept > 0);
+    this.#beforeKeeping = options.beforeKeeping;
     for (const input of fonts) {
       options.checkpoint?.();
       const key = keyOf(input.family, input.weight, input.style === 'italic');
@@ -560,17 +605,19 @@ export class FontBook {
     }
     const font = face._font as Font;
     let run: ShapedRun;
+    let laid: GlyphRun | undefined;
     if (shaping) run = shapeRun(font, visible, features, shaping);
     else {
-      const laid = script
+      laid = script
         ? font.layout(visible, features.length > 0 ? features : undefined, script)
         : font.layout(visible, features.length > 0 ? features : undefined);
-      if (!this.#full) this.#hold(key, visible, laid);
       run = laid;
     }
     let units = 0;
     for (const position of run.positions) units += position.xAdvance;
     const width = (units / font.unitsPerEm) * size;
+    // Held once its width is read, so that the width is the shaper's whatever `beforeKeeping` does.
+    if (laid !== undefined && !this.#full) this.#hold(key, visible, laid);
     this.#remember(key, width);
     return width;
   }
@@ -596,8 +643,8 @@ export class FontBook {
 
   /**
    * Holds a run `measure` has just shaped until it is known whether its text is drawn (`keepForDrawing`): at most
-   * `MAX_HELD_GLYPHS` glyphs, the oldest let go first. Only its glyphs and positions, which nothing changes, and
-   * `text`, the string fontkit shaped them from.
+   * `MAX_HELD_GLYPHS` glyphs, the oldest let go first. Only its glyphs, which nothing changes, its positions, packed
+   * (`packPositions`) after `beforeKeeping` has seen them, and `text`, the string fontkit shaped them from.
    */
   #hold(key: string, text: string, run: GlyphRun): void {
     const glyphs = run.glyphs.length;
@@ -607,7 +654,10 @@ export class FontBook {
       this.#held.delete(key);
       this.#heldGlyphs -= known.glyphs.length;
     }
-    this.#held.set(key, { glyphs: run.glyphs, positions: run.positions, text });
+    this.#beforeKeeping?.(run.positions, text);
+    const positions = packPositions(run.positions);
+    if (positions === undefined) return;
+    this.#held.set(key, { glyphs: run.glyphs, positions, text });
     this.#heldGlyphs += glyphs;
     for (const [oldest, gone] of this.#held) {
       if (this.#heldGlyphs <= MAX_HELD_GLYPHS) break;
@@ -643,9 +693,7 @@ export class FontBook {
       this.#heldGlyphs = 0;
       return;
     }
-    const positions: number[] = [];
-    for (const position of run.positions) positions.push(position.xAdvance, position.yAdvance, position.xOffset, position.yOffset);
-    this.#kept.set(key, { glyphs: run.glyphs, positions });
+    this.#kept.set(key, { glyphs: run.glyphs, positions: run.positions });
     this.#keptGlyphs += run.glyphs.length;
   }
 

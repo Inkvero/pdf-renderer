@@ -243,8 +243,9 @@ interface LayoutFont {
 export type KeptRuns = Pick<FontBook, 'keptRun'>;
 
 /**
- * A copy of a kept run as fontkit gives one for pdfkit to scale in place: the same glyphs, positions of its own
- * with fontkit's four fields and their values, and the advance width read from them, as fontkit's run reads it.
+ * A copy of a kept run as fontkit gives one for pdfkit to scale in place: the same glyphs, and positions of its own,
+ * one object a glyph made from the four numbers the run's typed array holds for it, with fontkit's four fields in
+ * fontkit's order and the values the shaper gave, and the advance width read from them, as fontkit's run reads it.
  */
 const copyOf = (kept: KeptRun): { glyphs: KeptRun['glyphs'][number][]; positions: Record<string, number>[]; readonly advanceWidth: number } => ({
   glyphs: kept.glyphs.slice(),
