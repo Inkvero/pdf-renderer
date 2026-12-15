@@ -137,7 +137,7 @@ This builds the package and runs `examples/run.ts`, which writes `letter.pdf`, `
 
 ## Timings
 
-Measured with `scripts/measure-examples.mjs` on 15 December 2026, on an Apple M1 (8 cores), macOS 27.2, Node 26.13.1, with a load average of about 4 from other work. These are measurements on one development machine, not guarantees.
+Measured with `scripts/measure-examples.mjs` on 15 December 2026, on an Apple M1 (8 cores), macOS 27.2, Node 26.13.1, with a load average of about 4 to 8 from other work. These are measurements on one development machine, not guarantees.
 
 | Example | Pages | Median of 20 renders | Peak memory of one render in a new process |
 | --- | --- | --- | --- |
