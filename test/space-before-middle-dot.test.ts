@@ -250,6 +250,38 @@ describe('a middle dot after a space next to a hyphenation point', () => {
   });
 });
 
+describe('the text after a pair is hyphenated as a piece of its own', () => {
+  // A stretch of no-break spaces makes a long piece: with the pair it is split at the space before the dot, so
+  // the word after the dot is hyphenated; without a break there the piece is 100 characters or more, which
+  // is not hyphenated and the word is cut at the edge.
+  const stretch = 'ab\u00a0'.repeat(26);
+  const word = 'internationalization';
+  const width = 372;
+
+  it('hyphenates a long word after the dot where the piece before would have been too long', () => {
+    const lines = linesOf([run(`${stretch}ab \u00b7${word}`)], width, true);
+    expect(lines).toHaveLength(2);
+    expect(lines[0]!.endsWith(' \u00b7in-')).toBe(true);
+    expect(lines[1]).toBe('ternationalization');
+  });
+
+  it('cuts the same word without a hyphen when it is not after a pair', () => {
+    const lines = linesOf([run(`${stretch}ab\u00a0\u00b7${word}`)], width, true);
+    expect(lines[0]!.endsWith('\u00b7in')).toBe(false);
+    expect(lines.some((l) => l.endsWith('-'))).toBe(false);
+  });
+});
+
+describe('a bullet without a space before it gains no break', () => {
+  it('does not break between a letter and a bullet', () => {
+    const t = 'aaaa\u2022bbbb cc\u2022dd';
+    const min = Math.ceil(widthOf('aaaa\u2022bbbb')) + 1;
+    for (let w = min; w < min + 60; w += 3) {
+      for (const l of linesOf([run(t)], w).slice(1)) expect(l.startsWith('\u2022')).toBe(false);
+    }
+  });
+});
+
 describe('text without the pair keeps its lines', () => {
   it('breaks a dot without a space before it as before, at several widths', () => {
     const t = 'Order 2026-0417\u00b7Item sample.widget_large\u00b7Form v2\u00b7Ref XY 5678 and (\u00b7) \u201c\u00b7 x\u00b7y 1\u00b75';
