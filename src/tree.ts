@@ -91,6 +91,15 @@ export type Block =
       label?: Inline[];
       /** From the square to the label, in points. Default: half the size. */
       gap?: number;
+      /**
+       * How far the bottom edge of the square sits below the first baseline of the label, in points, from 0 to
+       * the size. Default `0`: on the baseline. The block grows when the square reaches below the label.
+       */
+      drop?: number;
+      /** The stroke width of the square, in points, greater than 0 and at most 10. Default `0.5`. */
+      thickness?: number;
+      /** The stroke width of the cross of a checked square, in points, greater than 0 and at most 10. Default: `thickness`. */
+      markThickness?: number;
     }
   | {
       type: 'choices';
@@ -104,6 +113,15 @@ export type Block =
       spacing?: number;
       /** Between lines, in points. Default `0`. */
       rowGap?: number;
+      /**
+       * How far the bottom edge of each square sits below the first baseline of its label, in points, from 0 to
+       * the size. Default `0`: on the baseline. A line grows when a square reaches below its labels.
+       */
+      drop?: number;
+      /** The stroke width of each square, in points, greater than 0 and at most 10. Default `0.5`. */
+      thickness?: number;
+      /** The stroke width of the cross of a checked square, in points, greater than 0 and at most 10. Default: `thickness`. */
+      markThickness?: number;
     }
   | {
       type: 'image';
