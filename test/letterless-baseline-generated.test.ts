@@ -15,7 +15,8 @@
 //       pieces of line breaking and the drawn pieces) is recorded and must hold such a character, but for a
 //       single code point, which the library measures on its own for an estimate.
 // (b) The bytes, or the error, of every document pinned as one digest per batch of documents, as laid out
-//     by 0.9.0, and the fixture and the examples pinned one by one (see `PINNED_EXAMPLES`).
+//     by 0.9.0 (but for lines with a character from a fallback font, re-pinned after such a line took the metrics of
+//     the font of its text), and the fixture and the examples pinned one by one (see `PINNED_EXAMPLES`).
 
 import { createHash } from 'node:crypto';
 import { LineBreaker } from 'linebreak';
@@ -56,28 +57,31 @@ const RUN = 200;
 /** The seeds in which 0.9.0 shapes a text without a letter after all (see the test); found by the check below, none by guess. (Seeds 1065 and 1250 were two more, because a text of spaces only was shaped there: such a text is no longer counted.) */
 const EXCLUDED = new Set<number>([31, 178, 242, 247, 371, 508, 537, 587, 664, 718, 775, 924, 928, 1070, 1262, 1284, 1301, 1314]);
 
-/** The outcomes of 0.9.0 for each batch of `RUN` generated documents without a space after a fallback character, hashes and errors joined. */
+/**
+ * The outcomes of 0.9.0 for each batch of `RUN` generated documents without a space after a fallback character, hashes
+ * and errors joined; but for lines with a character from a fallback font, placed by the metrics of the font of their text.
+ */
 const PINNED: string[] = [
-  '5926701b89e455f311b0897c068ba2b1ac87b68153f61f06a41b8135a4efb71f',
-  '11a87803585ed43d67d6bbc8f56b703011f64f8f10b8acad26ec528c3a6fcf6d',
-  '94d5fc265e25d210f9cd775a76f51077eb0d9a154b3f56267a19f856a9efefbc',
-  'db32c47d901a0c32ad89537792bfcbcae8f6775b2cd40828640f828f62a3d28a',
-  '2fb56ae9fcc6c1dc16a407c28365e6e356d219dbbfbb5bc1d9a094ce23a82826',
-  'fdbde184d213fada8c99e909adbe85a82a9876e3ee71b0209b24c0cc0a125bda',
-  'eeca1f66ddb8911c519ce39211fe1f2b0caf00d2f2dd40d1d8b64266973539fa',
-  '43787e23d3c3a85b8e8faf4bc1a8f236396d66a8f941803f97eba087f4c23e98',
+  '57c6d892b0cdd72b4f2a2a10e8e4a1ca151966dad33b425f98d4da875ca02d46',
+  '1afe3881c8c9f8d7720094859f40b3342c7c794bad0f44125cba8ae7dbf713d2',
+  '55ac1e52d2555c89b3ce7b235d260db9c5de16415a1a215412aaf9479173548c',
+  'e1e09e2c3e83fef6d3b49518e5d3ea075a0d941ce156a0b822cd294192a4e9f5',
+  'f250e5b89bc43d8d4e0fc6967a2ae093a9925eff5e7e07b8b359aafc806c3542',
+  'd125e96c859251dd06d81d421295601e320f6f232e9f1ba2fd25d7e607dad5f9',
+  '250b673e4cd92d5061b5b4418e4ba2ebf82d73d29ab6ec2720e1d2198eee98de',
+  '5deede461844d4664ac160c4b6585c6d17bedec937b869626aafc29e5796e9c2',
 ];
 
-/** The outcomes for the documents with a space after a character from a fallback font (`spaceAfterFallback`), as laid out once such a space takes the font of the text. */
+/** The outcomes for the documents with a space after a character from a fallback font (`spaceAfterFallback`), as laid out once such a space takes the font of the text and such a line the metrics of that font. */
 const PINNED_SPACE: string[] = [
-  '8ce916799ea251d42e2c6e2232f7e4730080c709262ef179a83795df383bd961',
-  'd57ace0f8dbba303341624e31ac587ae6a52f2096f0b2b35ccb5d75731816f07',
-  '3b23835d0931315c0f34a91a14e145b788000b2bb937d88dae06004fafa00481',
-  '6d28540b1615b771988a844843146631f27328ca463cfe219996f5c28328a249',
-  '60926db83b8c6e55f2cc4896133b22659d20b0eda1761df7da4c009c1c1aee7d',
-  '2ab483bd05185e9bd486be50506afec4f93af3b095a72ab3dbf35b29f68fa318',
-  '4af64efdd19536d8e68debf3a89f8875d60b39c52daef798064d2863943d0eb4',
-  '3f9baef66e9e7d13ba20e7f9a5996a87dde7635b07dd3981fe2de81388094da5',
+  'f69f6cd4c8b96a70df8d4cf7bbe0d50feefa7203ed3a25299b408b532f2f955b',
+  'd999122ee56ea73eef276a47ab6ad8e12e8e4976bbb20e511d17c8824e0a8bc2',
+  '2fb6ba5deff25ecb50061fded009212c38774eade9b5ca745b48b2927186487b',
+  'c4d8a224681e6d14b7d42ff55ddd20490797a807bbf192f028d37e776716a893',
+  'b56ed30502a217411c478a24ef0f34e2b9f3a0257e259ad620b81ce31025da0d',
+  '6140e5b9df12e58e9fb979d0dc37e96ec13bf5b78b1c669ed48466753f8c705f',
+  '5406ca4d81404fd0cba8fc7fd662f0ae00d12abe272cd5239c7787e0af0b3aa8',
+  'a91d5d1bdade2de642fd88c75d17408c86a7f095a81957071650a01f7d1e88ed',
 ];
 
 /** The text read back through the tag tree (in NFC, soft hyphens removed) of the same documents: as 0.9.0 gave it. */
@@ -650,7 +654,7 @@ describe('documents with a letter in every piece', () => {
     expect(got).toEqual(PINNED_EXAMPLES);
   });
 
-  it(`render ${DOCUMENTS} documents, each piece with a letter, to the bytes of 0.9.0`, { timeout: 1_800_000 }, async () => {
+  it(`render ${DOCUMENTS} documents, each piece with a letter, to their pinned bytes`, { timeout: 1_800_000 }, async () => {
     const { digests, count, errors, unexpected, started } = await generated();
     console.info(`letters in every piece, generated: ${JSON.stringify(count)} in ${Math.round((performance.now() - started) / 1000)} s`);
     console.info(`errors: ${JSON.stringify([...errors].map(([code, n]) => [code.slice(0, 30), n]))}`);
@@ -659,7 +663,7 @@ describe('documents with a letter in every piece', () => {
     expect(count.rendered + count.spaced).toBeGreaterThanOrEqual(1000);
     expect(count.rightToLeft).toBeGreaterThan(50);
     expect(count.withFallback).toBeGreaterThan(DOCUMENTS / 2);
-    // The documents with a space after a fallback character are the other test's; all the others are as in 0.9.0.
+    // The documents with a space after a fallback character are the other test's; all the others are as in 0.9.0, but for lines with a fallback character (see PINNED).
     expect(count.spaced).toBeGreaterThan(500);
     expect(count.rendered + count.failed + count.excluded + count.spaced).toBe(DOCUMENTS);
     expect(digests).toEqual(PINNED);

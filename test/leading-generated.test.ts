@@ -31,10 +31,11 @@ const UNCHANGED = 3000;
 const CHECKED = 2000;
 
 /**
- * The bytes of the documents of `mixedDocument` rendered before `style.leading` existed: the sha256 of their
- * pinned hashes (or error codes and details), in order.
+ * The bytes of the documents of `mixedDocument` rendered without `style.leading`: the sha256 of their pinned hashes
+ * (or error codes and details), in order. As before the option existed, but for lines with a character from a
+ * fallback font, which are placed by the metrics of the font of their text.
  */
-const PINNED = 'e7986b7f12965e67498515df6f987571bd54308f5c8fd325105a64350ec5d99f';
+const PINNED = '38126590546b4482de33e8ee50c8ab443bdc6ab8393bd9edb0e41df8e498ed62';
 
 const book = new FontBook(fonts, { fallbackFonts: FALLBACK_FONTS });
 const TOP = 20;
@@ -71,7 +72,7 @@ const layoutOf = async (document: DocumentNode): Promise<string> => {
 };
 
 describe('style.leading, generated documents', () => {
-  it(`keeps the bytes of ${UNCHANGED} documents without the option and with 'around'`, { timeout: 900_000 }, async () => {
+  it(`renders ${UNCHANGED} documents without the option to their pinned bytes, and with 'around' to the same pages`, { timeout: 900_000 }, async () => {
     const hash = createHash('sha256');
     const counts = { written: 0, refused: 0 };
     for (let seed = 1; seed <= UNCHANGED; seed += 1) {
