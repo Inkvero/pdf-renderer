@@ -263,3 +263,40 @@ describe('a band that fails with three digits is reported before the content', (
     expect(String(error.details.path)).toMatch(/^content\[1\]/);
   });
 });
+
+describe('a line with a page token that is wider than its band, outside a cell', () => {
+  const bands = ['footer', 'header', 'firstFooter'] as const;
+  const aligns = ['left', 'right', 'center'] as const;
+  const NARROW = 110;
+  const BIG = 50;
+
+  const bandDoc = (band: (typeof bands)[number], inline: Inline[], align: (typeof aligns)[number], pages = 1000): DocumentNode =>
+    documentOf(bodyOf(pages), {
+      margins: { top: VERTICAL, right: NARROW, bottom: VERTICAL, left: NARROW },
+      [band]: { content: [paragraph(inline, { size: BIG, align })], offset: 0 },
+    });
+
+  for (const band of bands) {
+    for (const align of aligns) {
+      for (const [name, token] of [['pageNumber', pageNumber()], ['pageCount', pageCount()]] as const) {
+        it(`${band}, ${align}-aligned, ${name} at a size wider than the band, 1,000 pages: the band is wider than the page body`, async () => {
+          const error = await refused(bandDoc(band, [token], align));
+          expect(error.code).toBe('LAYOUT_IMPOSSIBLE');
+          expect(error.message).toBe(`the ${band} is wider than the page body`);
+          expect(error.details).toEqual({ path: `page.${band}` });
+        });
+      }
+    }
+  }
+
+  for (const band of bands) {
+    for (const align of aligns) {
+      it(`${band}, ${align}-aligned, the same line without a token wraps and keeps its error`, async () => {
+        const error = await refused(bandDoc(band, ['0000'], align));
+        expect(error.code).toBe('LAYOUT_IMPOSSIBLE');
+        expect(error.message).toBe(`the ${band} reaches into the page body`);
+        expect(error.details).toEqual({ path: `page.${band}` });
+      });
+    }
+  }
+});
