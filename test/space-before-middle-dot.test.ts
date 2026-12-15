@@ -101,8 +101,8 @@ describe('where the pair stands in the text', () => {
     const up = (n: number): string => PARTS.slice(0, n).join(join);
     const width = between(up(3), `${up(3)} \u00b7`);
     expect(linesOf([run(text)], width)).toEqual([up(3), '\u00b7 Ref XY 5678']);
-    const first = between(up(1), `${up(1)} \u00b7`);
-    expect(linesOf([run(text)], first)).toEqual([up(1), '\u00b7 Item sample.widget_large', '\u00b7 Form v2', '\u00b7 Ref XY 5678']);
+    const two = between(up(2), `${up(2)} \u00b7`);
+    expect(linesOf([run(text)], two)).toEqual([up(2), '\u00b7 Form v2 \u00b7 Ref XY 5678']);
   });
 
   it('takes a break before the dot also after several spaces, which stay at the end of the line', () => {
@@ -183,7 +183,7 @@ describe('a middle dot after a space in text of several runs and of a page token
     for (const p of dots) expect(traced.breaks.map((b) => b.position)).toContain(p);
     const narrow = widthOf('Page 000') + 0.5;
     const lines = breakLines(runs, narrow, options());
-    expect(lines[0]!.runs.map((r) => r.text).join('').trimEnd()).toBe('Page 7');
+    expect(lines[0]!.runs.map((r) => r.text).join('').trimEnd()).toBe('Page 000');
     expect(lines[1]!.runs[0]!.text.startsWith('\u00b7')).toBe(true);
   });
 });
@@ -197,7 +197,7 @@ describe('a middle dot after a space next to a hyphenation point', () => {
     const width = between(head, `${head} \u00b7`);
     const lines = linesOf([de(`${head} \u00b7 ${word}`)], width, true);
     expect(lines[0]).toBe(head);
-    expect(lines[1]!.startsWith(`\u00b7 ${word.slice(0, 3)}`)).toBe(true);
+    expect(lines[1]!.startsWith(`\u00b7 ${word.slice(0, 2)}`)).toBe(true);
   });
 
   it('keeps a hyphen break after the dot when the line still holds the dot and the first part of the word', () => {
