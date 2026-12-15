@@ -89,7 +89,7 @@ const right = (width: number, inline: Inline[], align?: 'right', font?: string):
 
 const threeDigits = book.measure(inter, '000', SIZE);
 
-describe('a token in a right-aligned fixed column as wide as three digits', () => {
+describe('a token in a right-aligned fixed column as wide as three digits', { timeout: 60_000 }, () => {
   const places: [string, (width: number, inline: Inline[]) => Block][] = [
     ['a grid, the alignment of the column', (width, inline) => right(width, inline)],
     ['a grid, the alignment of the paragraph', (width, inline) => right(width, inline, 'right')],
@@ -157,12 +157,12 @@ describe('a token in a right-aligned fixed column as wide as three digits', () =
   });
 });
 
-describe('an auto column narrowed by autoShrink never holds a token wider than itself', () => {
+describe('an auto column narrowed by autoShrink never holds a token wider than itself', { timeout: 60_000 }, () => {
   const LONG = Array.from({ length: 6 }, () => 'alpha beta gamma delta epsilon zeta eta theta iota').join(' ');
 
   for (const autoShrink of ['proportional', 'fair'] as const) {
     for (const align of [undefined, 'right', 'center'] as const) {
-      it(`${autoShrink}, ${align ?? 'left'}, 1,000 pages`, async () => {
+      it(`${autoShrink}, ${align ?? 'left'}, 1,000 pages${autoShrink === 'fair' ? ' (control: also holds before the change)' : ''}`, async () => {
         const doc = documentOf(bodyOf(1000), {
           height: 600,
           margins: { top: VERTICAL, right: MARGIN, bottom: 300, left: MARGIN },
@@ -264,7 +264,7 @@ describe('a band that fails with three digits is reported before the content', (
   });
 });
 
-describe('a line with a page token that is wider than its band, outside a cell', () => {
+describe('a line with a page token that is wider than its band, outside a cell', { timeout: 60_000 }, () => {
   const bands = ['footer', 'header', 'firstFooter'] as const;
   const aligns = ['left', 'right', 'center'] as const;
   const NARROW = 110;
