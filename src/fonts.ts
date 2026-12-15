@@ -134,9 +134,10 @@ const MAX_REMEMBERED = 1 << 20;
 
 /**
  * The most glyphs a font book keeps, in all, of the texts the layout shaped and the writer draws (see
- * `FontBook.keepForDrawing`): in runs of about 20 characters, about 37 bytes a glyph, 21 of them in the heap and
- * the 16 of the positions outside it, so about 10 MB at most. A form of 112 pages draws about 220,000. Past it
- * nothing more is kept, and the writer shapes the rest itself.
+ * `FontBook.keepForDrawing`): about 37 bytes a glyph in runs of about 20 characters (21 in the heap, 16 for the
+ * positions outside it) and up to about 60 in runs of a few characters or with positions that are not whole
+ * numbers, so about 15 MB at most. A form of 112 pages draws about 220,000. Past it nothing more is kept, and the
+ * writer shapes the rest itself.
  * @internal
  */
 export const MAX_KEPT_GLYPHS = 262_144;
