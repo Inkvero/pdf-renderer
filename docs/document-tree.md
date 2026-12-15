@@ -492,7 +492,7 @@ const total = paragraph(['Total: 45.00'], { weight: 700 });
 
 ### section
 
-`section(content, { lang? })`. A part of the document that starts on a new page, tagged `Sect`. `lang`, a language tag, sets the language of its content, written into the tag tree when it differs from the document's. A section may not appear inside a table or grid cell, a box, a placed block, a header or a footer.
+`section(content, { lang? })`. A part of the document that starts on a new page, tagged `Sect`. `lang`, a language tag, sets the language of its content, written into the tag tree when it differs from the document's. A section may not appear inside a table or grid cell, a box, a placed block, a header or a footer, or in the content of a `beside` block.
 
 ```ts
 const summary = section([heading(2, ['Zusammenfassung']), paragraph(['Die wichtigsten Punkte in Kürze.'])], { lang: 'de' });
@@ -502,7 +502,7 @@ const summary = section([heading(2, ['Zusammenfassung']), paragraph(['Die wichti
 
 `beside({ side, width, gap?, content })`. Content that flows beside one fixed block. `side` is a block laid out whole in a column `width` points wide at the right edge of the page body (0 to 14,400, greater than 0); `gap` (default `0`, 0 to 14,400 points) is the space between the content and the side; `content` is an array of blocks, laid out in the width that is left (the body width less `width` and `gap`) and paginated like the body: its paragraphs, headings, groups, spacers and tables break across pages as they do anywhere else, with the same keeps, widow and orphan control and repeated table headers, only at the narrower width. The content is the part that runs over pages; the side stands once.
 
-The side stands at the top of the block, on the page where the content starts, and **its column stays reserved for the whole flow**: on every page after the first, the content is still laid out in the narrow width, so its lines do not change width and nothing else is placed in the side's column; it is empty there. What follows the block starts below the taller of the side and the content.
+The side stands at the top of the block, on the page where the content starts, and **its column stays reserved for the whole flow**: on every page after the first, the content is still laid out in the narrow width, so its lines do not change width and nothing else is placed in the side's column; it is empty there. What follows the block starts below the taller of the side and the content. The space after the block is the document's `spaceAfter`; the `spaceAfter` of the content's last block is not used.
 
 - **Where the block starts.** The side is never split, and it stands at the top of the content's first block that is not a spacer. When it does not fit in what is left of the current page, the whole block (the side and that first piece of the content) starts on the next page, and nothing of it stays behind but spacers before it: a row of a table with `splitRows` is never cut so that a piece of it stands on a page without the side. When the side fits, the block starts there, and a first row that does not fit entirely is cut at the first place its rules allow below the side's top, up to the bottom of the page, unless the row is kept with what stands before it in the content (header rows, a heading, or a group kept with the next block): then the block moves to the next page whenever anything stands before it on the page, as in the body (see the rule for tables above). When the side fits but the first row's rules allow no cut in the room beside it, the whole block starts on the next page. Spacers before the content's first block, ordinary or kept, stand before the block, as they would in the body: a spacer at the start of the content moves the whole block down, the side with it, and an ordinary one is dropped at the top of a page.
 - **Short content.** When the content is no taller than the side, the two are one piece, as tall as the side, and stay together. The content's height here is the height it has laid out on one page from its first block, with every spacer after that block at its full height. A heading, or a block with `keepWithNext`, at the end of such content is not kept with what follows the block: the block can end a page and what follows it start the next. Content that is taller only because of a spacer is not one piece: it flows like any taller content, and where the flow drops such a spacer, what follows still starts below the side.
@@ -546,12 +546,12 @@ const details = beside({
 
 Limits of the width:
 
-- **A part wider than its column is refused.** As in table and grid cells, content or a side that is wider than its column, whatever its alignment, is `LAYOUT_IMPOSSIBLE` ('the content beside a block is wider than its column', 'the side of a beside block is wider than its column'), with the path of the part, instead of being drawn over the other column or past the body.
+- **A part wider than its column is refused.** Content or a side that is wider than its column is `LAYOUT_IMPOSSIBLE` whatever its alignment (unlike a right-aligned table column, which lets a character reach past its left edge) ('the content beside a block is wider than its column', 'the side of a beside block is wider than its column'), with the path of the part, instead of being drawn over the other column or past the body. An image laid out at a width or height of 0 is drawn at its own size and can leave its column, here as in table cells and the body.
 - **Strokes and ink.** The stroke of a frame lies half its width outside the column (stroke width / 2), so a frame that fills its column reaches that far past it. A glyph's advance never leaves its column, whatever its alignment; its ink may reach past the column in proportion to its size: about a tenth of the size for italic letters, more for some accented letters, combining marks and symbols, as in table cells and the body. No figure beyond stroke width / 2 is promised.
 
 ### pageBreak
 
-`pageBreak()`. The content after it starts on a new page. A page break never makes an empty page: at the top of a page it does nothing. Not allowed inside a table or grid cell, a box, a placed block, a header or a footer: none of these is ever split over pages.
+`pageBreak()`. The content after it starts on a new page. A page break never makes an empty page: at the top of a page it does nothing. Not allowed inside a table or grid cell, a box, a placed block, a header or a footer, or in the content of a `beside` block: none of these is ever split over pages.
 
 ```ts
 const next = pageBreak();
@@ -608,7 +608,7 @@ Blocks may be nested at most 64 levels deep, and a block may not contain itself.
 | Block | Not allowed in |
 | --- | --- |
 | `table` | table or grid cells, headers and footers |
-| `section` | table or grid cells, boxes, placed blocks, headers and footers |
-| `pageBreak` | table or grid cells, boxes, placed blocks, headers and footers |
+| `section` | table or grid cells, boxes, placed blocks, headers and footers; the content of a `beside` block |
+| `pageBreak` | table or grid cells, boxes, placed blocks, headers and footers; the content of a `beside` block |
 | `placed` | table or grid cells, boxes, placed blocks, headers and footers; the content of a `beside` block |
 | `beside` | table or grid cells, boxes, placed blocks, headers and footers; the content of another `beside` block |
