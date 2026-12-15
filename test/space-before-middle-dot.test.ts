@@ -136,11 +136,46 @@ describe('where the pair stands in the text', () => {
 
   it('puts no break between a no-break space and the dot, however many follow', () => {
     for (const glue of ['\u00a0', '\u00a0\u00a0', '\u2060', ' \u2060', '\u202f']) {
-      const joined = PARTS.slice(0, 3).join(` ${glue}\u00b7 `);
+      const joined = `${PARTS.slice(0, 3).join(` ${glue}\u00b7 `)} Ref \u00b7 end`;
       const traced = breakLinesTraced([run(joined)], 1000, options());
       for (let p = 0; p < joined.length; p += 1) {
-        if (joined[p] === '\u00b7') expect(traced.breaks.some((b) => b.position === p)).toBe(false);
+        if (joined[p] === '\u00b7' && joined[p - 1] !== ' ') expect(traced.breaks.some((b) => b.position === p)).toBe(false);
       }
+      // The pair elsewhere in the text is taken, so the second pass did run.
+      expect(traced.breaks.some((b) => b.position === joined.lastIndexOf(' \u00b7') + 1)).toBe(true);
+    }
+  });
+
+  it('puts no break before a dot except directly after a space, in a paragraph that holds such a pair', () => {
+    const others = [
+      'a\u2013\u00b7b',
+      'c!\u00b7d',
+      'e\u00b7(f',
+      'g\u00a0\u00b7h',
+      'i\u2060\u00b7j',
+      '( \u00b7k',
+      '\u201c \u00b7l',
+      '\u4e2d\u00b7\u6587',
+      '\u6587\u00b7a',
+      'b\u00b7\u4e2d',
+    ];
+    const build = (pairSpace: string): string => `Ref 12${pairSpace}\u00b7 ${others.join(' x ')} end`;
+    const withPair = build(' ');
+    const pairAt = withPair.indexOf(' \u00b7') + 1;
+    // The same text with the space of every pair made a letter: no pair is left, so only the standard's own
+    // rules decide. The pairs after an opening bracket or quote have no break in either text.
+    const without = build('x').replaceAll(' \u00b7', 'x\u00b7');
+    expect(without.includes(' \u00b7')).toBe(false);
+    expect(without).toHaveLength(withPair.length);
+    const positions = (t: string): number[] => breakLinesTraced([run(t)], 1000, options()).breaks.map((b) => b.position);
+    const expected = [...new Set([...positions(without), pairAt])].sort((a, b) => a - b);
+    expect(positions(without)).not.toContain(pairAt);
+    expect(positions(withPair)).toEqual(expected);
+    // Stated outright, not only against the reference: a dot not directly after a space has no break before it,
+    // and of the pairs only the first has one (the others follow an opening bracket or quote).
+    const got = positions(withPair);
+    for (let i = 0; i < withPair.length; i += 1) {
+      if (withPair[i] === '\u00b7') expect(got.includes(i)).toBe(i === pairAt);
     }
   });
 
