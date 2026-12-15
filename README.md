@@ -157,7 +157,7 @@ The package bundles no fonts. Pass each face you use as bytes: `{ family, weight
 
 - [pdfkit](https://github.com/foliojs/pdfkit) writes the PDF.
 - [fontkit](https://github.com/foliojs/fontkit) reads the fonts and shapes the text.
-- [linebreak](https://github.com/devongovett/linebreaker) finds the places where a line may break.
+- [linebreak](https://github.com/devongovett/linebreaker) finds the places where a line may break (a space before a middle dot is one more, see [the document tree](docs/document-tree.md#inlines)).
 - [hyphen](https://github.com/ytiurin/hyphen) supplies the hyphenation patterns for German, English, Turkish and Croatian (used for Bosnian).
 - [qrcode](https://github.com/soldair/node-qrcode) builds the QR code matrix.
 - [pako](https://github.com/nodeca/pako) compresses the streams of the PDF, so that the bytes do not depend on the zlib of the Node.js build.

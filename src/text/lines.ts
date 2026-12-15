@@ -131,6 +131,8 @@ const typedToken = (token: 'pageNumber' | 'pageCount', length: number): string =
 // oxlint-disable-next-line no-control-regex -- the marks and filler are control characters
 export const TYPED_TOKEN: { readonly pageNumber: RegExp; readonly pageCount: RegExp } = { pageNumber: /\u0001\u0003*/g, pageCount: /\u0002\u0003*/g };
 const SOFT_HYPHEN = '\u00ad';
+const MIDDLE_DOT = '\u00b7';
+const SPACE_MIDDLE_DOT = ` ${MIDDLE_DOT}`;
 /**
  * A first segment of a line longer than this many code units is first measured only a little past where
  * its code points' own widths pass the line: when that much does not fit, neither does the whole, and a very
@@ -327,6 +329,34 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
     // The break at the end of the text is always kept.
     if (keptWhole?.has(b.position) && !b.required && b.position < all.length) continue;
     breaks.push({ position: b.position, required: b.required });
+  }
+  // A space directly before a middle dot (U+00B7) is a place to break, as it was before Unicode 18 gave the dot
+  // the class of a comma. A second pass reads every middle dot as a letter (its class before) and lends its answer
+  // only at that pair, so every other rule (no break after an opening bracket and spaces, after a no-break space,
+  // and the like) still decides. Text without the pair takes no second pass.
+  if (all.includes(SPACE_MIDDLE_DOT)) {
+    const extra: number[] = [];
+    const second = new LineBreaker(all.replaceAll(MIDDLE_DOT, 'A'));
+    for (let b = second.nextBreak(); b; b = second.nextBreak()) {
+      checkpoint();
+      const p = b.position;
+      if (all[p] !== MIDDLE_DOT || all[p - 1] !== ' ' || insideToken(p)) continue;
+      if (keptWhole?.has(p)) continue;
+      extra.push(p);
+    }
+    if (extra.length > 0) {
+      const merged: { position: number; required: boolean }[] = [];
+      let k = 0;
+      for (const brk of breaks) {
+        checkpoint();
+        while (k < extra.length && extra[k]! < brk.position) merged.push({ position: extra[k++]!, required: false });
+        if (k < extra.length && extra[k] === brk.position) k += 1;
+        merged.push(brk);
+      }
+      // The text never ends at a pair's break (the dot follows it), so every extra one is placed above.
+      breaks.length = 0;
+      for (const brk of merged) breaks.push(brk);
+    }
   }
 
   // A piece without a script of its own is shaped with that of the text around it, not the font's default.
