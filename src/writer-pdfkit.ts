@@ -4,7 +4,7 @@
 import type PDFDocument from 'pdfkit';
 import type { DocumentOptions, PDFGradient, PDFImage, PDFStructureElement } from 'pdfkit';
 import { RenderError } from './errors.ts';
-import type { Face, Shaping } from './fonts.ts';
+import type { Face, FontBook, KeptRun, Shaping } from './fonts.ts';
 import type { Font } from 'fontkit';
 import type { Guard } from './guard.ts';
 import { sha256 } from './hash.ts';
@@ -240,6 +240,58 @@ interface LayoutFont {
 }
 
 /**
+ * Whether pdfkit's font for the text drawn next is the one it made from what the writer registered for `face`
+ * (`face._draw ?? face.data`): that parsed font itself, or fontkit's parse of that very array. pdfkit 0.21 draws a
+ * face in the font it opened earlier for another face whenever it takes the two for one font (the same `head`
+ * checksum adjustment and `name` records, its `isEqualFont`), whatever else differs between the files: a character
+ * map, a glyph's advance. Only in the face's own font is a kept run the run pdfkit would make. Fails closed: without
+ * fontkit's `stream.buffer`, a face without `_draw` is laid out by pdfkit, as without kept runs.
+ */
+const isOwnFont = (font: Partial<LayoutFont>, face: Face): boolean => {
+  const source = face._draw ?? face.data;
+  const parsed = font.font as { stream?: { buffer?: unknown } } | undefined;
+  return parsed === source || parsed?.stream?.buffer === source;
+};
+
+/** Where the writer finds the runs the layout shaped for the texts it draws (`FontBook.keptRun`). @internal */
+export type KeptRuns = Pick<FontBook, 'keptRun'>;
+
+/**
+ * A copy of a kept run as fontkit gives one for pdfkit to scale in place: the same glyphs, and positions of its own,
+ * one object a glyph made from the four numbers the run's typed array holds for it, with fontkit's four fields in
+ * fontkit's order and the values the shaper gave, and the advance width read from them, as fontkit's run reads it.
+ */
+const copyOf = (kept: KeptRun): { glyphs: KeptRun['glyphs'][number][]; positions: Record<string, number>[]; readonly advanceWidth: number } => ({
+  glyphs: kept.glyphs.slice(),
+  positions: kept.glyphs.map((_, i) => ({
+    xAdvance: kept.positions[i * 4]!,
+    yAdvance: kept.positions[i * 4 + 1]!,
+    xOffset: kept.positions[i * 4 + 2]!,
+    yOffset: kept.positions[i * 4 + 3]!,
+  })),
+  get advanceWidth(): number {
+    let width = 0;
+    for (const position of this.positions) width += position.xAdvance!;
+    return width;
+  },
+});
+
+/**
+ * Scales a run's positions in place from font units to thousandths of the font size, exactly as pdfkit's
+ * `layoutRun` scales fontkit's, and gives its advance.
+ */
+const scaleRun = (run: { glyphs: readonly { advanceWidth: number }[]; positions: readonly object[] }, scale: number): number => {
+  const positions = run.positions as Record<string, number>[];
+  let advance = 0;
+  positions.forEach((position, i) => {
+    for (const k of Object.keys(position)) position[k] = position[k]! * scale;
+    position.advanceWidth = run.glyphs[i]!.advanceWidth * scale;
+    advance += position.xAdvance!;
+  });
+  return advance;
+};
+
+/**
  * Written against pdfkit 0.21.0. pdfkit lays out every drawn text three times with fontkit (once to encode
  * its glyphs, twice to measure it), and with OpenType features it caches nothing. Each embedded font of the
  * document gets a memory of its last layout, keyed on the text and the features, so the second and third
@@ -255,6 +307,16 @@ interface LayoutFont {
  * makes the next text be laid out with that script: a run without a script of its own, drawn with the script of
  * the text around it as it was measured. `remember: false` switches the memory off for other text (for tests);
  * shaped runs and runs with a script go through it either way.
+ *
+ * Given `runs`, a text the layout shaped and kept (`FontBook.keepForDrawing`) is not shaped again: when pdfkit lays
+ * out the whole text drawn next (it does for every text drawn with `features`), the memory gives it a copy of the
+ * kept run, scaled as pdfkit scales its own. The layout shaped the same text in another parse of the same font
+ * file, without features where it has none where pdfkit passes `[]`; fontkit gives the same glyph ids and positions
+ * either way. The copy has the layout's glyph objects, and pdfkit writes the PDF's ToUnicode map (the text copied
+ * out of it) from their code points, which two parses give alike only to a glyph made for its characters. So a run
+ * is kept only when each of its glyphs has code points and, joined in order, they are exactly the code points of
+ * its text (`FontBook.keepForDrawing`); then the copy is the run pdfkit would have made. Any other text, and a run
+ * of a paragraph with right-to-left text, is shaped here as before.
  * @internal
  */
 export class LayoutMemory {
@@ -269,17 +331,23 @@ export class LayoutMemory {
   private nextScript: NeutralScript | undefined;
   /** The glyph ids and the advance (in thousandths of the font size) of the last run shaped with a shaping or a script. */
   last: { glyphs: number[]; advance: number } | undefined;
+  /** The runs the layout kept for the texts drawn, until `clear`; without them every text is shaped here. */
+  private runs: KeptRuns | undefined;
+  /** The font, face and size of the text drawn next, set by `install`: where its kept run is looked for. */
+  private drawing: { font: object; face: Face; size: number } | undefined;
 
-  constructor(options: { remember?: boolean } = {}) {
+  constructor(options: { remember?: boolean; runs?: KeptRuns } = {}) {
     this.remember = options.remember ?? true;
+    this.runs = options.runs;
   }
 
   /**
    * Gives the current font of `doc` its memory, once per font. With `shaping`, the next text drawn is shaped
    * with that script and direction; with `script`, it is laid out with that script. When that cannot be arranged,
-   * an internal error: such text is never drawn with the shaping pdfkit would choose.
+   * an internal error: such text is never drawn with the shaping pdfkit would choose. `drawn` is the face and
+   * size of the text drawn next, in which its kept run is looked for.
    */
-  install(doc: PDFDocument, shaping?: Shaping, script?: NeutralScript): void {
+  install(doc: PDFDocument, shaping?: Shaping, script?: NeutralScript, drawn?: { face: Face; size: number }): void {
     const font = (doc as unknown as { _font?: unknown })._font as Partial<LayoutFont> | null | undefined;
     if (typeof font === 'object' && font !== null && !this.installed.has(font)) this.wrap(font);
     if ((shaping || script) && (typeof font !== 'object' || font === null || !this.wrapped.has(font))) {
@@ -287,12 +355,27 @@ export class LayoutMemory {
     }
     this.next = shaping;
     this.nextScript = shaping ? undefined : script;
+    // A kept run is drawn only in the face's own font: pdfkit draws a face in the font it opened for another one
+    // when it takes the two for the same font (see `isOwnFont`), and that font lays the text out from another file.
+    this.drawing =
+      drawn && typeof font === 'object' && font !== null && isOwnFont(font, drawn.face) ? { font, face: drawn.face, size: drawn.size } : undefined;
   }
 
   /** Lays out what is drawn next as pdfkit would. */
   plain(): void {
     this.next = undefined;
     this.nextScript = undefined;
+    this.drawing = undefined;
+  }
+
+  /**
+   * The run the layout kept for `text` laid out whole in `font` with `features` (an array: pdfkit lays out a text
+   * without features word by word) and `script`, in the face and at the size given to `install`; else `undefined`.
+   */
+  private kept(font: object, text: string, features: string[] | undefined, script: NeutralScript | undefined): KeptRun | undefined {
+    const drawing = this.drawing;
+    if (this.runs === undefined || drawing === undefined || drawing.font !== font || !this.wrapped.has(font) || features === undefined) return undefined;
+    return this.runs.keptRun(drawing.face, text, drawing.size, features, undefined, script);
   }
 
   private wrap(font: Partial<LayoutFont>): void {
@@ -315,15 +398,9 @@ export class LayoutMemory {
           this.last = { glyphs: lastShaped.glyphs, advance: lastShaped.advance };
           return lastShaped.run;
         }
-        const run = shaping ? shapeRun(font.font!, text, features ?? [], shaping) : font.font!.layout(text, features, script);
-        const scale = font.scale!;
-        const positions = run.positions as unknown as Record<string, number>[];
-        let advance = 0;
-        positions.forEach((position, i) => {
-          for (const k of Object.keys(position)) position[k] = position[k]! * scale;
-          position.advanceWidth = run.glyphs[i]!.advanceWidth * scale;
-          advance += position.xAdvance!;
-        });
+        const kept = shaping ? undefined : this.kept(font, text, features, script);
+        const run = shaping ? shapeRun(font.font!, text, features ?? [], shaping) : kept ? copyOf(kept) : font.font!.layout(text, features, script);
+        const advance = scaleRun(run, font.scale!);
         const glyphs = run.glyphs.map((glyph) => glyph.id);
         lastShaped = { key, run, glyphs, advance };
         this.last = { glyphs, advance };
@@ -335,7 +412,10 @@ export class LayoutMemory {
       if (text === ' ') return original.call(font, text, features);
       const key = features === undefined ? undefined : JSON.stringify(features);
       if (working && last !== undefined && last.text === text && last.features === key) return last.run;
-      const run: unknown = original.call(font, text, features);
+      const kept = this.kept(font, text, features, undefined);
+      const copy = kept && copyOf(kept);
+      if (copy) scaleRun(copy, font.scale!);
+      const run: unknown = copy ?? original.call(font, text, features);
       const shaped = run as { glyphs?: unknown; positions?: unknown } | null;
       // Anything but the expected layout is passed on as it is and never remembered.
       working = working && typeof shaped === 'object' && shaped !== null && Array.isArray(shaped.glyphs) && Array.isArray(shaped.positions);
@@ -350,12 +430,14 @@ export class LayoutMemory {
     });
   }
 
-  /** Puts every font back and forgets every layout. */
+  /** Puts every font back, forgets every layout and lets go of the kept runs. */
   clear(): void {
     for (const restore of this.installed.values()) restore();
     this.installed.clear();
     this.wrapped.clear();
     this.next = undefined;
+    this.drawing = undefined;
+    this.runs = undefined;
   }
 }
 
@@ -419,9 +501,9 @@ const draw = (doc: PDFDocument, shared: Shared, item: Item | Shape): void => {
       // With the alphabetic baseline pdfkit puts the baseline exactly at y; no ascent conversion needed.
       doc.font(item.face.key).fontSize(item.size).fillColor(item.color);
       if (item.shaping || item.script) {
-        shared.layouts.install(doc, item.shaping, item.script);
+        shared.layouts.install(doc, item.shaping, item.script, item);
         shared.layouts.last = undefined;
-      } else if (shared.remember) shared.layouts.install(doc);
+      } else if (shared.remember) shared.layouts.install(doc, undefined, undefined, item);
       doc.text(item.text, item.x, item.baseline, { lineBreak: false, features: item.features, baseline: 'alphabetic' });
       // The shaped run must have come through the wrapper: pdfkit laying the text out by another way would draw
       // other glyphs than were measured.
@@ -519,12 +601,15 @@ export class PdfkitWriter implements Writer {
   private readonly guard: Guard | undefined;
   private readonly reuseLayouts: boolean;
   private readonly observe: ((text: string, glyphs: number[], width: number) => void) | undefined;
+  private readonly runs: KeptRuns | undefined;
 
   /**
    * `maxGradientStops`, `maxGradients` and `maxPathSegments`: the gradient stops, the gradients and the
    * segments of path data (of SVG paths and their clip paths) the PDF may hold in all; past any,
    * `LIMIT_EXCEEDED`. `guard`: checked for every item and structure element, and given a chance to pause
    * after every page. `reuseLayouts: false` switches the layout memory off (see `LayoutMemory`), for tests.
+   * `runs`: the runs the layout kept for the texts it measured, drawn instead of shaping those texts again (see
+   * `LayoutMemory`); the font book of the render that laid the document out.
    */
   constructor(
     options: {
@@ -535,6 +620,7 @@ export class PdfkitWriter implements Writer {
       reuseLayouts?: boolean;
       /** Called with the text, the glyph ids and the width in points of every run drawn with a shaping, for tests. */
       observe?: (text: string, glyphs: number[], width: number) => void;
+      runs?: KeptRuns;
     } = {},
   ) {
     this.maxGradientStops = options.maxGradientStops ?? Infinity;
@@ -543,6 +629,7 @@ export class PdfkitWriter implements Writer {
     this.guard = options.guard;
     this.reuseLayouts = options.reuseLayouts ?? true;
     this.observe = options.observe;
+    this.runs = options.runs;
   }
 
   async write(laidOut: LaidOut, meta: WriterMeta): Promise<Uint8Array> {
@@ -565,8 +652,11 @@ export class PdfkitWriter implements Writer {
       },
     };
     // Every stream is compressed by the pinned deflate, not by the zlib of the Node.js build, and the pixels
-    // of an image in pieces with a checkpoint between them (see pdfkit-document.ts).
-    const doc = new DeflatingDocument(options, () => this.guard?.checkpoint());
+    // of an image in pieces with a checkpoint between them (see pdfkit-document.ts). The document stays
+    // reachable for a moment after the render ends (its stream is still ending), so nothing it holds may lead
+    // to the writer and through it to the runs of the render: its callbacks hold the guard alone.
+    const { guard } = this;
+    const doc = new DeflatingDocument(options, () => guard?.checkpoint());
 
     // pdfkit writes the creation date to the XMP packet but not the modification date, which /Info
     // has: PDF/A wants the two to agree, so the packet gets the same date.
@@ -603,7 +693,8 @@ export class PdfkitWriter implements Writer {
   }
 
   private async draw(doc: PDFDocument, laidOut: LaidOut): Promise<void> {
-    const checkpoint = (): void => this.guard?.checkpoint();
+    const { guard } = this;
+    const checkpoint = (): void => guard?.checkpoint();
 
     // Each face once, in order of first use.
     const faces = new Map<string, Face>();
@@ -628,7 +719,7 @@ export class PdfkitWriter implements Writer {
     }
 
     const images = new Images(doc);
-    const layouts = new LayoutMemory({ remember: this.reuseLayouts });
+    const layouts = new LayoutMemory({ remember: this.reuseLayouts, runs: this.runs });
     const transparency = new Transparency(doc);
     const budget: DrawingBudget = {
       gradients: 0,

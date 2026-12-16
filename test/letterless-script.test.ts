@@ -266,13 +266,14 @@ describe('the script a piece without letters takes', () => {
 
   it('takes the nearest letter before it: Greek before and Latin after gives grek, in measuring and drawing', async () => {
     const seen = await scriptsFor(documentOf([paragraph(['Ημερομηνία ', bold(DATE), ' due date'])]), DATE);
-    expect(seen.length).toBeGreaterThan(1);
+    // Shaped when it is measured; the writer draws that run, kept with its script, or shapes it again with the same.
+    expect(seen.length).toBeGreaterThan(0);
     expect(new Set(seen)).toEqual(new Set(['grek']));
   });
 
   it('takes the nearest letter before it: Latin before and Greek after gives latn', async () => {
     const seen = await scriptsFor(documentOf([paragraph(['due date ', bold(DATE), ' Ημερομηνία'])]), DATE);
-    expect(seen.length).toBeGreaterThan(1);
+    expect(seen.length).toBeGreaterThan(0);
     expect(new Set(seen)).toEqual(new Set(['latn']));
   });
 

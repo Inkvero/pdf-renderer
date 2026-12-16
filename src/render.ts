@@ -251,6 +251,8 @@ async function renderDocument(document: unknown, options: RenderOptions): Promis
     maxGradients: limits.maxGradients,
     maxPathSegments: limits.maxPathSegments,
     guard,
+    // The runs the layout shaped for the texts drawn: drawn as they are, not shaped again.
+    runs: book,
   });
   const pdf = await writer.write(laidOut, {
     title: doc.meta.title,
