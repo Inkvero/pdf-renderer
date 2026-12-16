@@ -54,6 +54,8 @@ Any other key is refused, symbol and non-enumerable keys included, so a misspelt
 
 `checkAsset(data, options)` checks one PNG or SVG file the way `render` checks an asset, without a document, and resolves with `{ kind, width, height }` or rejects with the same `RenderError` as `render`: for example to check an uploaded logo at once. What depends on the document, such as the size of the image block and the limits of the whole document, is found by `render` only.
 
+`createTextChecker(options)` makes a checker for the text of a paragraph or heading: `checker.check(paragraph, { style, lang })` throws the same `RenderError` that `render` throws for that text (a character no font has, a private-use character, a direction override next to right-to-left text, a face that is not among the fonts), without a document, for example to check a typed answer at once. What depends on the geometry and on the whole document is found by `render` only.
+
 ## What it does
 
 - **Blocks:** headings (two levels), paragraphs, tables, grids, boxes, lines, checkboxes, choices (check boxes with labels that flow in a line), PNG and SVG images, QR codes, placed blocks at a fixed position, groups, sections, page breaks and spacers.
