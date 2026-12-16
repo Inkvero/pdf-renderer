@@ -945,23 +945,53 @@ describe('converted PNG', () => {
    */
   const twoValued = [encodeTwoValuedPalettePng(2048, 2048, 5), encodeTwoValuedPalettePng(2048, 2048, 6)];
 
-  it('renders a 2048 by 2048 16-bit RGBA interlaced PNG within 320 MiB for the whole process', { timeout: 120_000 }, async () => {
+  it('renders a 2048 by 2048 16-bit RGBA interlaced PNG holding less than 3.5 times its decoded pixels at once', { timeout: 120_000 }, async () => {
     const dir = await mkdtemp(join(tmpdir(), 'inkvero-png-'));
     try {
       const file = join(dir, 'logo.png');
       await writeFile(file, heavy);
       const script = fileURLToPath(new URL('./support/png-memory.ts', import.meta.url));
-      const flags = process.features.typescript ? ['--no-warnings'] : ['--no-warnings', '--experimental-strip-types'];
+      // The child measures what the render still references after a full collection, at every checkpoint (see
+      // png-memory.ts): that is set by the code and the input, not by when the collector would have run. Its one
+      // limit: what is held only between two checkpoints, inside one synchronous call, is not seen. The peak
+      // resident memory of the process, bounded here before, is not: for the same build it was measured from 261
+      // to 312 MiB alone and under load, and at 330 MiB once in a full suite. The V8 flags fix what is left:
+      // - --single-threaded: the collector and the compilers work on the main thread, at points set by the work
+      //   done, not by how other processes share the cores;
+      // - --no-use-osr: a function is not optimized in the middle of a call, so one that holds an image while it
+      //   runs (the conversion, the writer's split of colour and alpha) keeps what it references until it returns.
+      //   Optimized code may drop a buffer it no longer reads, and whether a long loop is optimized while it runs
+      //   depends on timing and on the V8 version: with the default flags the same render, under load, was
+      //   measured holding from 26 to 61 MiB.
+      const flags = ['--no-warnings', '--expose-gc', '--single-threaded', '--no-use-osr'];
+      if (!process.features.typescript) flags.push('--experimental-strip-types');
       const output = await new Promise<string>((resolve, reject) => {
         execFile(process.execPath, [...flags, script, file], { encoding: 'utf8' }, (error, stdout, stderr) => {
           if (error) reject(new Error(`${error.message}\n${stderr}`));
           else resolve(stdout);
         });
       });
-      const { peak } = JSON.parse(output) as { peak: number };
-      // The process peak was measured up to 296.9 MiB in 17 runs on the released main and up to 300.6 MiB on this
-      // branch. The bound is this test's margin over those peaks, not a documented figure.
-      expect(peak).toBeLessThan(320 * 1024 * 1024);
+      const { held, readings } = JSON.parse(output) as { held: number; readings: number };
+      const decoded = 2048 * 2048 * 4;
+      console.info(
+        `rendering a 2048 by 2048 16-bit PNG: at most ${(held / 2 ** 20).toFixed(1)} MiB held at once, ${(held / decoded).toFixed(2)} times its decoded pixels, measured at ${readings} checkpoints`,
+      );
+      // Memory is measured only where the render reads this clock: 6,235 times in this render, once per row
+      // converted and per piece decompressed or compressed, and about 20 times outside the work on the image. The
+      // floor is far below the first, so that converting in larger pieces still passes, and far above the second,
+      // so that a render that read its clock another way or less often fails here instead of passing the bound
+      // below unmeasured.
+      expect(readings).toBeGreaterThan(500);
+      // The decoded pixels are held all through the conversion and the embedding, so a peak above them was read
+      // inside that work, not only before or after it.
+      expect(held).toBeGreaterThan(decoded);
+      // The decoded image, 8-bit RGBA, is 16 MiB. The most is held while the writer embeds it: the decoded pixels,
+      // their colour and their alpha (as much again), the compressed colour, the rewritten file, the writer's copy
+      // of its image data and the render's copy of the input: 46.3 to 46.4 MiB, 2.9 times the decoded pixels, on
+      // Node 24 and 26, the same in every run, alone and under load. One more copy of the decoded image kept
+      // through the render makes it 62.3 to 62.4 MiB, 3.9 times. The bound lies between the two, about 10 MiB
+      // above the first and 6 MiB below the second; it is not a documented figure.
+      expect(held).toBeLessThan(3.5 * decoded);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
