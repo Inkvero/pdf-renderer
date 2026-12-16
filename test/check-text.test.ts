@@ -46,7 +46,8 @@ const checkOutcome = async (item: TextCheckItem): Promise<Outcome> => {
   }
 };
 
-const OUT_OF_SCOPE = new Set(['LAYOUT_IMPOSSIBLE', 'LIMIT_EXCEEDED', 'TIMEOUT', 'ABORTED', 'INTERNAL']);
+/** What a render may refuse with first or instead (K4); its `INTERNAL` is never one of them. */
+const OUT_OF_SCOPE = new Set(['LAYOUT_IMPOSSIBLE', 'LIMIT_EXCEEDED', 'TIMEOUT', 'ABORTED']);
 
 /** Compares one item; returns the class of its difference, or `undefined` when the two agree. */
 const compare = async (item: TextCheckItem): Promise<Difference | undefined> => {

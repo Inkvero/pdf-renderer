@@ -99,7 +99,8 @@ const textHolds = (text: string, char: unknown): boolean => {
 const CHECK_CAPS = new Set(['maxCheckLength', 'maxCheckInlines']);
 /** The limits of the whole document, which a check does not apply. */
 const DOCUMENT_LIMITS = new Set(['maxPages', 'maxShapedCharacters', 'maxInputBytes', 'maxPathSegments']);
-const OUT_OF_SCOPE_CODES = new Set(['LAYOUT_IMPOSSIBLE', 'TIMEOUT', 'ABORTED', 'INTERNAL']);
+// A render's `INTERNAL` is a defect of the render, never a known difference: it is left out, so it is unexplained.
+const OUT_OF_SCOPE_CODES = new Set(['LAYOUT_IMPOSSIBLE', 'TIMEOUT', 'ABORTED']);
 
 export type Difference = 'K1' | 'K2' | 'K3' | 'K4' | 'K5' | 'unexplained';
 

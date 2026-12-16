@@ -161,7 +161,7 @@ interface TextChecker {
 }
 ```
 
-Tells whether `render` would refuse the text of one paragraph or heading, and with which error, without a document and without laying anything out: for example while a person types an answer into a form, to say at once that a character cannot be printed. Make a checker once from the fonts, then call `check` for every text. The fonts are read, hashed and parsed when the checker is made, with the same refusals as `render` for them (`fonts`, `fallbackFonts`, `limits` and `rememberFonts` are read as `render` reads them; any other key, `assets` included, is refused). A call to `check` is a linear scan of the text with no shaping.
+Tells whether `render` would refuse the text of one paragraph or heading, and with which error, without a document and without laying anything out: for example while a person types an answer into a form, to say at once that a character cannot be printed. Make a checker once from the fonts, then call `check` for every text. The fonts are read, hashed and parsed when the checker is made, with the same refusals as `render` for them (`fonts`, `fallbackFonts`, `limits` and `rememberFonts` are read as `render` reads them, and `signal` and `timeoutMs` bound the reading of the fonts; any other key, `assets` included, is refused). A call to `check` is a linear scan of the text with no shaping.
 
 `check` is synchronous. It returns when the text is accepted and throws a `RenderError` when it is not, the one `render` throws for the same text. It reports the first refusal only, as `render` does.
 
@@ -170,7 +170,7 @@ Tells whether `render` would refuse the text of one paragraph or heading, and wi
 | `paragraph` | The whole paragraph or heading as the document will hold it: `{ type: 'paragraph', content }` or `{ type: 'heading', level, content }`, with the typed text in place and its inlines composed as in the document (see below). Any other block type is refused at `paragraph.type`. |
 | `style` | The document style, the `style` of the document (its `font` is required). A `lang` in it wins over `lang` below, as `style.lang` wins over `meta.lang` in a render. For a paragraph in a section with a language of its own, pass that language as `style.lang`: `{ ...documentStyle, lang: sectionLang }`, as a render applies the section's. |
 | `lang` | The document's language, `meta.lang`. |
-| `signal`, `timeoutMs` | As for `render`. Nothing yields inside one paragraph, so a check under way is stopped only by `timeoutMs`; an aborted signal is read before any work. |
+| `signal`, `timeoutMs` | As for `render`. Nothing yields inside one paragraph, so a check under way is stopped only by `timeoutMs`; an aborted signal is read before any work. For text you do not control, set `timeoutMs`: it bounds a check as it bounds a render. |
 
 ### The promise
 
