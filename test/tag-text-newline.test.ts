@@ -354,6 +354,14 @@ describe('a newline followed by nothing drawn', () => {
     const items = laidOut(documentOf([paragraph(['Door 3.\n\u200b\n  Please ring\n\n'])]));
     expect(items.map((item) => [item.text, item.end])).toEqual([['Door 3.', 'space'], ['  Please ring', undefined]]);
   });
+
+  it('ends the line with a space when only a character that the font draws as an empty glyph follows', () => {
+    // The combining grapheme joiner (U+034F) is in the font as a glyph without ink. It is none of white space,
+    // the characters that are never drawn or the direction characters, so it is visible text as the docs define
+    // it, and the line before it gets the space.
+    const items = laidOut(documentOf([paragraph(['Door 3.\n͏'])]));
+    expect(items.map((item) => [item.text, item.end])).toEqual([['Door 3.', 'space'], ['͏', undefined]]);
+  });
 });
 
 describe('a newline followed only by direction marks, spaces and newlines', () => {
