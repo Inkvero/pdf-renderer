@@ -336,3 +336,65 @@ export function readCheckOptions(data: unknown, options: unknown): CheckSnapshot
   if (copy === undefined) throw invalid('data', 'must be a Uint8Array');
   return { data: copy, signal, timeoutMs, maxImagePixels };
 }
+
+/** What `createTextChecker` takes from its caller: the options of a render, without assets. */
+export type CheckerSnapshot = Omit<OptionsSnapshot, 'assets'>;
+
+/** The fields of the options of `createTextChecker`: those of a render but `assets`. */
+const CHECKER_OPTION_KEYS = OPTION_KEYS.filter((key) => key !== 'assets');
+
+/**
+ * Reads the options of `createTextChecker` once, with the readers of `readOptions` and in its order: keys other than
+ * its six options are refused (`assets` too), then the signal (an aborted one stops here with `ABORTED`), the time
+ * limit, the limits, the fonts, the fallback font families and `rememberFonts`, the font bytes counted against
+ * `maxInputBytes` before they are copied. Whatever cannot be read is `DOCUMENT_INVALID` with the path of the field.
+ */
+export function readCheckerOptions(options: unknown): CheckerSnapshot {
+  const ok = read('options', () => isPlain(options));
+  if (!ok) throw invalid('options', 'must be a plain object');
+  const o = options as Record<string, unknown>;
+  for (const key of read('options', () => Reflect.ownKeys(o))) {
+    if (typeof key === 'symbol' || !CHECKER_OPTION_KEYS.includes(key)) throw invalid(`options.${String(key)}`, 'unknown option');
+  }
+  const signal = readSignal(read('options.signal', () => o.signal));
+  const timeoutMs = readTimeout(read('options.timeoutMs', () => o.timeoutMs));
+  const limits = readLimits(read('options.limits', () => o.limits));
+  const budget: ByteBudget = { used: 0, max: limits.maxInputBytes };
+  const fonts = readFonts(read('options.fonts', () => o.fonts), budget);
+  const fallbackFonts = readFallbackFonts(read('options.fallbackFonts', () => o.fallbackFonts));
+  const remember = read('options.rememberFonts', () => o.rememberFonts);
+  if (remember !== undefined && typeof remember !== 'boolean') throw invalid('options.rememberFonts', 'must be true or false');
+  const rememberFonts = remember ?? true;
+  return { signal, timeoutMs, limits, fonts, fallbackFonts, rememberFonts, inputBytes: budget.used };
+}
+
+/** What one text check takes from its options: the signal and the time limit, and the style and language as given. */
+export interface TextCheckSnapshot {
+  signal: AbortSignal | undefined;
+  timeoutMs: number | undefined;
+  style: unknown;
+  lang: unknown;
+}
+
+/** The fields of the options of a text check. */
+const TEXT_CHECK_OPTION_KEYS = ['style', 'lang', 'signal', 'timeoutMs'];
+
+/**
+ * Reads the options of a text check once, as `readOptions` reads those of a render: a plain object with no other
+ * keys, read in the order signal (an aborted one stops here with `ABORTED`), time limit, `style`, `lang`. The style
+ * and the language are taken as they are, to be copied with the paragraph (`readInput`) and checked with it
+ * (`checkTextInput`). Whatever is malformed is `DOCUMENT_INVALID` with its path: `options` or `options.<key>`.
+ */
+export function readTextCheckOptions(options: unknown): TextCheckSnapshot {
+  const ok = read('options', () => isPlain(options));
+  if (!ok) throw invalid('options', 'must be a plain object');
+  const o = options as Record<string, unknown>;
+  for (const key of read('options', () => Reflect.ownKeys(o))) {
+    if (typeof key === 'symbol' || !TEXT_CHECK_OPTION_KEYS.includes(key)) throw invalid(`options.${String(key)}`, 'unknown option');
+  }
+  const signal = readSignal(read('options.signal', () => o.signal));
+  const timeoutMs = readTimeout(read('options.timeoutMs', () => o.timeoutMs));
+  const style = read('options.style', () => o.style);
+  const lang = read('options.lang', () => o.lang);
+  return { signal, timeoutMs, style, lang };
+}

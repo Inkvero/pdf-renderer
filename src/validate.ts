@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { RenderError } from './errors.ts';
-import type { DocumentNode } from './tree.ts';
+import type { Block, DocumentNode } from './tree.ts';
 import { mm } from './units.ts';
 
 type Obj = Record<string, unknown>;
@@ -347,6 +347,14 @@ function block_(value: unknown, path: string, enclosing: Enclosing, inCell: bool
   }
 }
 
+/** The fields of a paragraph or a heading. */
+function textBlockFields(value: Obj, path: string, type: 'paragraph' | 'heading'): void {
+  const o = object(value, path, ['type', ...(type === 'heading' ? ['level'] : []), 'content', ...PARAGRAPH_KEYS]);
+  if (type === 'heading') oneOf(required(o, 'level', path), join(path, 'level'), [1, 2]);
+  inlines(required(o, 'content', path), join(path, 'content'));
+  paragraphStyle(o, path);
+}
+
 function blockFields(value: Obj, path: string, enclosing: Enclosing, inCell: boolean, within: Within): void {
   const { noPlaced, noBreak } = within;
   if (!Object.hasOwn(value, 'type')) fail(join(path, 'type'), 'is required');
@@ -354,13 +362,9 @@ function blockFields(value: Obj, path: string, enclosing: Enclosing, inCell: boo
   const typePath = join(path, 'type');
   switch (type) {
     case 'heading':
-    case 'paragraph': {
-      const o = object(value, path, ['type', ...(type === 'heading' ? ['level'] : []), 'content', ...PARAGRAPH_KEYS]);
-      if (type === 'heading') oneOf(required(o, 'level', path), join(path, 'level'), [1, 2]);
-      inlines(required(o, 'content', path), join(path, 'content'));
-      paragraphStyle(o, path);
+    case 'paragraph':
+      textBlockFields(value, path, type);
       return;
-    }
     case 'table': {
       const o = object(value, path, [
         'type', 'columns', 'header', 'rows', 'rules', 'inset', 'gutter', 'keepLastRows', 'splitRows', 'autoShrink',
@@ -610,6 +614,14 @@ export function checkTree(input: unknown, options: { checkpoint?: () => void } =
   return input as DocumentNode;
 }
 
+/** The document style, with a font: every text falls back to it. */
+function documentStyleFields(value: unknown, path: string): void {
+  const style = object(value, path, [...PARAGRAPH_KEYS, 'leading']);
+  str(required(style, 'font', path), join(path, 'font'), true);
+  paragraphStyle(style, path);
+  optional(style, 'leading', path, (v, p) => oneOf(v, p, ['around', 'between']));
+}
+
 function checkDocument(input: unknown, enclosing: Enclosing): void {
   const doc = object(input, '', ['meta', 'page', 'style', 'content']);
 
@@ -635,11 +647,46 @@ function checkDocument(input: unknown, enclosing: Enclosing): void {
     optional(page, key, 'page', (v, p) => band(v, p, enclosing));
   }
 
-  // The document style, with a font: every text falls back to it.
-  const style = object(required(doc, 'style', ''), 'style', [...PARAGRAPH_KEYS, 'leading']);
-  str(required(style, 'font', 'style'), 'style.font', true);
-  paragraphStyle(style, 'style');
-  optional(style, 'leading', 'style', (v, p) => oneOf(v, p, ['around', 'between']));
+  documentStyleFields(required(doc, 'style', ''), 'style');
 
   blocks(required(doc, 'content', ''), 'content', enclosing, false);
+}
+
+/** The input of a text check, as `readInput` copied it. */
+export interface TextCheckInput {
+  paragraph: unknown;
+  options: { style: unknown; lang: unknown };
+}
+
+/**
+ * Checks the input of a text check with the checks and messages of `validateDocument`, in the order it checks a
+ * document: `options.lang` as `meta.lang`, `options.style` as the document style, then `paragraph` as a
+ * paragraph or heading block, which is all it may be (anything else is refused at `paragraph.type`). Returns them
+ * typed; throws `RenderError('DOCUMENT_INVALID', message, { path })` for the first problem found, with a path
+ * rooted at `options.lang`, `options.style` or `paragraph`.
+ */
+export function checkTextInput(input: TextCheckInput): {
+  paragraph: Extract<Block, { type: 'paragraph' | 'heading' }>;
+  style: DocumentNode['style'];
+  lang: string;
+} {
+  reading = '';
+  const { options, paragraph } = input;
+  try {
+    lang(required(options, 'lang', 'options'), 'options.lang');
+    documentStyleFields(required(options, 'style', 'options'), 'options.style');
+    if (!isObject(paragraph)) fail('paragraph', 'must be an object');
+    if (!Object.hasOwn(paragraph, 'type')) fail('paragraph.type', 'is required');
+    const type = paragraph.type;
+    if (type !== 'paragraph' && type !== 'heading') fail('paragraph.type', 'must be "paragraph" or "heading"');
+    textBlockFields(paragraph, 'paragraph', type);
+  } catch (error) {
+    if (error instanceof RenderError) throw error;
+    fail(reading === '' ? 'paragraph' : reading, 'cannot be read');
+  }
+  return {
+    paragraph: input.paragraph as Extract<Block, { type: 'paragraph' | 'heading' }>,
+    style: options.style as DocumentNode['style'],
+    lang: options.lang as string,
+  };
 }

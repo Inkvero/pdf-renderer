@@ -31,7 +31,7 @@ const apply = (to: ResolvedStyle, from: ParagraphStyle | undefined, keys: readon
 };
 
 /** The document's style: defaults, then `doc.style`, whose font validation has made sure of. */
-export function documentStyle(doc: DocumentNode): ResolvedStyle {
+export function documentStyle(doc: Pick<DocumentNode, 'style'> & { meta: Pick<DocumentNode['meta'], 'lang'> }): ResolvedStyle {
   const style: ResolvedStyle = {
     font: doc.style.font,
     size: 10,

@@ -4,6 +4,8 @@
 export { version } from './version.ts';
 export { render } from './render.ts';
 export { checkAsset } from './check.ts';
+export { createTextChecker } from './check-text.ts';
+export type { TextChecker } from './check-text.ts';
 export type { Limits, RenderOptions, RenderResult } from './render.ts';
 export { RenderError } from './errors.ts';
 export type { CharacterRefusal, RefusedFeature, RenderErrorCode } from './errors.ts';
