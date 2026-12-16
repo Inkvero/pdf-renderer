@@ -304,3 +304,62 @@ describe('the weight and the italic select the face as render does', () => {
     });
   }
 });
+
+describe('the language of the paragraph', () => {
+  // A Hebrew word cut in two inlines that differ only by `lang`. Whether they differ depends on the language the
+  // paragraph inherits: the word is one style only when the language of the second inline is the inherited one.
+  const word: Inline[] = ['\u05e9\u05dc\u05d5', { text: '\u05dd', lang: 'en' }];
+  const paragraph: Paragraph = { type: 'paragraph', content: word };
+  const pageSetup = { width: 400, height: 500, margins: { top: 60, right: 40, bottom: 60, left: 40 } };
+  const documentOf = (meta: string, style: DocumentNode['style'], inSection: boolean): DocumentNode => ({
+    meta: { title: 'Registration form', author: 'Example Club', lang: meta, creationDate: '2026-12-01' },
+    page: pageSetup,
+    style,
+    content: inSection ? [{ type: 'section', lang: 'en', content: [paragraph] }] : [paragraph],
+  });
+  const refused = { code: 'DOCUMENT_INVALID', family: undefined, weight: undefined, italic: undefined, path: true };
+
+  const checkWith = async (style: DocumentNode['style'], lang: string): Promise<Verdict> => {
+    const checker = await createTextChecker(withFallbacks());
+    try {
+      checker.check(paragraph, { style, lang });
+      return 'accepted';
+    } catch (error) {
+      return verdictOf(error);
+    }
+  };
+  const renderOf = async (document: DocumentNode): Promise<Verdict> => {
+    try {
+      await render(document, withFallbacks());
+      return 'accepted';
+    } catch (error) {
+      return verdictOf(error);
+    }
+  };
+
+  it('is that of the section, passed as the language of the style, under a document style that has one', async () => {
+    const style = { font: 'Inter', size: 11, lang: 'de' };
+    // In the section the paragraph is in English, so the second inline does not differ from the first.
+    expect(await renderOf(documentOf('de', style, true))).toBe('accepted');
+    expect(await checkWith({ ...style, lang: 'en' }, 'de')).toBe('accepted');
+    // Passed as `lang`, the English of the section loses against the German of the style, as `meta.lang` does in a render.
+    expect(await checkWith(style, 'en')).toEqual(refused);
+    // Without the section the paragraph is in German and the word is cut by the change of language.
+    expect(await renderOf(documentOf('de', style, false))).toEqual(refused);
+    expect(await checkWith(style, 'de')).toEqual(refused);
+  });
+
+  it('is that of the style when the style has one, and `lang` of the document when it has none', async () => {
+    // The style says English, the document German: a render takes the style.
+    const style = { font: 'Inter', size: 11, lang: 'en' };
+    expect(await renderOf(documentOf('de', style, false))).toBe('accepted');
+    expect(await checkWith(style, 'de')).toBe('accepted');
+    // Without a language in the style, the language of the document is the one: German, so the word is cut.
+    const plain = { font: 'Inter', size: 11 };
+    expect(await renderOf(documentOf('de', plain, false))).toEqual(refused);
+    expect(await checkWith(plain, 'de')).toEqual(refused);
+    // And English as the language of the document gives the word whole.
+    expect(await renderOf(documentOf('en', plain, false))).toBe('accepted');
+    expect(await checkWith(plain, 'en')).toBe('accepted');
+  });
+});
