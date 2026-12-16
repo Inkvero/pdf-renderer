@@ -958,8 +958,9 @@ describe("beside, generated documents", () => {
     }
   };
 
-  // The documents are checked in slices of equal size, each its own test with its own time limit.
-  const PARTS = 4;
+  // The documents are checked in slices of equal size, each its own test with its own time limit. Ten slices keep
+  // each to a small share of its limit, so a slow or busy machine does not fail a part that is only slow.
+  const PARTS = 10;
   const PER_PART = DOCUMENTS / PARTS;
   for (let part = 1; part <= PARTS; part += 1) {
     it(
