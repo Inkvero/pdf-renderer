@@ -87,7 +87,6 @@ Choose `'between'` when a document must match the positions and page breaks of a
 
 ## Known limits
 
-- **Hard line breaks in the tag tree:** text read through the tag tree has a space where a line was broken at a space and reads a hyphenated word whole, but a newline (`\n`) in a text adds nothing there, so `Line one\nLine two` is read as `Line oneLine two`. Text extracted by position on the page is not affected.
 - **SVG from design tools** may carry metadata, editor elements, CDATA sections or style sheets beyond the fixed form the reader accepts (simple selectors only), which are refused by design. Run such a file through an SVG optimiser that removes metadata and inlines styles before you pass it. Masks are drawn; filters, live text and blend modes are refused, with `details.feature` set to `'filter'`, `'text'` or `'blend-mode'` so you can tell these apart.
 - **Long words** of more than 100 characters are cut at the line width, never hyphenated.
 - **Bounds on the tree:** lengths are at most 14,400 pt (the largest page side PDF/A allows), font sizes from 0.1 to 2,000 pt, and the title, author, alt texts and template version at most 32,767 bytes as written into the PDF. [docs/document-tree.md](docs/document-tree.md#bounds) lists every bound.

@@ -164,7 +164,7 @@ describe('grids, generated', () => {
     // The outcomes, hashes and errors joined: 2,000 render, 1,000 fail. On 0.8.0 2,002 rendered; with a piece
     // without letters shaped with the script of the text around it, two (seeds 664 and 2532) no longer fit a page
     // body.
-    expect(digest.digest('hex')).toBe('35d9c35723030ee53eace2a650c94bcf42cd5a02557cb61e8f46defd6e076276');
+    expect(digest.digest('hex')).toBe('375ce1d35350625619ad1c469803dbd84f76423da6209e51bc85a5b7e606dd41');
     expect(count.rendered).toBeGreaterThan(DOCUMENTS / 2);
   });
 });

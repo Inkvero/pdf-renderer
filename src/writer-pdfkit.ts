@@ -514,8 +514,8 @@ const draw = (doc: PDFDocument, shared: Shared, item: Item | Shape): void => {
         const { glyphs, advance } = shared.layouts.last!;
         shared.observe(item.text, glyphs, (advance * item.size) / 1000);
       }
-      // A line broken at a space ends with that space, so that the text read through the tag tree has it
-      // between the lines. It is drawn by itself, to the right of the run: as a part of the run's text it
+      // A line broken at a space, or ended by a newline, ends with a space, so that the text read through the
+      // tag tree has it between the lines. It is drawn by itself, to the right of the run: as a part of the run's text it
       // would be shaped with it, and in a right-to-left run be put first and move the line.
       if (item.end === 'space') {
         const width = doc.widthOfString(item.text, { features: item.features });

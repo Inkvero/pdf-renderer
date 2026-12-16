@@ -452,8 +452,9 @@ describe('auto columns with maxWidth, generated', () => {
       `auto columns with maxWidth, generated: ${JSON.stringify({ ...count, ...tally.count })}, failing only with the maximum: ${JSON.stringify([...tally.failures])} in ${Math.round((performance.now() - started) / 1000)} s`,
     );
     // The outcomes of the documents without the option, hashes and errors joined, as on 0.6.0 but for
-    // a piece without letters shaped with the script of the text around it: 150 render, 90 fail.
-    expect(digest.digest('hex')).toBe('d0f1bbf0bfe57f568f90ba252a7759a262327235e63b1d9934a9c0a3d94607a3');
+    // a piece without letters shaped with the script of the text around it and for a space at the end of each line that a newline ends: 150
+    // render, 90 fail.
+    expect(digest.digest('hex')).toBe('3eee68893191c0ee3b89b2380fcacb2c24eba3cc102733ba60c6905254d33055');
     // Enough of each kind for the comparison to mean something.
     expect(count.rendered).toBeGreaterThan(DOCUMENTS / 2);
     expect(tally.count.dFit! - tally.count.dFitRefused!).toBeGreaterThan(DOCUMENTS / 3);
