@@ -32,15 +32,18 @@ export interface TextChecker {
   /**
    * Throws the `RenderError` that `render` refuses a paragraph or heading with for its text, and returns when it
    * would not refuse it for its text: the paragraph as built, in a document whose style is `style` and whose
-   * language where the paragraph stands is `lang` (`meta.lang`, or the `lang` of the section it is in), rendered
-   * with the fonts, fallback fonts and `maxItems` of this checker. The code and the details are those of `render`,
-   * and `details.path` starts at `paragraph`; the first refusal is reported, as `render` reports it.
+   * `meta.lang` is `lang`, rendered with the fonts, fallback fonts and `maxItems` of this checker. A `lang` in
+   * `style` wins over `lang`, as it wins over `meta.lang` in `render`; for a paragraph in a section with a language
+   * of its own, pass that language as `style.lang`. The code and the details are those of `render`, and
+   * `details.path` starts at `paragraph`; the first refusal is reported, as `render` reports it.
    *
-   * It throws `MISSING_GLYPH`; `DOCUMENT_INVALID` for a malformed paragraph, style or language (paths rooted at
-   * `paragraph`, `options.style` and `options.lang`; a block of another type is refused at `paragraph.type`), a
-   * face the text needs that is not registered, and the rules of right-to-left text; `LIMIT_EXCEEDED` for
-   * `maxItems` as the bound on the pieces of one paragraph, for `maxInputBytes` with the paragraph and its options
-   * counted after the fonts, for more than 16,384 UTF-16 code units of text, a page token counting 3
+   * It throws `MISSING_GLYPH`, with a `reason` for a character the rules of right-to-left text do not accept;
+   * `DOCUMENT_INVALID` for a malformed paragraph, style or language (paths rooted at `paragraph`, `options.style`
+   * and `options.lang`; a block of another type is refused at `paragraph.type`), a face the text needs that is not
+   * registered, and a style change inside a Hebrew or Arabic word; `LIMIT_EXCEEDED` for `maxItems` as the bound on
+   * the pieces of one paragraph, for the bounds of right-to-left text on isolates and embeddings
+   * (`maxBidiNesting`, `maxBidiInitiators`), for `maxInputBytes` with the paragraph and its options counted after
+   * the fonts, for more than 16,384 UTF-16 code units of text, a page token counting 3
    * (`{ limit: 'maxCheckLength', value: 16384 }`), and for more than 4,096 inlines
    * (`{ limit: 'maxCheckInlines', value: 4096 }`); `TIMEOUT` and `ABORTED`. Anything else thrown is a defect,
    * `INTERNAL`. The check runs synchronously: an already aborted `signal` stops it before any work, and only
