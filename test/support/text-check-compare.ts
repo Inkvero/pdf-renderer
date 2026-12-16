@@ -6,6 +6,7 @@
 // the same code and the same details that name the character and the face. A difference is one of the documented
 // ones (K1 to K5, see `classify`) or it is not, and then it is a defect.
 
+import { paragraphLevels } from '../../src/text/bidi.ts';
 import type { TextCheckItem } from './text-check-documents.ts';
 
 /** What was thrown by a render or a check, or that nothing was. */
@@ -80,7 +81,21 @@ export const textOf = (item: TextCheckItem): string =>
 const RIGHT_TO_LEFT_TEXT = /[\u0590-\u08ff\ufb1d-﷿\ufe70-\ufefc\u{10800}-\u{10fff}\u{1e800}-\u{1efff}\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]/u;
 /** Whether the text of the item takes the path for right-to-left text. */
 export const hasRightToLeft = (item: TextCheckItem): boolean => RIGHT_TO_LEFT_TEXT.test(textOf(item));
-const LINE_END_SPACE = / [ \u00ad\u200b-\u200d\u2060]*(?:\n|$)/;
+/** A U+0020 directly before a newline or at the very end of the text: the space at the end of a line the check sees. */
+const LINE_END_SPACE = / (?:\n|$)/;
+/** A U+0020 that is not at such a line end: one a soft wrap can leave at the end of a rendered line. */
+const INNER_SPACE = / (?!\n|$)/;
+/**
+ * Whether the character a `details.char` of the form `U+XXXX` names is one the glyph pass can meet in the text:
+ * a character of the text, or the mirror image of one (a bracket on a right-to-left line is looked up mirrored).
+ */
+const textHolds = (text: string, char: unknown): boolean => {
+  const match = typeof char === 'string' ? /^U\+([0-9A-F]{4,6})$/.exec(char) : null;
+  if (match === null) return false;
+  const codePoint = Number.parseInt(match[1]!, 16);
+  const mirror = paragraphLevels().mirror(codePoint);
+  return text.includes(String.fromCodePoint(codePoint)) || (mirror !== undefined && text.includes(String.fromCodePoint(mirror)));
+};
 const CHECK_CAPS = new Set(['maxCheckLength', 'maxCheckInlines']);
 /** The limits of the whole document, which a check does not apply. */
 const DOCUMENT_LIMITS = new Set(['maxPages', 'maxShapedCharacters', 'maxInputBytes', 'maxPathSegments']);
@@ -115,11 +130,22 @@ export const classify = (item: TextCheckItem, render: Outcome, check: Outcome): 
   // The document's item charge is out of the check's reach (K4); the limit on the pieces of one paragraph is not.
   // Where it was thrown comes from the stack, never from the outcome, and what cannot be told is not the charge.
   if (rc === 'LIMIT_EXCEEDED' && detail(render, 'limit') === 'maxItems' && 'source' in render && render.source === 'charge') return 'K4';
-  if (rc === 'MISSING_GLYPH' && detail(render, 'char') === 'U+002D' && !detail(render, 'reason') && 'ok' in check && (item.paragraph.hyphenate === true || text.includes('\u00ad'))) return 'K1';
+  if (rc === 'MISSING_GLYPH' && detail(render, 'char') === 'U+002D' && !detail(render, 'reason') && 'ok' in check && !text.includes('-') && (item.paragraph.hyphenate === true || text.includes('\u00ad'))) return 'K1';
+  // K2, check side: the check refuses a U+0020 (no reason) that sits directly before a newline or at the very end,
+  // where a render drops it and never looks it up.
   if (cc === 'MISSING_GLYPH' && detail(check, 'char') === 'U+0020' && !detail(check, 'reason') && LINE_END_SPACE.test(text)) return 'K2';
-  if (rc === 'MISSING_GLYPH' && detail(render, 'char') === 'U+0020' && !detail(render, 'reason') && 'ok' in check && text.includes(' ')) return 'K2';
+  // K2, render side: a render refuses a U+0020 (no reason) that the check accepts, and the text holds a space that
+  // is not at a line end, which a soft wrap can leave at the end of a line.
+  if (rc === 'MISSING_GLYPH' && detail(render, 'char') === 'U+0020' && !detail(render, 'reason') && 'ok' in check && INNER_SPACE.test(text)) return 'K2';
   // Only the glyph pass runs on a line's runs in visual order: a character no font has, or a private-use character.
   const glyphPass = (outcome: Outcome): boolean => !detail(outcome, 'path') && [null, 'private use'].includes((detail(outcome, 'reason') ?? null) as string | null);
-  if (rc === 'MISSING_GLYPH' && cc === 'MISSING_GLYPH' && glyphPass(render) && glyphPass(check) && (detail(render, 'reason') ?? null) === (detail(check, 'reason') ?? null) && RIGHT_TO_LEFT_TEXT.test(text)) return 'K3';
+  // K3: both refuse through the glyph pass with the same reason, in right-to-left text, with another `char` or `font`,
+  // and both characters are in the text or mirror images of characters in it.
+  if (
+    rc === 'MISSING_GLYPH' && cc === 'MISSING_GLYPH' && glyphPass(render) && glyphPass(check) &&
+    (detail(render, 'reason') ?? null) === (detail(check, 'reason') ?? null) && RIGHT_TO_LEFT_TEXT.test(text) &&
+    (detail(render, 'char') !== detail(check, 'char') || detail(render, 'font') !== detail(check, 'font')) &&
+    textHolds(text, detail(render, 'char')) && textHolds(text, detail(check, 'char'))
+  ) return 'K3';
   return 'unexplained';
 };

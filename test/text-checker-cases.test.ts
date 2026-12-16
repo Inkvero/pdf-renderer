@@ -71,7 +71,7 @@ const place = (where: Where, content: Inline[], style: ParagraphStyle = {}, docS
   return { document, paragraph: label ? { type: 'paragraph', content } : paragraph, style: documentStyle, lang: 'en' };
 };
 
-/** What the plan compares: the code and the details it names, never the message, and only that a path is there. */
+/** What is compared: the code and the details named for it, never the message, and for a path only that it is there. */
 type Verdict = 'accepted' | Record<string, unknown>;
 const verdictOf = (error: unknown): Verdict => {
   expect(error).toBeInstanceOf(RenderError);
