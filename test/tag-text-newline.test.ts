@@ -315,3 +315,43 @@ describe('a document without a newline', () => {
     }
   });
 });
+
+describe('a newline followed by nothing drawn', () => {
+  // Pinned from version 0.16.0: with no drawn text after the newline the line gets no space, so the bytes stay those.
+  const BEFORE: Record<string, string> = {
+    'two newlines': '529a0aeaf382c0f7f430c5fdd504654fa0f380ebe8c37397cf92264cfea8bfc0',
+    'a newline and spaces': '529a0aeaf382c0f7f430c5fdd504654fa0f380ebe8c37397cf92264cfea8bfc0',
+    'a newline and characters never drawn': '529a0aeaf382c0f7f430c5fdd504654fa0f380ebe8c37397cf92264cfea8bfc0',
+    'newlines around a character never drawn': '529a0aeaf382c0f7f430c5fdd504654fa0f380ebe8c37397cf92264cfea8bfc0',
+    'a run of spaces after the newline': '529a0aeaf382c0f7f430c5fdd504654fa0f380ebe8c37397cf92264cfea8bfc0',
+    'a heading': '9d1dfea63d06c63a0b6794f830eaf6abe5be779f58c99df7d5467383a5a73618',
+    'a table cell': '6845b12cd51b7a817fa91dd4674a754a6e4bc529bc1fa65a9ffe2c9464bd4272',
+    'a table cell, spaces': '6845b12cd51b7a817fa91dd4674a754a6e4bc529bc1fa65a9ffe2c9464bd4272',
+    'a header band': '295c1beebfcba092a4a28916138e0b9ebb49a7a7b89833ec766ef7e0975cc4dd',
+    'a footer band': '817c074e57570e404245187304000ea16e9bc8b85d491a5d1bf539ed477233bf',
+  };
+  const cell = (inl: Inline[]): Block[] => [table({ columns: [{ fr: 1 }, { fr: 1 }], header: [[paragraph(['One']), paragraph(['Two'])]], rows: [[paragraph(inl), paragraph(['Cell'])]] })];
+  const CASES: [string, DocumentNode][] = [
+    ['two newlines', documentOf([paragraph(['Door 3.\n\n'])])],
+    ['a newline and spaces', documentOf([paragraph(['Door 3.\n   '])])],
+    ['a newline and characters never drawn', documentOf([paragraph(['Door 3.\n\u200b\u00ad\u2060'])])],
+    ['newlines around a character never drawn', documentOf([paragraph(['Door 3.\n\u200b\n'])])],
+    ['a run of spaces after the newline', documentOf([paragraph(['Door 3.\n', bold('  ')])])],
+    ['a heading', documentOf([heading(1, ['Door 3.\n\n'])])],
+    ['a table cell', documentOf(cell(['Door 3.\n\n']))],
+    ['a table cell, spaces', documentOf(cell(['Door 3.\n   ']))],
+    ['a header band', documentOf([paragraph(['Body.'])], { header: { content: [paragraph(['Door 3.\n '])] } })],
+    ['a footer band', documentOf([paragraph(['Body.'])], { footer: { content: [paragraph(['Door 3.\n\u200b'])] } })],
+  ];
+  it('keeps its bytes, in a paragraph, a heading, a table cell and a header and footer', async () => {
+    for (const [name, document] of CASES) {
+      const { pdf } = await render(document, { fonts });
+      expect(pinnedHash(pdf), name).toBe(BEFORE[name]);
+    }
+  });
+
+  it('ends the line with a space when drawn text follows after characters that are not drawn', () => {
+    const items = laidOut(documentOf([paragraph(['Door 3.\n\u200b\n  Please ring\n\n'])]));
+    expect(items.map((item) => [item.text, item.end])).toEqual([['Door 3.', 'space'], ['  Please ring', undefined]]);
+  });
+});
