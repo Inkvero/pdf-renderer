@@ -57,6 +57,8 @@ let reading = '';
 /**
  * The checkpoint of the validation under way, for the loops over a list that only the input's size bounds (the
  * entries of `features`); set by `checkTree` and `checkTextInput` for as long as they run, which is synchronous.
+ * Each puts back the one it found, so a validation started from inside another (a signal's `aborted` getter that
+ * renders or checks) leaves the outer one its own checkpoint.
  */
 let tick: () => void = () => {};
 
@@ -614,6 +616,7 @@ export function validateDocument(input: unknown): DocumentNode {
 export function checkTree(input: unknown, options: { checkpoint?: () => void } = {}): DocumentNode {
   reading = '';
   const checkpoint = options.checkpoint ?? (() => {});
+  const outer = tick;
   tick = checkpoint;
   try {
     checkDocument(input, { blocks: new Set(), checkpoint });
@@ -622,7 +625,7 @@ export function checkTree(input: unknown, options: { checkpoint?: () => void } =
     // A getter or a proxy in the tree that throws: named where it was read, when that is known.
     fail(reading === '' ? '(document)' : reading, 'cannot be read');
   } finally {
-    tick = () => {};
+    tick = outer;
   }
   return input as DocumentNode;
 }
@@ -684,6 +687,7 @@ export function checkTextInput(input: TextCheckInput, checkpoint: () => void = (
   lang: string;
 } {
   reading = '';
+  const outer = tick;
   tick = checkpoint;
   const { options, paragraph } = input;
   try {
@@ -698,7 +702,7 @@ export function checkTextInput(input: TextCheckInput, checkpoint: () => void = (
     if (error instanceof RenderError) throw error;
     fail(reading === '' ? 'paragraph' : reading, 'cannot be read');
   } finally {
-    tick = () => {};
+    tick = outer;
   }
   return {
     paragraph: input.paragraph as Extract<Block, { type: 'paragraph' | 'heading' }>,
