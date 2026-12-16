@@ -154,7 +154,10 @@ try {
 createTextChecker(options: Omit<RenderOptions, 'assets'>): Promise<TextChecker>
 
 interface TextChecker {
-  check(paragraph: Block, options: { style: ParagraphStyle & { font: string }; lang: string; signal?: AbortSignal; timeoutMs?: number }): void;
+  check(
+    paragraph: Extract<Block, { type: 'paragraph' | 'heading' }>,
+    options: { style: DocumentNode['style']; lang: string; signal?: AbortSignal; timeoutMs?: number },
+  ): void;
 }
 ```
 
@@ -196,7 +199,7 @@ Three points hold, and the tests hold them:
 
 ### What it does not cover
 
-The check covers a text's refusals on the path to the glyphs: `MISSING_GLYPH`, and the `DOCUMENT_INVALID` and `LIMIT_EXCEEDED` refusals of that path (no face for the style, a style change inside a Hebrew or Arabic word, a malformed paragraph, the piece bound `maxItems`, the fixed bounds of right-to-left text). It does not cover geometry (`LAYOUT_IMPOSSIBLE`), the limits of the whole document (`maxPages`, `maxShapedCharacters`, the document's `maxItems` charge), assets, or `INTERNAL`.
+The check covers a text's refusals on the path to the glyphs: `MISSING_GLYPH` (a character no font has, and a character the rules of right-to-left text do not accept, with a `reason`), and the `DOCUMENT_INVALID` and `LIMIT_EXCEEDED` refusals of that path (no face for the style, a style change inside a Hebrew or Arabic word, a malformed paragraph, the piece bound `maxItems`, and the bounds on isolates and embeddings, `maxBidiNesting` (16) and `maxBidiInitiators` (1,024)). The bound `maxBidiParagraphLength` is never reached by a check, because its own cap of 16,384 code units comes first. It does not cover geometry (`LAYOUT_IMPOSSIBLE`), the limits of the whole document (`maxPages`, `maxShapedCharacters`, the document's `maxItems` charge), assets, or `INTERNAL`.
 
 ### Known differences
 
@@ -213,8 +216,8 @@ These are documented, and a text that meets one is either refused by the check a
 
 | Code | When | `details` |
 | --- | --- | --- |
-| `DOCUMENT_INVALID` | An option, the `style` or the `lang` is not accepted, or the paragraph is malformed. | `path`, starting at `options`, `paragraph`, `options.style` or `options.lang` |
-| `LIMIT_EXCEEDED` | A cap above, a limit on the fonts (`maxFonts`, 8 fallback families, `maxInputBytes`), or the input over what `maxInputBytes` leaves after the fonts. | `limit` and `value` |
+| `DOCUMENT_INVALID` | An option, the `style` or the `lang` is not accepted (more than 8 fallback families included), or the paragraph is malformed. | `path`, starting at `options`, `paragraph`, `options.style` or `options.lang`; for more than 8 fallback families it is `options.fallbackFonts` |
+| `LIMIT_EXCEEDED` | A cap above, a limit on the fonts (`maxFonts`, `maxInputBytes`), or the input over what `maxInputBytes` leaves after the fonts. | `limit` and `value` |
 | `TIMEOUT`, `ABORTED` | Past `timeoutMs`, or the signal was aborted. | as for `render` |
 
 A checker holds the parsed fonts until it is dropped. They are outside the 16,000,000 bytes that `rememberFonts` keeps between renders, so many checkers with large fonts hold that much memory each.
