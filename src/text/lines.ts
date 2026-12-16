@@ -58,9 +58,10 @@ export interface Line {
   height: number;
   /**
    * How the line ends when its text is read on, set only on a line with runs: `'space'` when it was broken
-   * at a space (which is not part of any run), `'hyphen'` when the last run ends with a hyphen added at the
-   * break. Absent at a forced line break, after a hyphen of the text itself, inside a word cut at the line
-   * width and at the end of the text.
+   * at a space (which is not part of any run) or ended by a newline with more text after it, `'hyphen'` when
+   * the last run ends with a hyphen added at the break. Absent after a hyphen of the text itself, inside a word
+   * cut at the line width and at the end of the text; absent too at a newline when the font of the last run
+   * has no space, which is drawn in that font.
    */
   end?: LineEnd;
   /**
@@ -715,8 +716,11 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
     // left out between the content and the break.
     if (line.runs.length > 0) {
       const left = all.slice(stop, end);
+      // At a newline, the space is drawn in the font of the last drawn run: only where that font has one.
+      const newline = left.includes('\n');
+      const drawn = newline ? line.runs.findLast((run) => run.text !== '') : undefined;
       if (hyphen) line.end = 'hyphen';
-      else if (end < all.length && left.includes(' ') && !left.includes('\n')) line.end = 'space';
+      else if (end < all.length && (newline ? drawn !== undefined && opts.book.has(drawn.face, 0x20) : left.includes(' '))) line.end = 'space';
       if (typed !== undefined) {
         line.logical = typed.slice(pos, stop) + (line.end === 'hyphen' ? SOFT_HYPHEN : line.end === 'space' ? ' ' : '');
       }

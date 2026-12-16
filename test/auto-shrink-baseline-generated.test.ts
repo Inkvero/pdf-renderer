@@ -26,9 +26,9 @@ const { fonts } = basicFixture();
 
 const EXAMPLES: string[] = [
   'ee25d77a92df54855078b66187e9ea394cf51d59c111381108e7739b714aa2f7',
-  '9cc955a18c2df6a3489ffce6208c5574257079ade6a36496776ee7f5061aa1ce',
-  'c1af68fc990130f83fa474193729fc69e422643a2063b63e9d084028b67c7952',
-  '8d0fa549ec96d66d7af3eff7dac83efe6093882ffb5bc131424c53ebf194acea',
+  '9c94495a6c72cc332bdaa6dea6db4e1580c993d4c88a1262f163dfd37badade7',
+  'da94d69fe689338031742a5d31521edc19dd5c7397837e1928d148bd0a8770db',
+  'd1811dde393e8199bfb4880c5d07de3244808d04e811748183e014e85d3fb1e5',
 ];
 
 const DOCUMENTS = 3000;
@@ -218,14 +218,14 @@ async function optionExists(): Promise<boolean> {
 /** The outcome of each generated document, kept by the first test for the last one. */
 const outcomes = new Map<number, string>();
 
-/** The outcomes of the base (0.9.0, with a piece without letters shaped with the script of the text around it: the amounts and dates that stand alone in a cell move) for each run of `RUN` documents. */
+/** The outcomes of the base (0.9.0, with a piece without letters shaped with the script of the text around it: the amounts and dates that stand alone in a cell move; and with a space at the end of each line that a newline ends) for each run of `RUN` documents. */
 const PINNED: string[] = [
-  '822ef1678a4af427f02197b34789189bfc09f9d5f6d2c266d2da2eee93dd8bc7',
-  '33d6c9df46f2ac50f8d7a5fa8042641c3f170bd96b34c1aa8b8d2dd3b6334c6d',
-  '94b5238b3431b34f80ee204de0fe10d0c73e50facfa6c79e4f8d5699cf1c6842',
-  '00fc938115b6661aeab8325a7f4b8e959cc1ce72369aad7d59cf78df844842ed',
-  '673b4aa0e4328f8b6097bf06a9be6d40da8567de68b5760bee60415247b8a2db',
-  '6d33a8666b757557fc07e8a60c2a8c0c50fe1a90039d13d61639a1594c8dfc1f',
+  '2834aee0fe0f0a1a474cc019981136c2d308f3b3e1e0739d48d2c638bf5a04a5',
+  'd6304654d7c38d80cef4565d0a4f6396c9cd2e3c69c191ba228ba3e0a0acd6ff',
+  '1ae095b8a0ed3126aa939f1474c1f70a1a427684cc03d2479711031d054b4ab3',
+  'c6a95de56aa1a956879534f82dda5cfc6264b294e2dbd48741bce48041c46373',
+  '2a31a0bdfc581876f259a4d091ffddfad39dd3c017ec6833b1e7a1436b5428db',
+  'b112d690ca915c7edfd41080747e9b198eaf1f52b576d685fac710406f7964c6',
 ];
 
 describe('auto columns that do and do not fit, generated', () => {

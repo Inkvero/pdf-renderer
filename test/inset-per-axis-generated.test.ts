@@ -177,12 +177,12 @@ const outcomes = new Map<number, string>();
 
 /** The outcomes for each run of `RUN` generated documents, hashes and errors joined (see (a)). */
 const PINNED = [
-  'f608cec728c560a8bc510f2480a2c8c0de43337e1be23a44eea8bf4d9ea343b8',
-  '6cff9d52bc8d2d679ab3f2daf4d1c9c559d5bb118366dfa68ab44c0d9dfd0e4b',
-  'f0cec09c22d003d3102b879d9a6e635bd73132568008edc73ab04841fbb6879d',
-  'c46838c489bca2be7a2b3bbe8ef7f336cb9ac1a8814358727d51d7d3c1f93935',
-  'b8d0476aa5751d1969cdfb353d86d9519ee1907e1e4fa5a26b9f2f40b9b6ee03',
-  '9d45e2540dcb4e2e43feda8770e2f06d92293f3b38e18f1712ccbb875d0f3238',
+  '3cff1274a5b6bb073265632b1cac2191f3d12a04f2a75badd838f7fd2cf485e9',
+  '0a76164c589646abeb0bc1122f470920de9d1be4cbd48d17a7844b64b634d692',
+  '99067796d3e0f15cf7554e8f66f49d7e0a0adf75ca0d1393216d11902b56211c',
+  '2d8a92d13e20fec8546e3d6828ad1e8b73bde25520cd041211a5961a94df958d',
+  '9431753e5421adf255816bc8d15dc5f0ffcd0f29bff3fdb0efbf8fac90e5620e',
+  '17b981f503159db5203326c0f6a30ef068b2f22441226bac69122b9eb56b6c5d',
 ];
 
 describe('number insets, generated', () => {
@@ -196,9 +196,9 @@ describe('number insets, generated', () => {
     }
     expect(got).toEqual([
       'ee25d77a92df54855078b66187e9ea394cf51d59c111381108e7739b714aa2f7',
-      '9cc955a18c2df6a3489ffce6208c5574257079ade6a36496776ee7f5061aa1ce',
-      'c1af68fc990130f83fa474193729fc69e422643a2063b63e9d084028b67c7952',
-      '8d0fa549ec96d66d7af3eff7dac83efe6093882ffb5bc131424c53ebf194acea',
+      '9c94495a6c72cc332bdaa6dea6db4e1580c993d4c88a1262f163dfd37badade7',
+      'da94d69fe689338031742a5d31521edc19dd5c7397837e1928d148bd0a8770db',
+      'd1811dde393e8199bfb4880c5d07de3244808d04e811748183e014e85d3fb1e5',
     ]);
   });
 

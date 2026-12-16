@@ -66,9 +66,14 @@ describe('how a line ends, from the line breaker', () => {
     expect(ends(typed)).toEqual(['hyphen', undefined]);
   });
 
-  it('marks nothing at a hard line break, after a real hyphen, in a cut word or at the end of the text', () => {
-    expect(ends(lay([run('eins\nzwei')], 500))).toEqual([undefined, undefined]);
-    expect(ends(lay([run('eins \nzwei')], 500))).toEqual([undefined, undefined]);
+  it('marks a line that a newline ends with more text after it as one broken at a space', () => {
+    expect(ends(lay([run('eins\nzwei')], 500))).toEqual(['space', undefined]);
+    expect(ends(lay([run('eins \nzwei')], 500))).toEqual(['space', undefined]);
+    expect(ends(lay([run('eins\n\nzwei')], 500))).toEqual(['space', undefined, undefined]);
+    expect(ends(lay([run('eins\n')], 500))).toEqual([undefined, undefined]);
+  });
+
+  it('marks nothing after a real hyphen, in a cut word or at the end of the text', () => {
     expect(ends(lay([run('eins zwei ')], 500))).toEqual([undefined]);
     const real = lay([run('Haus-Verwaltung')], width('Haus-') + 1);
     expect(textOf(real[0]!)).toBe('Haus-');
@@ -142,10 +147,10 @@ describe('text read through the tag tree', () => {
     }
   }, 60_000);
 
-  it('adds nothing at a hard line break', async ({ skip }) => {
+  it('reads a space at a hard line break', async ({ skip }) => {
     const result = await read(documentOf([paragraph(['Zeile eins\nZeile zwei'])]));
     if (!result) skip('poppler is not installed');
-    expect(result!.texts).toEqual(['Zeile einsZeile zwei']);
+    expect(result!.texts).toEqual(['Zeile eins Zeile zwei']);
   });
 
   it('reads a paragraph that runs over a page break and one in a table cell', async ({ skip }) => {
@@ -181,12 +186,12 @@ describe('text read through the tag tree', () => {
       const broken = await page(lines.join(' '));
       const byHand = await page(lines.join('\n'));
       if (!broken.png || !byHand.png) skip('poppler is not installed');
-      // Broken, the text read through the tag tree has a space for every line break; ended by hand it has
-      // none there. (The order of right-to-left characters in a run is the reader's, so spaces are counted.)
+      // Broken or ended by hand, the text read through the tag tree has a space for every line break. (The
+      // order of right-to-left characters in a run is the reader's, so spaces are counted.)
       const spaces = async (pdf: Uint8Array): Promise<number> => (await structureText(pdf))!.blocks[0]!.text.split(' ').length - 1;
       const inLines = lines.join('').split(' ').length - 1;
       expect(await spaces(broken.pdf), font).toBe(inLines + lines.length - 1);
-      expect(await spaces(byHand.pdf), font).toBe(inLines);
+      expect(await spaces(byHand.pdf), font).toBe(inLines + lines.length - 1);
       expect(Buffer.from(broken.png!).equals(Buffer.from(byHand.png!)), `${font} ${JSON.stringify(style)}`).toBe(true);
     }
   }, 60_000);
@@ -206,13 +211,13 @@ describe('text read through the tag tree', () => {
     for (const span of inBody!.spans) expect(span.glyphs).toBe(`${span.actual.slice(0, -1)}-`);
   });
 
-  it('gives the same bytes as version 0.2.0 for text without a soft line break', async () => {
-    const { pdf } = await render(documentOf([heading(1, ['Kurz']), paragraph(['Eine Zeile.\nNoch eine.']), paragraph(['Ende'])]), { fonts });
+  it('gives the same bytes as version 0.2.0 for text without a line break', async () => {
+    const { pdf } = await render(documentOf([heading(1, ['Kurz']), paragraph(['Eine Zeile.']), paragraph(['Noch eine.']), paragraph(['Ende'])]), { fonts });
     // A file names the version that wrote it, and its identifier follows from that. Without the two, the
-    // bytes are those version 0.2.0 wrote for this document (whole, its file had the sha256 9d09bc1d…cb7e).
+    // bytes are those version 0.2.0 wrote for this document.
     const bytes = Buffer.from(pdf).toString('latin1');
     expect(bytes.split(renderer)).toHaveLength(5);
     expect(unnamedText(pdf)).toContain('/ID []');
-    expect(pinnedHash(pdf)).toBe('a6e4877a7117faed05ee28e882a3108c62f42558178087e4d78a0121310a1281');
+    expect(pinnedHash(pdf)).toBe('ac99dc9cfe1b081e8aa10273d47f27a84d69408b4bc9ea4a06767d1ed15128f8');
   });
 });

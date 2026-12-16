@@ -182,8 +182,9 @@ describe('private-use characters, the invariant', () => {
     // The outcomes of the 150 documents without private-use characters: hashes and errors, joined, as on 0.5.0
     // but for a piece without letters shaped with the script of the text around it and for a space after a
     // character from a fallback font drawn in the font of the text, and for a line with a character from a fallback
-    // font, placed by the metrics of the font of its text. 139 of them render; 11 fail, as on 0.5.0.
-    expect(digest.digest('hex')).toBe('4aee467e20ade4df09b0aa7ee14ae4f0c7757898c3d99eba7f7538b0bdb94c2d');
+    // font, placed by the metrics of the font of its text, and for a space at the end of each line that a newline ends. 139 of them render; 11
+    // fail, as on 0.5.0.
+    expect(digest.digest('hex')).toBe('0541597eeca5b543eaed7254d8231acab512bc6fb2507c228c3cf080b1f5de48');
     expect(rendered).toBeGreaterThan(130);
     // Every place holds a share of the characters put in.
     for (const place of ['header', 'footer', 'placed', 'body', 'body table', 'body table checkbox', 'body checkbox', 'body choices']) {

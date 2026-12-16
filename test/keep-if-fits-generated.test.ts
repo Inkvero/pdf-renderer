@@ -32,9 +32,10 @@ const TOO_TALL = 'content kept together is taller than the page body';
 
 /**
  * The bytes of the documents rendered without the keeps under test and with `true`, pinned before
- * `keepTogether: 'ifFits'` existed: the sha256 of their pinned hashes (or error codes and paths), in order.
+ * `keepTogether: 'ifFits'` existed, but for a space at the end of each line that a newline ends: the sha256 of their pinned hashes (or
+ * error codes and paths), in order.
  */
-const PINNED = '0447a00d96fdd081f2f8f34c098ffc697c11befb8701a2122eb1bc830d40edc0';
+const PINNED = 'e532f0d41c6ff54c06775d649b4c1e47a732ff7d246ff9c29f9dad3c663f9add';
 
 type Outcome = { laid: LaidOut } | { error: RenderError };
 

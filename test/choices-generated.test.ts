@@ -57,8 +57,8 @@ interface Generated {
 
 /** Both sides the same way: no soft hyphen or hyphen added at a break, no newline, no spaces, digits of a page number as `#`. */
 const normalise = (value: string): string => value.replace(/[\u00ad\-\n ]/g, '').replace(/\d+/g, '#');
-/** As read back through the tag tree: as `normalise`, but with the spaces, one for several. */
-const readable = (value: string): string => value.replace(/[\u00ad\-\n]/g, '').replace(/\d+/g, '#').replace(/ +/g, ' ').trim();
+/** As read back through the tag tree: as `normalise`, but with the spaces, one for several, and a newline read as a space. */
+const readable = (value: string): string => value.replace(/[-\u00ad]/g, '').replace(/ *\n/g, ' ').replace(/\d+/g, '#').replace(/ +/g, ' ').trim();
 
 /**
  * Labels of 1 to 200 characters made of words: form words, and words of random letters, which may be longer

@@ -59,51 +59,53 @@ const EXCLUDED = new Set<number>([31, 178, 242, 247, 371, 508, 537, 587, 664, 71
 
 /**
  * The outcomes of 0.9.0 for each batch of `RUN` generated documents without a space after a fallback character, hashes
- * and errors joined; but for lines with a character from a fallback font, placed by the metrics of the font of their text.
+ * and errors joined; but for lines with a character from a fallback font, placed by the metrics of the font of their text,
+ * and for a space at the end of each line that a newline ends.
  */
 const PINNED: string[] = [
-  '57c6d892b0cdd72b4f2a2a10e8e4a1ca151966dad33b425f98d4da875ca02d46',
-  '1afe3881c8c9f8d7720094859f40b3342c7c794bad0f44125cba8ae7dbf713d2',
-  '55ac1e52d2555c89b3ce7b235d260db9c5de16415a1a215412aaf9479173548c',
-  'e1e09e2c3e83fef6d3b49518e5d3ea075a0d941ce156a0b822cd294192a4e9f5',
-  'f250e5b89bc43d8d4e0fc6967a2ae093a9925eff5e7e07b8b359aafc806c3542',
-  'd125e96c859251dd06d81d421295601e320f6f232e9f1ba2fd25d7e607dad5f9',
-  '250b673e4cd92d5061b5b4418e4ba2ebf82d73d29ab6ec2720e1d2198eee98de',
-  '5deede461844d4664ac160c4b6585c6d17bedec937b869626aafc29e5796e9c2',
+  'a59f6c7c3cb233de324fd86165ecf7f4c44d867bd5595040459967879790e09d',
+  '116a8a1df3d4a2b35f8ff1039ba41baadfe10cbcb6c46152b8bd85a5ac6fd3d4',
+  '78a7eccf7821619745267c6925a9a01e71220def09377853bc4f4cbbd8115c19',
+  '5263e9e28f31bc34cf1451708257da2d345e35a956e423370e2ab51128daf688',
+  '3e7c2be6db152b08ee051a9468f7110533e3e4363cb7d1c82e1c3c10e1e01807',
+  'ccc07cecce76a09894aa4962e0fa27ad45dbf6e682c9de5a3e73bddc3ff0bd8b',
+  'fab5f92288de05a3d632acc5d171ee1958df18d82417cafade4ec89fe3afc307',
+  'a26304cf991478b86e71e7afdc5eeb6cce67fdeb243340e1ce6f5bf18ec3e5f5',
 ];
 
 /** The outcomes for the documents with a space after a character from a fallback font (`spaceAfterFallback`), as laid out once such a space takes the font of the text and such a line the metrics of that font. */
 const PINNED_SPACE: string[] = [
-  'f69f6cd4c8b96a70df8d4cf7bbe0d50feefa7203ed3a25299b408b532f2f955b',
-  'd999122ee56ea73eef276a47ab6ad8e12e8e4976bbb20e511d17c8824e0a8bc2',
-  '2fb6ba5deff25ecb50061fded009212c38774eade9b5ca745b48b2927186487b',
-  'c4d8a224681e6d14b7d42ff55ddd20490797a807bbf192f028d37e776716a893',
-  'b56ed30502a217411c478a24ef0f34e2b9f3a0257e259ad620b81ce31025da0d',
-  '6140e5b9df12e58e9fb979d0dc37e96ec13bf5b78b1c669ed48466753f8c705f',
-  '5406ca4d81404fd0cba8fc7fd662f0ae00d12abe272cd5239c7787e0af0b3aa8',
-  'a91d5d1bdade2de642fd88c75d17408c86a7f095a81957071650a01f7d1e88ed',
+  'c3d5a53888827efa4a511b105088d00c99b8463ba6fac20c9819718ba4bd3fb6',
+  'd10eb32ecb73b3d0054b77ee1cd29b13b03afdc2f6d453c89736dfb4b999fa74',
+  '65e7496de648772d13651b7e0e5c49ee0c178d908d443b7a669ae2e5caef760f',
+  '53454ce9ae2702fb171eb70446a25e37b0742b1fd51e934139c07706a9db7570',
+  '883ec6cdb12eefabbc629481e90af3819a82c8b84445b74ef2b4410acd4bc2c7',
+  '8a0c199719661597d0a1d806e223647b0574eabc545bfff5183f9633e1406385',
+  'd2f4fa0d96eb104896720c1306a3706166c5704b80c4279e151d53af3a4d2954',
+  'aa6e31429ac4af093cf01417b5089fec18a8ea840223d86768d82d48fee22e02',
 ];
 
-/** The text read back through the tag tree (in NFC, soft hyphens removed) of the same documents: as 0.9.0 gave it. */
+/** The text read back through the tag tree (in NFC, soft hyphens removed) of the same documents: as 0.9.0 gave it, but for
+ * a space where a newline ends a line. */
 const PINNED_SPACE_TEXT: string[] = [
-  'f24b1782ecd6fdf1029649c957b40146ae1426f051a09c3bb634bed22a27d9f9',
-  'b834f77aff34792a6d0616961eb864ef7d8f91fa0de1667acdd5aa0912cd04fe',
-  '162d7f0c80413239ac61311164d9504430583cff42fc1beeb0ba656d6ddf1755',
-  '2db056c6b0a0ed9bb1e3b982703eac234ddb6c8a938cf2fb443763071b879df6',
-  'b654fd8554dd3d839ab77cc29ef674759e76db8fe57531d079ce43a596c7d1c8',
-  'f7c437d11fce0fc20c0aa108522811371ec2203c8bb94807ba990d1606e1c4bf',
-  '9fff889269fa1b886b095fe77421cb7b1f7c4b0208b50d9bd5b7bed22addadb1',
-  'c5d15d8ba96bb5080d0f3ec793011b228f1879d8a719d2b7f5ebb265576a6429',
+  'e962e3c32717be8e7678770671b517c546783f8d11de7b52e1e3264ab4f9126a',
+  'b9aa433cea60d795751709de397ff06fca4f7269f0db454694c7704b4cc6deb7',
+  'b641ab00b66bb077c5ad9bb28a02ae2fcac855f1cdbb957eb7b5e8e12ba2f02e',
+  'c2066855de4db26d6f668f48a2882c354abf6b50e53a406b7582349f6550f8d9',
+  '17dfb38e673152e4f54da10b68f33a35c04b50eb64b138fb6b19ef2d5c50eac2',
+  '9d638cd0d3c07cd347996beed8947b596746decc9aa178d3798d332075de91b7',
+  'd8384700e278c255d4a02bbed4f13cd96ed6163c2af45483f489abb27ac12b48',
+  'b415f5394ddbefb798bc08943e86f5dac27133cfe6c7072235bf70dff20dcfdb',
 ];
 /**
  * The fixture and the three examples as 0.9.0 renders them, but for the invoice, whose amounts stand alone in table
- * cells: pinned with a piece without letters shaped with the script of the text around it.
+ * cells: pinned with a piece without letters shaped with the script of the text around it; and all with a space at the end of each line that a newline ends.
  */
 const PINNED_EXAMPLES: string[] = [
   'ee25d77a92df54855078b66187e9ea394cf51d59c111381108e7739b714aa2f7',
-  '9cc955a18c2df6a3489ffce6208c5574257079ade6a36496776ee7f5061aa1ce',
-  'c1af68fc990130f83fa474193729fc69e422643a2063b63e9d084028b67c7952',
-  '8d0fa549ec96d66d7af3eff7dac83efe6093882ffb5bc131424c53ebf194acea',
+  '9c94495a6c72cc332bdaa6dea6db4e1580c993d4c88a1262f163dfd37badade7',
+  'da94d69fe689338031742a5d31521edc19dd5c7397837e1928d148bd0a8770db',
+  'd1811dde393e8199bfb4880c5d07de3244808d04e811748183e014e85d3fb1e5',
 ];
 
 /** A small deterministic generator (mulberry32). */
@@ -673,7 +675,8 @@ describe('documents with a letter in every piece', () => {
     const { spaceDigests, textDigests, count } = await generated();
     expect(count.spaced).toBeGreaterThan(500);
     expect(spaceDigests).toEqual(PINNED_SPACE);
-    // The text of each of these documents, read through the tag tree, is what 0.9.0 gave: the digests are those of 0.9.0.
+    // The text of each of these documents, read through the tag tree, is what 0.9.0 gave, but for a space where a newline
+    // ends a line.
     if (textDigests === null) return ctx.skip();
     expect(textDigests).toEqual(PINNED_SPACE_TEXT);
   });

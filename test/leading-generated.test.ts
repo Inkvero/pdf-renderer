@@ -33,9 +33,9 @@ const CHECKED = 2000;
 /**
  * The bytes of the documents of `mixedDocument` rendered without `style.leading`: the sha256 of their pinned hashes
  * (or error codes and details), in order. As before the option existed, but for lines with a character from a
- * fallback font, which are placed by the metrics of the font of their text.
+ * fallback font, which are placed by the metrics of the font of their text, and for a space at the end of each line that a newline ends.
  */
-const PINNED = '38126590546b4482de33e8ee50c8ab443bdc6ab8393bd9edb0e41df8e498ed62';
+const PINNED = '2c2d1db703df737956a2dd61ab76067dafc04bb450b7aaeae7f141e5c786e62d';
 
 const book = new FontBook(fonts, { fallbackFonts: FALLBACK_FONTS });
 const TOP = 20;

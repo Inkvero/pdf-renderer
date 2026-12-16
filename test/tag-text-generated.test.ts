@@ -97,11 +97,11 @@ function make(next: () => number): Made {
   return { block, source };
 }
 
-/** Both sides the same way: nothing invisible, no hard line break, one space for several. */
+/** Both sides the same way: nothing invisible, a hard line break read as a space, one space for several. */
 const normalise = (value: string): string =>
   value
     .replace(/[­​]/g, '')
-    .replace(/ *\n/g, '')
+    .replace(/ *\n/g, ' ')
     .replace(/ +/g, ' ')
     // Page numbers that follow each other are digits in a row.
     .replace(/#+/g, '#')

@@ -54,15 +54,15 @@ const has = (key: string, codePoint: number): boolean => {
 
 
 /**
- * Both sides the same way: nothing invisible, no hard line break, one space for several, and composed (NFC):
- * Inter draws a letter and a mark after it as one glyph where it has one (`i` and U+0308 as `ï`), which a
- * reader gets as the composed character.
+ * Both sides the same way: nothing invisible, a hard line break read as a space, one space for several, and
+ * composed (NFC): Inter draws a letter and a mark after it as one glyph where it has one (`i` and U+0308 as
+ * `ï`), which a reader gets as the composed character.
  */
 const normalise = (value: string): string =>
   value
     .normalize('NFC')
     .replace(/[­​]/g, '')
-    .replace(/ *\n/g, '')
+    .replace(/ *\n/g, ' ')
     .replace(/ +/g, ' ')
     // Page numbers that follow each other are digits in a row.
     .replace(/#+/g, '#')
