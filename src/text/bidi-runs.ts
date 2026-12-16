@@ -204,9 +204,17 @@ export const firstMissing = (runs: Run[], texts: string[], book: FontBook): void
   });
 };
 
-/** The style of a run as it is drawn: two neighbours alike in all of it are one run. */
+/**
+ * The style of a run as it is drawn: two neighbours alike in all of it are one run. Runs of one inline, and inlines
+ * that take the features of their style, share one `features` array, so the same array is equal without a look at
+ * its entries: the entries are compared only for arrays of their own, which the input bytes bound.
+ */
 const sameStyle = (a: Run, b: Run): boolean =>
-  a.face === b.face && a.size === b.size && a.color === b.color && a.lang === b.lang && a.features.length === b.features.length && a.features.every((f, i) => f === b.features[i]);
+  a.face === b.face &&
+  a.size === b.size &&
+  a.color === b.color &&
+  a.lang === b.lang &&
+  (a.features === b.features || (a.features.length === b.features.length && a.features.every((f, i) => f === b.features[i])));
 
 /** A character of a Hebrew or Arabic word: a letter of those scripts, a combining mark, a format character. */
 const inWord = (ch: string): boolean => WORD_LETTER.test(ch) || WORD_MARK.test(ch) || WORD_FORMAT.test(ch);

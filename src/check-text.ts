@@ -104,7 +104,7 @@ function checkText(book: FontBook, bounds: CheckerBounds, paragraph: unknown, op
     const copy = readInput({ paragraph, options: { style, lang } }, bounds.inputBytes, bounds.maxInputBytes, guard.checkpoint)
       .document as TextCheckInput;
     refuseOverCaps(copy.paragraph, guard.checkpoint);
-    const input = checkTextInput(copy);
+    const input = checkTextInput(copy, guard.checkpoint);
     const ctx: TextContext = {
       book,
       style: documentStyle({ style: input.style, meta: { lang: input.lang } }),

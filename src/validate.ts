@@ -54,6 +54,12 @@ interface Enclosing {
 /** The path last about to be read, named when reading it throws (a getter or a proxy in the tree). */
 let reading = '';
 
+/**
+ * The checkpoint of the validation under way, for the loops over a list that only the input's size bounds (the
+ * entries of `features`); set by `checkTree` and `checkTextInput` for as long as they run, which is synchronous.
+ */
+let tick: () => void = () => {};
+
 function fail(path: string, message: string): never {
   throw new RenderError('DOCUMENT_INVALID', `${path}: ${message}`, { path });
 }
@@ -219,7 +225,10 @@ function textStyle(o: Obj, path: string): void {
   optional(o, 'italic', path, bool);
   optional(o, 'color', path, color);
   optional(o, 'features', path, (v, p) => {
-    array(v, p).forEach((f, i) => str(f, `${p}[${i}]`));
+    array(v, p).forEach((f, i) => {
+      tick();
+      str(f, `${p}[${i}]`);
+    });
   });
   optional(o, 'lang', path, lang);
 }
@@ -604,12 +613,16 @@ export function validateDocument(input: unknown): DocumentNode {
  */
 export function checkTree(input: unknown, options: { checkpoint?: () => void } = {}): DocumentNode {
   reading = '';
+  const checkpoint = options.checkpoint ?? (() => {});
+  tick = checkpoint;
   try {
-    checkDocument(input, { blocks: new Set(), checkpoint: options.checkpoint ?? (() => {}) });
+    checkDocument(input, { blocks: new Set(), checkpoint });
   } catch (error) {
     if (error instanceof RenderError) throw error;
     // A getter or a proxy in the tree that throws: named where it was read, when that is known.
     fail(reading === '' ? '(document)' : reading, 'cannot be read');
+  } finally {
+    tick = () => {};
   }
   return input as DocumentNode;
 }
@@ -663,14 +676,15 @@ export interface TextCheckInput {
  * document: `options.lang` as `meta.lang`, `options.style` as the document style, then `paragraph` as a
  * paragraph or heading block, which is all it may be (anything else is refused at `paragraph.type`). Returns them
  * typed; throws `RenderError('DOCUMENT_INVALID', message, { path })` for the first problem found, with a path
- * rooted at `options.lang`, `options.style` or `paragraph`.
+ * rooted at `options.lang`, `options.style` or `paragraph`. `checkpoint` is called as `checkTree` calls it.
  */
-export function checkTextInput(input: TextCheckInput): {
+export function checkTextInput(input: TextCheckInput, checkpoint: () => void = () => {}): {
   paragraph: Extract<Block, { type: 'paragraph' | 'heading' }>;
   style: DocumentNode['style'];
   lang: string;
 } {
   reading = '';
+  tick = checkpoint;
   const { options, paragraph } = input;
   try {
     lang(required(options, 'lang', 'options'), 'options.lang');
@@ -683,6 +697,8 @@ export function checkTextInput(input: TextCheckInput): {
   } catch (error) {
     if (error instanceof RenderError) throw error;
     fail(reading === '' ? 'paragraph' : reading, 'cannot be read');
+  } finally {
+    tick = () => {};
   }
   return {
     paragraph: input.paragraph as Extract<Block, { type: 'paragraph' | 'heading' }>,
