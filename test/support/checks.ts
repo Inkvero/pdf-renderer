@@ -51,22 +51,39 @@ interface Output {
 
 class ToolMissing extends Error {}
 
+/** True when a Docker daemon answers: the server version is asked for, which needs the daemon. */
+const dockerDaemonAnswers = (): Promise<boolean> =>
+  new Promise((resolve) => {
+    execFile('docker', ['version', '--format', '{{.Server.Version}}'], { encoding: 'utf8', timeout: 15_000 }, (error, stdout) => {
+      resolve(!error && stdout.trim() !== '');
+    });
+  });
+
 /**
- * Runs a tool with an argument array. A tool that is not installed (or a docker without a daemon) is
- * `ToolMissing`; a non-zero exit is an error unless `anyExit` is set.
+ * Runs a tool with an argument array. A tool that is not installed, or docker when no daemon answers, is
+ * `ToolMissing`; a non-zero exit is an error unless `anyExit` is set. Whether a daemon answers is decided by
+ * asking it after a failed docker call, not by the wording of the error, which differs between Docker versions
+ * and is never looked at when `anyExit` lets a numeric exit code through.
  */
 const run = (file: string, args: string[], anyExit = false): Promise<Output> =>
   new Promise((resolve, reject) => {
     execFile(file, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
-      if (error && !(anyExit && typeof error.code === 'number')) {
-        const missing =
-          (error as NodeJS.ErrnoException).code === 'ENOENT' ||
-          (file === 'docker' && /Cannot connect to the Docker daemon/i.test(stderr));
-        if (missing) reject(new ToolMissing(`${file} is not available`));
+      void (async () => {
+        if (!error) {
+          resolve({ stdout, stderr });
+          return;
+        }
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+          reject(new ToolMissing(`${file} is not available`));
+          return;
+        }
+        if (file === 'docker' && !(await dockerDaemonAnswers())) {
+          reject(new ToolMissing('docker is not available (no Docker daemon answers)'));
+          return;
+        }
+        if (anyExit && typeof error.code === 'number') resolve({ stdout, stderr });
         else reject(new Error(`${file} ${args.join(' ')} failed: ${error.message}\n${stdout}\n${stderr}`));
-        return;
-      }
-      resolve({ stdout, stderr });
+      })();
     });
   });
 
