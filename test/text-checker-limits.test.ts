@@ -77,6 +77,63 @@ const countingSignal = (): { signal: AbortSignal; reads: () => number } => {
   return { signal: signal as unknown as AbortSignal, reads: () => reads };
 };
 
+/**
+ * `target` behind a proxy that counts the reads of each of its keys and answers `later` for `key` from the second
+ * read of it on: a value that changes once it has been read.
+ */
+const changingProxy = <T extends object>(target: T, key: string, later: unknown): { proxy: T; reads: (name: string) => number } => {
+  const reads = new Map<PropertyKey, number>();
+  const proxy = new Proxy(target, {
+    get(on, name, receiver) {
+      const n = (reads.get(name) ?? 0) + 1;
+      reads.set(name, n);
+      return name === key && n > 1 ? later : Reflect.get(on, name, receiver);
+    },
+  });
+  return { proxy, reads: (name) => reads.get(name) ?? 0 };
+};
+
+/** A copy of `fields` whose `key` is a getter: the value of `fields` at its first read, `later` at every read after. */
+const changingGetter = <T extends object>(fields: T, key: keyof T & string, later: unknown): { value: T; reads: () => number } => {
+  let reads = 0;
+  const value = { ...fields };
+  Object.defineProperty(value, key, { enumerable: true, configurable: true, get: () => (reads++ === 0 ? fields[key] : later) });
+  return { value, reads: () => reads };
+};
+
+/** What a check or a render gives: `'ok'`, or the code, details and message of its `RenderError`. */
+type Verdict = 'ok' | { code: string; details: Record<string, unknown>; message: string };
+const asVerdict = (error: unknown): Verdict => {
+  expect(error).toBeInstanceOf(RenderError);
+  const { code, details, message } = error as RenderError;
+  return { code, details, message };
+};
+const verdictOf = (run: () => unknown): Verdict => {
+  try {
+    run();
+    return 'ok';
+  } catch (error) {
+    return asVerdict(error);
+  }
+};
+const renderVerdictOf = async (run: () => Promise<unknown>): Promise<Verdict> => {
+  try {
+    await run();
+    return 'ok';
+  } catch (error) {
+    return asVerdict(error);
+  }
+};
+/** A check's verdict with its paths as render names them in the document of `documentOf`. */
+const inDocument = (verdict: Verdict): Verdict => {
+  if (verdict === 'ok') return verdict;
+  const move = (path: string): string =>
+    path.replace(/^paragraph/, 'content[0]').replace(/^options\.lang/, 'meta.lang').replace(/^options\.style/, 'style');
+  const { path } = verdict.details;
+  const details = typeof path === 'string' ? { ...verdict.details, path: move(path) } : verdict.details;
+  return { ...verdict, message: move(verdict.message), details };
+};
+
 let interChecker: TextChecker | undefined;
 const checker = async (): Promise<TextChecker> => (interChecker ??= await createTextChecker({ fonts: inter }));
 
@@ -329,6 +386,127 @@ describe('createTextChecker, options', () => {
     const word = paragraph(['של', text('ום', { weight: 700 })]);
     const split = errorOf(() => check.check(word, hebrewStyle));
     expect([split.code, split.details]).toEqual(['DOCUMENT_INVALID', { path: 'paragraph.content[1]' }]);
+  });
+});
+
+describe('createTextChecker, values that change between reads', () => {
+  /**
+   * The parts of one check, one value in them changing after its first read, built anew for each use: the paragraph,
+   * the style, the language, and `hold`, which makes the object that holds the language (the options of a check, the
+   * `meta` of a document); `reads` counts the reads of the values that may change.
+   */
+  interface Parts {
+    block: unknown;
+    style: unknown;
+    lang: string;
+    hold?: (fields: Record<string, unknown>) => object;
+    reads: () => number[];
+  }
+  /** What is read in each place, at the first read or at the reads after; `style` after it holds the one field that changes. */
+  interface Values {
+    text: unknown;
+    content: unknown[];
+    style: Record<string, unknown>;
+    lang: string;
+  }
+  const FORM = 'Registration form';
+  const asGiven = (fields: Record<string, unknown>): object => fields;
+
+  const checkParts = (check: TextChecker, parts: Parts): Verdict =>
+    verdictOf(() => check.check(parts.block as TextBlock, (parts.hold ?? asGiven)({ style: parts.style, lang: parts.lang }) as never));
+  const renderParts = (parts: Parts): Promise<Verdict> => {
+    const document = documentOf(parts.block as Block);
+    const meta = (parts.hold ?? asGiven)({ ...document.meta, lang: parts.lang });
+    return renderVerdictOf(() => render({ ...document, style: parts.style, meta } as DocumentNode, { fonts: inter }));
+  };
+
+  /**
+   * In each place a value can change: the text of an inline (a getter), the content of the paragraph and a field of
+   * the style (proxies), the language (a getter on the options of a check, on the `meta` of a document).
+   */
+  const changeOf = (first: Values, later: Values): [string, () => Parts][] => [
+    [
+      'the text of an inline',
+      () => {
+        const inline = changingGetter({ text: first.text, weight: 700 }, 'text', later.text);
+        return { block: loose([`${FORM}: `, inline.value]), style: STYLE, lang: 'en', reads: () => [inline.reads()] };
+      },
+    ],
+    [
+      'the content of the paragraph',
+      () => {
+        const block = changingProxy({ type: 'paragraph', content: first.content }, 'content', later.content);
+        return { block: block.proxy, style: STYLE, lang: 'en', reads: () => [block.reads('type'), block.reads('content')] };
+      },
+    ],
+    [
+      'a field of the style',
+      () => {
+        const [key, value] = Object.entries(later.style)[0]!;
+        const style = changingProxy({ ...first.style }, key, value);
+        return { block: paragraph([FORM]), style: style.proxy, lang: 'en', reads: () => [style.reads('font'), style.reads('size')] };
+      },
+    ],
+    [
+      'the language',
+      () => {
+        let held: { reads: () => number } | undefined;
+        return {
+          block: paragraph([FORM]),
+          style: STYLE,
+          lang: first.lang,
+          hold: (fields) => (held = changingGetter(fields, 'lang', later.lang)).value,
+          reads: () => [held?.reads() ?? 0],
+        };
+      },
+    ],
+  ];
+
+  it('reads each value once: one that is accepted at its first read and refused after is accepted, as render accepts it', async () => {
+    const check = await checker();
+    const first: Values = { text: 'Name and address', content: [FORM], style: { font: 'Inter', size: 10 }, lang: 'en' };
+    const later: Values = { text: NOWHERE, content: [NOWHERE], style: { font: 'Courier' }, lang: 'en_GB' };
+    // Each value read after the first, given alone and unchanging, is refused: a name in no font, a paragraph of a
+    // character in no font, a family that is not registered, a malformed language.
+    const after = { ...later, style: { ...first.style, ...later.style } };
+    for (const [what, make] of changeOf(after, after)) expect(checkParts(check, make()), what).not.toBe('ok');
+    for (const [what, make] of changeOf(first, later)) {
+      const checked = make();
+      expect(checkParts(check, checked), what).toBe('ok');
+      expect(checked.reads().every((n) => n === 1), `${what}: read ${checked.reads().join(', ')} times`).toBe(true);
+      const rendered = make();
+      expect(await renderParts(rendered), what).toBe('ok');
+      expect(rendered.reads().every((n) => n === 1), `${what}: read ${rendered.reads().join(', ')} times by render`).toBe(true);
+    }
+  });
+
+  it('reads each value once: one that is refused at its first read and accepted after is refused for it, as render refuses it', async () => {
+    const check = await checker();
+    const first: Values = { text: NOWHERE, content: [7], style: { font: 'Inter', size: 'large' }, lang: 'en_GB' };
+    const later: Values = { text: 'Name and address', content: [FORM], style: { size: 10 }, lang: 'en' };
+    // Each value read after the first, given alone and unchanging, is accepted.
+    const after = { ...later, style: { ...first.style, ...later.style } };
+    for (const [what, make] of changeOf(after, after)) expect(checkParts(check, make()), what).toBe('ok');
+    const expected: Record<string, Partial<RenderError>> = {
+      'the text of an inline': { code: 'MISSING_GLYPH', details: { char: 'U+4E2D', font: 'Inter-700-normal' } },
+      'the content of the paragraph': { code: 'DOCUMENT_INVALID', details: { path: 'paragraph.content[0]' } },
+      'a field of the style': { code: 'DOCUMENT_INVALID', details: { path: 'options.style.size' } },
+      'the language': { code: 'DOCUMENT_INVALID', details: { path: 'options.lang' } },
+    };
+    for (const [what, make] of changeOf(first, later)) {
+      const checked = make();
+      const verdict = checkParts(check, checked);
+      expect(verdict, what).toMatchObject(expected[what]!);
+      expect(checked.reads().every((n) => n === 1), `${what}: read ${checked.reads().join(', ')} times`).toBe(true);
+      const rendered = make();
+      expect(await renderParts(rendered), what).toEqual(inDocument(verdict));
+      expect(rendered.reads().every((n) => n === 1), `${what}: read ${rendered.reads().join(', ')} times by render`).toBe(true);
+    }
+    // Over the cap at its first read and short after: refused for the cap, which render does not have.
+    const block = changingProxy({ type: 'paragraph', content: ['a'.repeat(16_385)] }, 'content', [FORM]);
+    const over = errorOf(() => check.check(block.proxy as TextBlock, OPTIONS));
+    expect([over.code, over.details]).toEqual(['LIMIT_EXCEEDED', { limit: 'maxCheckLength', value: 16_384 }]);
+    expect([block.reads('type'), block.reads('content')]).toEqual([1, 1]);
   });
 });
 
