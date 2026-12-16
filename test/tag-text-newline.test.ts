@@ -355,3 +355,60 @@ describe('a newline followed by nothing drawn', () => {
     expect(items.map((item) => [item.text, item.end])).toEqual([['Door 3.', 'space'], ['  Please ring', undefined]]);
   });
 });
+
+describe('a newline followed only by direction marks, spaces and newlines', () => {
+  // Pinned from version 0.16.0. LRO and RLO are left out: they are refused there and here alike.
+  const BEFORE: Record<string, string> = {
+    'ltr, LRM': 'd98303662a6b555f40e67337cb49962850b1b8b6d08d2f9852bbe2515b3c28fc',
+    'ltr, RLM and space': 'd98303662a6b555f40e67337cb49962850b1b8b6d08d2f9852bbe2515b3c28fc',
+    'ltr, ALM and newline': 'd98303662a6b555f40e67337cb49962850b1b8b6d08d2f9852bbe2515b3c28fc',
+    'ltr, LRI PDI': 'd98303662a6b555f40e67337cb49962850b1b8b6d08d2f9852bbe2515b3c28fc',
+    'ltr, RLI FSI PDI PDI': 'd98303662a6b555f40e67337cb49962850b1b8b6d08d2f9852bbe2515b3c28fc',
+    'ltr, LRE PDF': 'd98303662a6b555f40e67337cb49962850b1b8b6d08d2f9852bbe2515b3c28fc',
+    'ltr, RLE PDF and newline': 'd98303662a6b555f40e67337cb49962850b1b8b6d08d2f9852bbe2515b3c28fc',
+    'ltr, all marks': '65994878fd1771be6f76ece47b5cfe60743d7ea0e520d11c896e481488afc8d8',
+    'rtl, LRM': 'db08546b5c3aa1ae9be29d0f957143902348879be307cf400372f64ba47efdb8',
+    'rtl, RLM and space': 'db08546b5c3aa1ae9be29d0f957143902348879be307cf400372f64ba47efdb8',
+    'rtl, ALM and newline': 'db08546b5c3aa1ae9be29d0f957143902348879be307cf400372f64ba47efdb8',
+    'rtl, LRI PDI': 'db08546b5c3aa1ae9be29d0f957143902348879be307cf400372f64ba47efdb8',
+    'rtl, RLI FSI PDI PDI': 'db08546b5c3aa1ae9be29d0f957143902348879be307cf400372f64ba47efdb8',
+    'rtl, LRE PDF': 'db08546b5c3aa1ae9be29d0f957143902348879be307cf400372f64ba47efdb8',
+    'rtl, RLE PDF and newline': 'db08546b5c3aa1ae9be29d0f957143902348879be307cf400372f64ba47efdb8',
+    'rtl, all marks': '00c7a3f98b153f16f77e0dd9b876a9a93f55cf40b77e465783c2659756ce8eb0',
+    'ltr with Hebrew, LRM': '4e845125f41f869820d9a39cf47e8e6031e930d6aa5712a3b3e20dfc7f4e2eaf',
+    'ltr with Hebrew, RLM and space': '4e845125f41f869820d9a39cf47e8e6031e930d6aa5712a3b3e20dfc7f4e2eaf',
+    'ltr with Hebrew, ALM and newline': '4e845125f41f869820d9a39cf47e8e6031e930d6aa5712a3b3e20dfc7f4e2eaf',
+    'ltr with Hebrew, LRI PDI': '4e845125f41f869820d9a39cf47e8e6031e930d6aa5712a3b3e20dfc7f4e2eaf',
+    'ltr with Hebrew, RLI FSI PDI PDI': '4e845125f41f869820d9a39cf47e8e6031e930d6aa5712a3b3e20dfc7f4e2eaf',
+    'ltr with Hebrew, LRE PDF': '4e845125f41f869820d9a39cf47e8e6031e930d6aa5712a3b3e20dfc7f4e2eaf',
+    'ltr with Hebrew, RLE PDF and newline': '4e845125f41f869820d9a39cf47e8e6031e930d6aa5712a3b3e20dfc7f4e2eaf',
+    'ltr with Hebrew, all marks': '3ec8b8997c3d2917c4f5ff91242c05dc9e242deffd99c0e82644a599173d9668',
+    'cell, ltr, all marks': 'fd573bb73ff59cd0cf57b77bc9f151cdd5626f1521271c5e1cdaf8af82ce9c29',
+    'cell, rtl, all marks': '0c278b739d3aa9f91f5495f549ecb97307178a7878a4d7a0d1233f8e742d8fdc',
+    'cell, rtl, RLM and space': '438ad9d0effb5c7a2416faa06a5e86a046b5e883385ac5afabaef5d6215a9b6a',
+  };
+  const cell = (inl: Inline[]): Block[] => [table({ columns: [{ fr: 1 }, { fr: 1 }], header: [[paragraph(['One']), paragraph(['Two'])]], rows: [[paragraph(inl), paragraph(['Cell'])]] })];
+  const TAILS: [string, string][] = [
+    ['LRM', '\n\u200e'], ['RLM and space', '\n\u200f '], ['ALM and newline', '\n\u061c\n'],
+    ['LRI PDI', '\n\u2066\u2069'], ['RLI FSI PDI PDI', '\n\u2067\u2068\u2069\u2069 '],
+    ['LRE PDF', '\n\u202a\u202c'], ['RLE PDF and newline', '\n\u202b\u202c\n'],
+    ['all marks', '\n\u200e\u200f\u061c \u2066\u2067\u2068\u2069\u2069\u2069\n'],
+  ];
+  const LTR = 'Door 3.';
+  const RTL = '\u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd';
+  const ALL = TAILS[7]![1];
+  const CASES: [string, DocumentNode][] = [
+    ...TAILS.map(([name, tail]): [string, DocumentNode] => [`ltr, ${name}`, documentOf([paragraph([LTR + tail])])]),
+    ...TAILS.map(([name, tail]): [string, DocumentNode] => [`rtl, ${name}`, documentOf([paragraph([RTL + tail])])]),
+    ...TAILS.map(([name, tail]): [string, DocumentNode] => [`ltr with Hebrew, ${name}`, documentOf([paragraph([`${LTR} ${RTL}${tail}`])])]),
+    ['cell, ltr, all marks', documentOf(cell([LTR + ALL]))],
+    ['cell, rtl, all marks', documentOf(cell([RTL + ALL]))],
+    ['cell, rtl, RLM and space', documentOf(cell([RTL + TAILS[1]![1]]))],
+  ];
+  it('keeps its bytes, in left-to-right and right-to-left paragraphs and in a table cell', async () => {
+    for (const [name, document] of CASES) {
+      const { pdf } = await render(document, { fonts: withFallbacks, fallbackFonts: [HEBREW] });
+      expect(pinnedHash(pdf), name).toBe(BEFORE[name]);
+    }
+  });
+});
