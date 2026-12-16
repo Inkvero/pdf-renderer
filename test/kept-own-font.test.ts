@@ -15,6 +15,7 @@ import type { FontInput } from '../src/fonts.ts';
 import type { Item } from '../src/layout/items.ts';
 import { bytesEqual, pipeline } from './support/kept-runs.ts';
 import type { Rendered } from './support/kept-runs.ts';
+import { withoutFeature } from './support/font-tables.ts';
 import { loadFont } from './support/fixtures.ts';
 import { scaledFont } from './support/scaled-fonts.ts';
 
@@ -72,6 +73,38 @@ describe('two faces that pdfkit takes for one font', () => {
         expect(withRuns.lookups.filter((lookup) => lookup.face === merged)).toEqual([]);
         // Where the face is pdfkit's own font, its kept runs are still used.
         expect(withRuns.lookups.some((lookup) => lookup.face === opened && lookup.run !== undefined)).toBe(true);
+      });
+    }
+  }
+});
+
+describe('two faces that pdfkit takes for one font, only one of them with a feature', () => {
+  const inter = loadFont('Inter-Regular.ttf');
+  const without = withoutFeature(inter, 'zero');
+  const document = {
+    ...documentOf('Main'),
+    content: [paragraph(['Room 101']), paragraph(['Room 1010 and 20'], { font: 'Other', features: ['qqqz', 'zero', 'tnum', 'zero'] })],
+  } as DocumentNode;
+
+  for (const remembered of [false, true]) {
+    for (const maxKeptGlyphs of [undefined, 0]) {
+      const draw = async (main: Uint8Array, other: Uint8Array): Promise<Uint8Array> =>
+        (
+          await pipeline(document, {
+            fonts: fontsOf(main, other),
+            fallbackFonts: [],
+            ...(remembered ? { memory: new FontMemory() } : {}),
+            ...(maxKeptGlyphs === undefined ? {} : { maxKeptGlyphs }),
+          })
+        ).pdf;
+
+      it(`draw a text with the features of the font it is drawn in, remembered fonts ${remembered ? 'on' : 'off'}, kept runs ${maxKeptGlyphs === 0 ? 'off' : 'on'}`, async () => {
+        // The second text is drawn in the font opened for the first, whichever of the two files it was laid out with.
+        const slashed = await draw(inter, inter);
+        const plainZero = await draw(without, without);
+        expect(bytesEqual(slashed, plainZero)).toBe(false);
+        expect(bytesEqual(await draw(inter, without), slashed)).toBe(true);
+        expect(bytesEqual(await draw(without, inter), plainZero)).toBe(true);
       });
     }
   }

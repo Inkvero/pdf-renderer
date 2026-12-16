@@ -35,7 +35,9 @@ export function createTokenReserve(count: number, book: FontBook, checkpoint: ()
       if (run.token !== 'pageNumber') return countText;
       // What the width of a number depends on, as the font book tells measurements apart (the level of a shaping
       // does not change a width).
-      const key = `${run.size}\0${JSON.stringify(run.features)}\0${shaping ? `${shaping.script ?? ''}\0${shaping.direction}` : `=${script ?? ''}`}`;
+      // The first number measured is one digit.
+      const own = book.ownFeatures(run.face, run.features, 1);
+      const key = `${run.size}\0${JSON.stringify(own)}\0${shaping ? `${shaping.script ?? ''}\0${shaping.direction}` : `=${script ?? ''}`}`;
       let byFace = widest.get(run.face);
       if (byFace === undefined) {
         byFace = new Map();

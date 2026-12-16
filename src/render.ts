@@ -253,6 +253,7 @@ async function renderDocument(document: unknown, options: RenderOptions): Promis
     guard,
     // The runs the layout shaped for the texts drawn: drawn as they are, not shaped again.
     runs: book,
+    features: book.features,
   });
   const pdf = await writer.write(laidOut, {
     title: doc.meta.title,
