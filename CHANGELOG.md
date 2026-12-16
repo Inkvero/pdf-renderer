@@ -1,5 +1,11 @@
 # @inkvero/pdf-renderer
 
+## 0.16.1
+
+### Patch Changes
+
+- 25a5ba5: Rendering is faster on documents with much text. The output is unchanged. A render now keeps up to about 15 MB more memory while it runs, released when it ends.
+
 ## 0.16.0
 
 ### Minor Changes
