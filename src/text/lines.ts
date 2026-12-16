@@ -3,6 +3,7 @@
 
 import { LineBreaker } from 'linebreak';
 import type { Face, FontBook, Shaping } from '../fonts.ts';
+import { DIRECTION_CHARACTER, NEVER_DRAWN } from '../fonts.ts';
 import { hyphenationPoints } from '../hyphenate.ts';
 import type { Size } from '../tree.ts';
 import { EPSILON } from '../units.ts';
@@ -61,8 +62,8 @@ export interface Line {
    * at a space (which is not part of any run) or ended by a newline with drawn text after it, `'hyphen'` when
    * the last run ends with a hyphen added at the break. Absent after a hyphen of the text itself, inside a word
    * cut at the line width and at the end of the text; absent too at a newline followed by nothing drawn (only
-   * newlines, spaces or characters that are never drawn) up to the end of the text, and at a newline when the
-   * font of the last run has no space, which is drawn in that font.
+   * newlines, spaces, characters that are never drawn and direction characters) up to the end of the text, and
+   * at a newline when the font of the last run has no space, which is drawn in that font.
    */
   end?: LineEnd;
   /**
@@ -661,7 +662,7 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
 
   const lines: Line[] = [];
   const ends: LineTrace['ends'] = [];
-  /** The lines that a newline ends with a space, since the last line with something drawn. */
+  /** The lines that a newline ends with a space, since the last line that shows something. */
   const atNewline: Line[] = [];
   /** Height of the lines so far, counted only against `opts.bound`. */
   let height = 0;
@@ -719,7 +720,7 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
     // left out between the content and the break.
     if (line.runs.length > 0) {
       // Something drawn follows: the lines held back at a newline are read on into this one.
-      atNewline.length = 0;
+      if (line.runs.some((run) => showsInk(run.text))) atNewline.length = 0;
       const left = all.slice(stop, end);
       // At a newline, the space is drawn in the font of the last run (no run is empty): only where that font
       // has one, and only if something drawn follows, which the lines after this one tell.
@@ -733,7 +734,7 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
       }
       if (newline && line.end === 'space') atNewline.push(line);
     } else if (opts.natural && stop - pos > MAX_LINE) {
-      // A line too long to place, measured for its natural width only: its text is drawn.
+      // A line too long to place, measured for its natural width only: its text is taken to show something.
       atNewline.length = 0;
     }
     lines.push(line);
@@ -745,7 +746,7 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
     }
     pos = end;
   }
-  // A newline with nothing drawn after it up to the end of the text adds nothing to the text read on.
+  // A newline with nothing shown after it up to the end of the text adds nothing to the text read on.
   for (const line of atNewline) {
     delete line.end;
     if (line.logical !== undefined) line.logical = line.logical.slice(0, -1);
@@ -753,6 +754,17 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
   if (lines.length === 0 || all.endsWith('\n')) lines.push(makeLine({ pieces: [], width: 0 }, maxWidth, opts));
   return { lines, text: all, breaks, ends, widthOf: (start, end, hyphen) => place(start, end, hyphen).width };
 }
+
+/**
+ * Whether a run's text shows anything: a character other than white space, a character that is never drawn
+ * and a direction character. A newline followed by runs without one up to the end of the text adds no space.
+ */
+const showsInk = (text: string): boolean => {
+  for (const ch of text) {
+    if (!/\s/u.test(ch) && !NEVER_DRAWN.has(ch.codePointAt(0)!) && !DIRECTION_CHARACTER.test(ch)) return true;
+  }
+  return false;
+};
 
 /**
  * The height of a line in the line-distance model between lines: the largest cap height of its runs, each in its
