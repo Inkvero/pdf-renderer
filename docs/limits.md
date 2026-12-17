@@ -308,6 +308,23 @@ What it does not cover, found by `render` only:
 
 So a file `checkAsset` accepts may still be refused by every render at the default limits: one drawing may have up to 500,000 path segments, twice the default `maxPathSegments`, and one drawing can need more than `maxItems` on its own (masked groups count 16, transparency groups 7, see [Limits](#limits)). In practice, a logo repeated in a header counts its own shapes on every page and 16 more for each of its masks: 48 to 112 for a logo with 3 to 7 masks. Whether it reaches all 200 pages the default `maxPages` allows depends on its shapes as much as on its masks; a logo with 17 masks and few shapes reaches about 96 pages at the default `maxItems`. Raise `maxItems` for long documents with such logos.
 
+## Checking a text before a render
+
+`createTextChecker(options)` makes a checker whose `check(paragraph, { style, lang })` tells whether `render` would refuse the text of one paragraph or heading, and with which error (see [render.md](render.md#createtextchecker)). It runs the code that `render` runs to cut a text into runs and to look up each character, so for the same fonts, fallback fonts, style, language and `maxItems` it throws the same `MISSING_GLYPH`, `DOCUMENT_INVALID` or `LIMIT_EXCEEDED` as `render` does for the text, apart from the documented differences.
+
+What it does not cover, found by `render` only: geometry (`LAYOUT_IMPOSSIBLE`), the limits of the whole document (`maxPages`, `maxShapedCharacters`, the document's own `maxItems` charge), assets, and `INTERNAL`.
+
+Its bounds are its own, and each refuses (a text over one is never accepted), checked before the work they bound:
+
+| Bound | Value | Error |
+| --- | --- | --- |
+| UTF-16 code units of one paragraph, a page token counted as 3 | 16,384 | `LIMIT_EXCEEDED`, `{ limit: 'maxCheckLength', value: 16384 }` |
+| inlines of one paragraph | 4,096 | `LIMIT_EXCEEDED`, `{ limit: 'maxCheckInlines', value: 4096 }` |
+| fonts, fallback families, font bytes | as for `render`: 64, 8, `maxInputBytes` | as for `render` |
+| the copy of the paragraph | what `maxInputBytes` leaves after the fonts; a string used by several inlines counts at every use | `LIMIT_EXCEEDED`, `maxInputBytes` |
+
+`render` takes longer left-to-right texts, so a text over a cap can be drawn by a render and still be refused by the check. A check does no shaping and its work is linear in the text. Nothing yields inside one paragraph, so a check under way holds the event loop until it ends; `timeoutMs` stops it (with `TIMEOUT`), and an aborted `signal` is read before any work. A checker holds its parsed fonts until it is dropped, outside the bound of `rememberFonts`.
+
 ## Determinism
 
 The same document, options, fonts and assets, the same library version and the same resolved dependencies give the same bytes on every Node.js build, whether the render runs alone or next to others, and whatever was rendered before it in the same process: fonts kept across renders (see [render.md](render.md#fonts-kept-across-renders)) change the time a render takes, never its result. The renderer reads no clock for the output (the dates come from `meta.creationDate`), uses no random numbers and reads no environment.

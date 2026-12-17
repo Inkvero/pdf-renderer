@@ -5,8 +5,6 @@ import { RenderError } from '../errors.ts';
 import type { FontBook } from '../fonts.ts';
 import { multiply } from '../path.ts';
 import { qrRects } from '../qr.ts';
-import { bidiRuns, firstMissing } from '../text/bidi-runs.ts';
-import { checkRightToLeft, needsBidi, splitByFace } from '../text/faces.ts';
 import { breakLines, capOf, MAX_LINE } from '../text/lines.ts';
 import type { TextBound } from '../text/lines.ts';
 import type { Run } from '../text/lines.ts';
@@ -18,6 +16,8 @@ import { documentStyle, resolveStyle, spaceAfterOf, toPoints } from './style.ts'
 import type { ResolvedStyle } from './style.ts';
 import type { TokenReserve } from './page-tokens.ts';
 import { CELL_SLACK, extent, gridNaturalWidth, layoutGrid, layoutTable } from './table.ts';
+import { assertRunGlyphs, DIGITS, faceOf, runsOf, textRuns } from './text-verdict.ts';
+import type { TextBlock } from './text-verdict.ts';
 
 /**
  * A piece of a block that pagination places as a whole: a line of a paragraph, a table row, an image.
@@ -371,61 +371,8 @@ export const avoidBreak = (fragment: Pick<Fragment, 'breakBefore' | 'soft'>): vo
   delete fragment.soft;
 };
 
-type TextBlock = Extract<Block, { type: 'paragraph' | 'heading' }>;
-
-const DIGITS = '0123456789';
 /** The placeholder at the start of a page token run's text: any hyphen added at a break after it follows. */
 const PLACEHOLDER = /^[0-9]+/;
-
-const faceOf = (book: FontBook, style: ResolvedStyle) => book.face(style.font, style.weight, style.italic);
-
-/** The runs of a text block, text cleaned, each in its resolved style; `inlines` is the path of its inlines. */
-function runsOf(block: TextBlock, ctx: LayoutContext, inlines: string): Run[] {
-  const { book } = ctx;
-  const blockStyle = resolveStyle(ctx.style, block);
-  // With fallback fonts, the texts of one block are cut into at most `maxItems` pieces: nearly every piece
-  // becomes an item or more, so a block of more could not be drawn anyway, and the bound holds before the
-  // pieces are made, not after the lines are.
-  const { maxItems } = ctx.budget;
-  const pieceLimit = {
-    left: maxItems,
-    fail: () => new RenderError('LIMIT_EXCEEDED', `the document needs more than ${maxItems} items`, { limit: 'maxItems', value: maxItems }),
-  };
-  // A paragraph with right-to-left text is cut by its levels and scripts as well (see `bidiRuns`); every other
-  // paragraph as it always was.
-  const isToken = (inline: Inline): boolean => typeof inline === 'object' && !('text' in inline);
-  const texts = block.content.map((inline) => (typeof inline === 'string' ? book.cleanText(inline) : 'text' in inline ? book.cleanText(inline.text) : ''));
-  if (needsBidi(texts.join(''))) {
-    // The errors in this order: first a character refused by the rules of right-to-left text, then inline by inline
-    // its face and a character no font it may come from has (with a private-use character the font of its text does
-    // not map); a style change inside a word (`bidiRuns`) after these, and a private-use character that this font maps
-    // only when the lines are laid out.
-    checkRightToLeft(block.content.map((inline, i) => (isToken(inline) ? '000' : texts[i])).join(''), ctx.path, ctx.checkpoint);
-    const styled = block.content.map((inline, i): Run => {
-      const style = typeof inline === 'object' && 'text' in inline ? resolveStyle(ctx.style, block, inline) : blockStyle;
-      const run = { face: faceOf(book, style), size: style.size, color: style.color, features: style.features, lang: style.lang };
-      if (typeof inline === 'object' && !('text' in inline)) return { ...run, text: '', token: 'pageNumber' in inline ? 'pageNumber' : 'pageCount' };
-      const typed = { ...run, text: texts[i]! };
-      firstMissing([typed], [typed.text], book);
-      return typed;
-    });
-    return bidiRuns(styled, book, ctx.path, inlines, ctx.checkpoint, pieceLimit);
-  }
-  return block.content.flatMap((inline, i): Run[] => {
-    const style = typeof inline === 'object' && 'text' in inline ? resolveStyle(ctx.style, block, inline) : blockStyle;
-    const run = { face: faceOf(book, style), size: style.size, color: style.color, features: style.features, lang: style.lang };
-    // A page token is never cut: its digits are drawn in the face of the run.
-    if (typeof inline === 'object' && !('text' in inline)) return [{ ...run, text: '', token: 'pageNumber' in inline ? 'pageNumber' : 'pageCount' }];
-    const text = texts[i]!;
-    // Without fallback fonts the run is as it always was. With them, this is the one place a character
-    // gets the face it is drawn in.
-    if (book.chain(run.face).length === 1) return [{ ...run, text }];
-    const pieces = splitByFace(book, run.face, text, ctx.checkpoint, pieceLimit);
-    if (pieces.length === 0) return [{ ...run, text }];
-    // A piece in a fallback face keeps the face its style names for the line's metrics (`Run.styleFace`).
-    return pieces.map((piece) => (piece.face === run.face ? { ...run, ...piece } : { ...run, ...piece, styleFace: run.face }));
-  });
-}
 
 /**
  * One fragment per line. The second and the last line avoid a break before them (no single first line at
@@ -440,19 +387,17 @@ function runsOf(block: TextBlock, ctx: LayoutContext, inlines: string): Run[] {
 function layoutText(block: TextBlock, width: number, ctx: LayoutContext, inlines = `${ctx.path}.content`): Fragment[] {
   const { book } = ctx;
   const style = resolveStyle(ctx.style, block);
-  let runs = runsOf(block, ctx, inlines);
-  // Nothing visible: one empty line of the paragraph's line height.
-  if (runs.every((run) => !run.token && book.visibleText(run.text).trim() === '')) runs = [];
+  const { runs, face } = textRuns(block, ctx, inlines);
   const bound = ctx.textBound;
   /**
    * The error of a paragraph stopped for its height. A character without a glyph anywhere in it is reported
    * first, as it is when the whole paragraph is laid out before its height counts.
    */
   const missingGlyphFirst = (all: Run[], { fail }: { fail: () => Error }): Error => {
-    for (const run of all) book.assertGlyphs(run.face, run.token ? DIGITS : (run.shaping ? book.checkedText(run.text, run.shaping) : book.visibleText(run.text)).replace(/\n/g, ''));
+    assertRunGlyphs(all, book, ctx.checkpoint);
     return fail();
   };
-  const fallback = { face: faceOf(book, style), size: style.size };
+  const fallback = { face, size: style.size };
   const gap = ctx.leading === 'between' ? Math.max(0, toPoints(style.lineHeight, style.size) - fallback.face.capHeight(style.size)) : 0;
   const lines = breakLines(runs, width, {
     align: style.align,

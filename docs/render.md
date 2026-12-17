@@ -148,12 +148,102 @@ try {
 }
 ```
 
+## createTextChecker
+
+```ts
+createTextChecker(options: Omit<RenderOptions, 'assets'>): Promise<TextChecker>
+
+interface TextChecker {
+  check(
+    paragraph: Extract<Block, { type: 'paragraph' | 'heading' }>,
+    options: { style: DocumentNode['style']; lang: string; signal?: AbortSignal; timeoutMs?: number },
+  ): void;
+}
+```
+
+Tells whether `render` would refuse the text of one paragraph or heading, and with which error, without a document and without laying anything out: for example while a person types an answer into a form, to say at once that a character cannot be printed. Make a checker once from the fonts, then call `check` for every text. The fonts are read, hashed and parsed when the checker is made, with the same refusals as `render` for them (`fonts`, `fallbackFonts`, `limits` and `rememberFonts` are read as `render` reads them, and `signal` and `timeoutMs` bound the reading of the fonts; any other key, `assets` included, is refused). A call to `check` is a linear scan of the text with no shaping.
+
+`check` is synchronous. It returns when the text is accepted and throws a `RenderError` when it is not, the one `render` throws for the same text. It reports the first refusal only, as `render` does.
+
+| Argument | Description |
+| --- | --- |
+| `paragraph` | The whole paragraph or heading as the document will hold it: `{ type: 'paragraph', content }` or `{ type: 'heading', level, content }`, with the typed text in place and its inlines composed as in the document (see below). Any other block type is refused at `paragraph.type`. |
+| `style` | The document style, the `style` of the document (its `font` is required). A `lang` in it wins over `lang` below, as `style.lang` wins over `meta.lang` in a render. For a paragraph in a section with a language of its own, pass that language as `style.lang`: `{ ...documentStyle, lang: sectionLang }`, as a render applies the section's. |
+| `lang` | The document's language, `meta.lang`. |
+| `signal`, `timeoutMs` | As for `render`. Nothing yields inside one paragraph, so a check under way is stopped only by `timeoutMs`; an aborted signal is read before any work. For text you do not control, set `timeoutMs`: it bounds a check as it bounds a render. |
+
+### The promise
+
+For a paragraph checked with the same `style`, `lang`, fonts, fallback fonts (in the same order) and `maxItems` as the document that holds it, `check` throws exactly when `render` would refuse the document for that paragraph's text, with the same `code` and the same details:
+
+| Code | `details` that are the same |
+| --- | --- |
+| `MISSING_GLYPH` | `char`, `reason` (present or absent), and `font` or `path` |
+| `DOCUMENT_INVALID` | `path`; for a face that is not among the fonts, also `family`, `weight` and `italic` |
+| `LIMIT_EXCEEDED` | `limit` and `value` |
+
+Messages are not compared. This holds wherever the text stands: in a body paragraph or heading, a table or grid cell (fixed, fractional or `auto` columns), the label of a checkbox or of a `choices` item (pass the label as `{ type: 'paragraph', content: label }`), the four bands, and the content of sections, groups, boxes, `beside` and `placed` blocks. A page number or page count in the text is checked as `render` checks it, with its digits in the face of the text. One call covers every context, because every context lays text out through the same code.
+
+What the caller has to pass, because the verdict depends on it:
+
+- the whole paragraph, with its inlines composed as in the document. A character that a fallback font may not supply keeps its whole inline in the face of the inline, and the word styles of Hebrew and Arabic are checked across inlines;
+- a heading as a heading: its level sets the weight 700 or 600, and that face is looked up even when its inlines set another weight;
+- the document style (with the language of the section that holds the paragraph, if it has one, as its `lang`) and the document's `meta.lang`;
+- the same fonts, the fallback families in the same order, and the same `maxItems`, which also bounds the pieces a paragraph is cut into.
+
+Three points hold, and the tests hold them:
+
+1. Equivalence in both directions for what the check covers (below): when the check passes, a render of a document with that paragraph, the same fonts, style and language does not refuse it for its text, and when the check throws, `render` throws the same code and `char`. The differences listed below are the only exceptions.
+2. The fallback order is applied as in `render`, including characters that are never taken from a fallback (the default-ignorable ones) and characters drawn from a symbols fallback.
+3. The weight and the italic select the face as in `render`, from the document style and the paragraph as built.
+
+### What it does not cover
+
+The check covers a text's refusals on the path to the glyphs: `MISSING_GLYPH` (a character no font has, and a character the rules of right-to-left text do not accept, with a `reason`), and the `DOCUMENT_INVALID` and `LIMIT_EXCEEDED` refusals of that path (no face for the style, a style change inside a Hebrew or Arabic word, a malformed paragraph, the piece bound `maxItems`, and the bounds on isolates and embeddings, `maxBidiNesting` (16) and `maxBidiInitiators` (1,024)). The bound `maxBidiParagraphLength` is never reached by a check, because its own cap of 16,384 code units comes first. It does not cover geometry (`LAYOUT_IMPOSSIBLE`), the limits of the whole document (`maxPages`, `maxShapedCharacters`, the document's `maxItems` charge), assets, or `INTERNAL`.
+
+### Known differences
+
+These are documented, and a text that meets one is either refused by the check and accepted by `render`, or the other way round, or refused by both with other details:
+
+1. A hyphen added at a break. `render` adds U+002D at a hyphenation or soft-hyphen break; when the text face has no U+002D it refuses the document there, which depends on the width. The check accepts such a text unless it holds a hyphen itself. It needs `hyphenate: true` and a hyphenation language, or a soft hyphen, and a text face without U+002D (every Latin face has one; the case needs a subset or symbol face).
+2. The space at the end of a line, in a text face without U+0020. The check refuses a space that `render` never draws, before a newline or at the end of the text. At a soft wrap `render` checks the space in the face of the last run, so it can refuse where the check accepts.
+3. The order on one right-to-left line. `render` checks the runs of a line in visual order, the check in logical order. When two characters on one line are found only when glyphs are looked up (a private-use character the font maps, a mirrored character), both give the same code and `reason`, but `char` and `font` can differ.
+4. What the check leaves out. `render` may refuse first, or instead, with a refusal outside the check: a line of an `auto` column of more than 20,000 code units, a label without room, the document's `maxItems` charge.
+5. The caps. A text over 16,384 UTF-16 code units in all (a page token counts as 3) is refused with `LIMIT_EXCEEDED` and `{ limit: 'maxCheckLength', value: 16384 }`; one of more than 4,096 inlines with `{ limit: 'maxCheckInlines', value: 4096 }`. This holds whatever `render` does with the text.
+6. The path is relative. `details.path` of the check starts at the paragraph (`paragraph.content[2]`), where `render`'s starts at the block's place in the document. For a label, `render`'s path ends in `.label[n]` or `.items[i].label[n]`, and a refusal by a right-to-left rule names the block that owns the text. `details.font` is the same `family-weight-style` key in both.
+
+### Errors of the check itself
+
+| Code | When | `details` |
+| --- | --- | --- |
+| `DOCUMENT_INVALID` | An option, the `style` or the `lang` is not accepted (more than 8 fallback families included), or the paragraph is malformed. | `path`, starting at `options`, `paragraph`, `options.style` or `options.lang`; for more than 8 fallback families it is `options.fallbackFonts` |
+| `LIMIT_EXCEEDED` | A cap above, a limit on the fonts (`maxFonts`, `maxInputBytes`), or the input over what `maxInputBytes` leaves after the fonts. | `limit` and `value` |
+| `TIMEOUT`, `ABORTED` | Past `timeoutMs`, or the signal was aborted. | as for `render` |
+
+A checker holds the parsed fonts until it is dropped. They are outside the 16,000,000 bytes that `rememberFonts` keeps between renders, so many checkers with large fonts hold that much memory each.
+
+```ts
+const checker = await createTextChecker({ fonts, fallbackFonts: ['DejaVu Sans Mono'] });
+
+// The name field of a registration form, checked as it is typed.
+const answer = 'Ada Lovelace \u{1f600}';
+try {
+  checker.check({ type: 'paragraph', content: [answer] }, { style: documentStyle, lang: 'en' });
+  // In a section with its own language, pass that language in the style: { style: { ...documentStyle, lang: 'de' }, lang: 'en' }.
+} catch (error) {
+  if (error instanceof RenderError && error.code === 'MISSING_GLYPH') {
+    // error.details.char is 'U+1F600': no font the text may come from has it.
+  }
+}
+```
+
 ## Other exports
 
 - `checkAsset(data, options)` checks a PNG or SVG file as `render` checks an asset (see above).
+- `createTextChecker(options)` makes a checker that tells whether `render` would refuse the text of a paragraph or heading (see above).
 - `validateDocument(tree)` checks a document tree the way `render` does before layout, and returns it or throws `RenderError('DOCUMENT_INVALID', ...)` with the `path` of the first problem.
 - `version` is the version of the package, for example `'0.1.0'`.
 - `A4` and `mm(n)` are the A4 page size in points and a conversion from millimetres to points.
 - The builders (`heading`, `paragraph`, `table`, ...) and the types of the document tree are described in [document-tree.md](document-tree.md).
 
-The exported types are `RenderOptions`, `RenderResult`, `Limits`, `FontInput`, `RenderErrorCode`, `RefusedFeature` (the values of `details.feature`), `CharacterRefusal` (the values of `details.reason` of a `MISSING_GLYPH`) and, for the document tree, `DocumentNode`, `Block`, `Inline`, `PageSetup`, `Band`, `ParagraphStyle`, `TextStyle`, `Column`, `Inset`, `Size` and `AutoShrink`.
+The exported types are `RenderOptions`, `RenderResult`, `TextChecker`, `Limits`, `FontInput`, `RenderErrorCode`, `RefusedFeature` (the values of `details.feature`), `CharacterRefusal` (the values of `details.reason` of a `MISSING_GLYPH`) and, for the document tree, `DocumentNode`, `Block`, `Inline`, `PageSetup`, `Band`, `ParagraphStyle`, `TextStyle`, `Column`, `Inset`, `Size` and `AutoShrink`.

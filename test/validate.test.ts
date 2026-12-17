@@ -6,6 +6,7 @@ import { A4, mm, render, RenderError, validateDocument } from '../src/index.ts';
 import type { DocumentNode } from '../src/index.ts';
 import { checkPdf } from './support/checks.ts';
 import { basicFixture } from './support/fixtures.ts';
+import { checkTextInput, checkTree } from '../src/validate.ts';
 
 function base(): Record<string, any> {
   return {
@@ -434,5 +435,26 @@ describe('the accepted extremes', () => {
     const result = await render(doc, { fonts });
     expect(result.pageCount).toBe(1);
     await checkPdf(result.pdf);
+  });
+});
+
+describe('the checkpoint of a validation', () => {
+  it('stays with a validation while another one runs from inside its checkpoint', () => {
+    // A signal's `aborted` getter is read at every checkpoint, so a caller's code can render or check from inside
+    // one: the validation it starts has its own checkpoint, and the outer one keeps its own.
+    const { document } = basicFixture();
+    const nested: DocumentNode = { ...document, style: { ...document.style, features: ['kern', 'liga', 'tnum'] } };
+    const features = Array.from({ length: 10 }, () => 'tnum');
+    let outer = 0;
+    let inner = 0;
+    checkTextInput({ paragraph: { type: 'paragraph', content: [{ text: 'a', features }] }, options: { style: { font: 'Inter' }, lang: 'en' } }, () => {
+      outer += 1;
+      if (outer === 1) {
+        checkTree(nested, { checkpoint: () => (inner += 1) });
+        checkTextInput({ paragraph: { type: 'paragraph', content: [{ text: 'b', features: ['kern'] }] }, options: { style: { font: 'Inter' }, lang: 'en' } }, () => (inner += 1));
+      }
+    });
+    expect(outer).toBe(10);
+    expect(inner).toBeGreaterThanOrEqual(4);
   });
 });
