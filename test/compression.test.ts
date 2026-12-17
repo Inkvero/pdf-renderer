@@ -302,14 +302,15 @@ describe('a large image the writer embeds as it is', () => {
   };
 
   for (const kind of ['rgba', 'indexed'] as const) {
-    it(`keeps its bytes and stops at the first check past the time limit or after an abort (${kind})`, { timeout: 300_000 }, async () => {
+    it(`keeps its bytes and stops at the first check past the time limit or after an abort while the image is converted (${kind})`, { timeout: 300_000 }, async () => {
       const sample = largeImage(kind);
       // Counted, not timed: every checkpoint reads the signal once, and the clock once.
       const whole = countingSignal(Infinity);
       expect(pinnedHash(await render(sample.document, { ...sample.options, signal: whole.signal }).then((r) => r.pdf))).toBe(PINNED[kind]);
       const checks = whole.reads();
-      // The pixels are deflated in pieces of 64 KB, a check after each: 16 MB of them for 2,048 by 2,048 RGBA, 4 MB
-      // of indices.
+      // The checks of the whole render: those of the conversion of the PNG, which runs before the writer, and
+      // those of the writer, which deflates the pixels in pieces of 64 KB, a check after each. Most are the
+      // conversion's, so a third of them falls inside the conversion: that is the stop this test shows.
       expect(checks).toBeGreaterThan(kind === 'rgba' ? 256 : 64);
 
       // A limit a third of the way through the checks.
@@ -328,6 +329,64 @@ describe('a large image the writer embeds as it is', () => {
       const aborted = await render(sample.document, { ...sample.options, signal: abort.signal }).catch((e: unknown) => e);
       expect((aborted as RenderError).code).toBe('ABORTED');
       expect(abort.reads()).toBe(Math.ceil(checks / 3));
+    });
+  }
+
+  for (const kind of ['rgba', 'indexed'] as const) {
+    it(`stops at the first check past the time limit or after an abort while the writer embeds it (${kind})`, { timeout: 300_000 }, async () => {
+      const sample = largeImage(kind);
+      // The writer opens every image through this function of pdfkit, so the count when it is entered is the number
+      // of checks of the conversion, which runs before it. Called through, and put back in `finally`.
+      let count = () => 0;
+      let openedAt: number[] = [];
+      const original = PDFDocument.prototype.openImage;
+      const spy = vi.spyOn(PDFDocument.prototype, 'openImage').mockImplementation(function (this: unknown, ...args: Parameters<typeof original>) {
+        openedAt.push(count());
+        return original.apply(this as PDFDocument, args);
+      });
+      try {
+        const run = async (options: Record<string, unknown>, reads: () => number) => {
+          openedAt = [];
+          count = reads;
+          return render(sample.document, { ...sample.options, ...options }).catch((e: unknown) => e);
+        };
+
+        const whole = countingSignal(Infinity);
+        await run({ signal: whole.signal }, whole.reads);
+        expect(openedAt).toHaveLength(1);
+        const opened = openedAt[0]!;
+        const checks = whole.reads();
+        // Today: 1,044 of 1,301 checks before the image is opened and 257 after it for RGBA, 278 of 343 and 65 for
+        // indexed. Only the writer's pieces of 64 KB reach more than half of what they are now.
+        expect(checks - opened).toBeGreaterThan(kind === 'rgba' ? 128 : 32);
+        // Halfway into the writer's checks.
+        const stop = opened + Math.ceil((checks - opened) / 2);
+
+        const clock = countingClock();
+        let late: unknown;
+        let atStop = 0;
+        try {
+          late = await run({ timeoutMs: stop }, () => clock.reads());
+          atStop = clock.reads();
+        } finally {
+          clock.restore();
+        }
+        expect((late as RenderError).code).toBe('TIMEOUT');
+        // One read at the start, one at each check: the check that finds the limit passed is the last.
+        expect(atStop).toBe(stop + 2);
+        // The image had been opened, and by a read before the stop: the stop came from the embedding.
+        expect(openedAt).toHaveLength(1);
+        expect(openedAt[0]!).toBeLessThan(atStop);
+
+        const abort = countingSignal(stop);
+        const aborted = await run({ signal: abort.signal }, abort.reads);
+        expect((aborted as RenderError).code).toBe('ABORTED');
+        expect(abort.reads()).toBe(stop);
+        expect(openedAt).toEqual([opened]);
+        expect(opened).toBeLessThan(abort.reads());
+      } finally {
+        spy.mockRestore();
+      }
     });
   }
 });
