@@ -441,7 +441,7 @@ describe('the accepted extremes', () => {
 describe('the checkpoint of a validation', () => {
   it('stays with a validation while another one runs from inside its checkpoint', () => {
     // A signal's `aborted` getter is read at every checkpoint, so a caller's code can render or check from inside
-    // one: the validation it starts has its own checkpoint, and the outer one keeps its own for every entry left.
+    // one: the validation it starts has its own checkpoint, and the outer one keeps its own.
     const { document } = basicFixture();
     const nested: DocumentNode = { ...document, style: { ...document.style, features: ['kern', 'liga', 'tnum'] } };
     const features = Array.from({ length: 10 }, () => 'tnum');

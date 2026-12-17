@@ -205,9 +205,8 @@ export const firstMissing = (runs: Run[], texts: string[], book: FontBook): void
 };
 
 /**
- * The style of a run as it is drawn: two neighbours alike in all of it are one run. Runs of one inline, and inlines
- * that take the features of their style, share one `features` array, so the same array is equal without a look at
- * its entries: the entries are compared only for arrays of their own, which the input bytes bound.
+ * The style of a run as it is drawn: two neighbours alike in all of it are one run. `features` are alike when they are
+ * the same array or have the same entries in the same order.
  */
 const sameStyle = (a: Run, b: Run): boolean =>
   a.face === b.face &&

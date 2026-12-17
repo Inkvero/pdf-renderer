@@ -55,10 +55,9 @@ interface Enclosing {
 let reading = '';
 
 /**
- * The checkpoint of the validation under way, for the loops over a list that only the input's size bounds (the
- * entries of `features`); set by `checkTree` and `checkTextInput` for as long as they run, which is synchronous.
- * Each puts back the one it found, so a validation started from inside another (a signal's `aborted` getter that
- * renders or checks) leaves the outer one its own checkpoint.
+ * The checkpoint of the validation under way, set by `checkTree` and `checkTextInput` for as long as they run, which is
+ * synchronous. Each puts back the one it found, so a validation started from inside another (a signal's `aborted`
+ * getter that renders or checks) leaves the outer one its own checkpoint.
  */
 let tick: () => void = () => {};
 

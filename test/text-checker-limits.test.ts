@@ -279,10 +279,8 @@ describe('createTextChecker, time limit and signal', () => {
     expect(made.code).toBe('TIMEOUT');
   });
 
-  it('checks a Hebrew word of 4,096 inlines under a style with 100,000 features within 100 ms', async () => {
+  it('checks a Hebrew word of 4,096 inlines that share one style within 100 ms', async () => {
     const check = await createTextChecker({ fonts: [...inter, ...hebrew] });
-    // Every inline takes the style's one `features` array, and neighbouring runs are compared at each of the 4,095
-    // boundaries inside the word: a comparison entry by entry would cost 4,095 x 100,000 twice over.
     const style = { font: HEBREW, size: 10, features: Array.from({ length: 100_000 }, () => 'tnum') };
     const word = paragraph(Array.from({ length: 4_096 }, () => 'אבגד'));
     check.check(word, { style, lang: 'he' });
@@ -292,7 +290,7 @@ describe('createTextChecker, time limit and signal', () => {
       check.check(word, { style, lang: 'he' });
       best = Math.min(best, performance.now() - started);
     }
-    console.info(`a Hebrew word of 4,096 inlines, 100,000 features in the style: ${best.toFixed(2)} ms (best of 5)`);
+    console.info(`a Hebrew word of 4,096 inlines that share one style: ${best.toFixed(2)} ms (best of 5)`);
     expect(best).toBeLessThan(100);
   });
 });
