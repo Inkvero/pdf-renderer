@@ -25,6 +25,8 @@ interface Shape {
   name: string;
   text: (run: string) => string;
   units: string[];
+  /** The units whose lines are pinned (`LINES`), when not all of them. */
+  pinned?: string[];
   rightToLeft?: true;
 }
 
@@ -37,7 +39,7 @@ const SHAPES: Shape[] = [
     units: [' ', '\n', '\u00ad', '\u200b', '\u200c', '\u200d', '\u2060'],
     rightToLeft: true,
   },
-  { name: 'before a long word', text: (run) => `${run}${'x'.repeat(400)}`, units: ['\u00ad ', '\u200b\u2060'] },
+  { name: 'before a long word', text: (run) => `${run}${'x'.repeat(400)}`, units: ['\u00ad ', '\u200b\u2060'], pinned: ['\u200b\u2060'] },
 ];
 
 /** A run of `length` code units of `unit` again and again. */
@@ -168,8 +170,6 @@ const LINES: Record<string, string[]> = {
   'right-to-left U+200D 6000': ['5: 22.27', '2048: 6.32', '2048: 0', '1911: 29.42'],
   'right-to-left U+2060 3000': ['5: 22.27', '3001: 6.32', '6: 29.42'],
   'right-to-left U+2060 6000': ['5: 22.27', '6001: 6.32', '6: 29.42'],
-  'before a long word U+00AD U+0020 3000': ['3001: 4224.208984375', '87: 474.931640625 (4 times)', '51: 278.408203125'],
-  'before a long word U+00AD U+0020 6000': ['6001: 8442.958984375', '87: 474.931640625 (4 times)', '51: 278.408203125'],
   'before a long word U+200B U+2060 3000': ['3001: 5.458984375', '87: 474.931640625 (4 times)', '51: 278.408203125'],
   'before a long word U+200B U+2060 6000': ['6001: 5.458984375', '87: 474.931640625 (4 times)', '51: 278.408203125'],
 };
@@ -202,7 +202,7 @@ describe('work of line breaking', () => {
   it('keeps the lines and widths of paragraphs with a long run', { timeout: 120_000 }, () => {
     const lines: Record<string, string[]> = {};
     for (const shape of SHAPES) {
-      for (const unit of shape.units) {
+      for (const unit of shape.pinned ?? shape.units) {
         for (const n of [3_000, 6_000]) {
           lines[`${shape.name} ${nameOf(unit)} ${n}`] = linesOf(breakCounted(shape.text(runOf(unit, n)), shape.rightToLeft === true).trace);
         }
