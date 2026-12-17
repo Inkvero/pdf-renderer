@@ -1,5 +1,13 @@
 # @inkvero/pdf-renderer
 
+## 0.19.0
+
+### Minor Changes
+
+- 37ba4ea: A line end in a text now starts a new line whichever character wrote it: besides the newline (`\n`) and the carriage return with newline (`\r\n`), a carriage return alone (`\r`), a vertical tab (U+000B), a form feed (U+000C), U+0085, the line separator U+2028 and the paragraph separator U+2029. Before, a carriage return, a vertical tab and a form feed were removed, so the two words around one joined, on the page and in every reader of the tag tree; U+0085, U+2028 and U+2029 failed the render with `MISSING_GLYPH`, unless a font mapped them, and then the character was drawn, and left in the text read back where the font of the text itself mapped it. They are now all laid out, drawn and read back exactly as a newline, and a form feed starts a line, not a page.
+  
+  Documents that hold one of these characters other than in `\r\n` change their layout: they have more lines, and perhaps more pages, and a `keep`, a band, a placed block or a page limit that the added lines no longer fit may now fail a render that succeeded. A text with something visible that ends in one of them gets an empty last line, as one that ends in a newline does. `\r\n` is still one line end, also where the carriage return ends one inline and the newline starts the next; any other pair is two, so `\r\r\n` and `\n\r` give two line ends, and a carriage return, a zero-width space and a newline give two as well. A document that holds none of these characters is written byte for byte as before, and its errors are unchanged. See `docs/document-tree.md`.
+
 ## 0.18.3
 
 ### Patch Changes
