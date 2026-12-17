@@ -38,7 +38,7 @@ export function runsOf(block: TextBlock, ctx: TextContext, inlines: string): Run
   // A paragraph with right-to-left text is cut by its levels and scripts as well (see `bidiRuns`); every other
   // paragraph as it always was.
   const isToken = (inline: Inline): boolean => typeof inline === 'object' && !('text' in inline);
-  const texts = block.content.map((inline) => (typeof inline === 'string' ? book.cleanText(inline) : 'text' in inline ? book.cleanText(inline.text) : ''));
+  const texts = book.cleanTexts(block.content.map((inline) => (typeof inline === 'string' ? inline : 'text' in inline ? inline.text : null)));
   if (needsBidi(texts.join(''))) {
     // The errors in this order: first a character refused by the rules of right-to-left text, then inline by inline
     // its face and a character no font it may come from has (with a private-use character the font of its text does
