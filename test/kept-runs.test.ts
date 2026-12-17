@@ -170,7 +170,7 @@ describe('the writer never draws a kept run for another size or another fallback
 
   it('looks a run up for the face and size of the text it draws, and draws only what was kept for those', async () => {
     const { book, laidOut, lookups, pdf } = await pipeline(sized);
-    const drawn = new Set(textItems(laidOut).map((item) => keyOf(item.face, item.size, item.features, item.text, item.script)));
+    const drawn = new Set(textItems(laidOut).map((item) => keyOf(item.face, item.size, book.ownFeatures(item.face, item.features), item.text, item.script)));
     const sizes = new Set(textItems(laidOut).map((item) => item.size));
     const faces = new Set(textItems(laidOut).filter((item) => item.text.includes('☐')).map((item) => item.face.key));
     expect([...sizes].sort()).toEqual([10, 14]);
@@ -189,9 +189,10 @@ describe('the writer never draws a kept run for another size or another fallback
     // Runs were used at both sizes, in Inter and in the fallback face.
     expect(new Set(found.map((l) => l.size))).toEqual(new Set([10, 14]));
     expect(new Set(found.map((l) => l.face.key))).toEqual(new Set(['Inter-400-normal', 'Inter-700-normal', 'Mono-400-normal']));
+    // A text is drawn with only the features its face has: `tnum` in Inter, none in the fallback face.
     // The run for a text at 10 pt is not the one for the same text at 14 pt, and the one for the fallback face is its own.
     const at = (size: number, face: string, value: string): Lookup['run'] =>
-      found.find((l) => l.size === size && l.face.key === face && l.text === value && l.features.includes('tnum'))?.run;
+      found.find((l) => l.size === size && l.face.key === face && l.text === value && l.features.includes('tnum') === face.startsWith('Inter'))?.run;
     const interText = textItems(laidOut).find((item) => item.face.key === 'Inter-400-normal' && item.features.includes('tnum'))!.text;
     expect(at(10, 'Inter-400-normal', interText)).toBeDefined();
     expect(at(14, 'Inter-400-normal', interText)).toBeDefined();

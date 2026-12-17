@@ -1,5 +1,11 @@
 # @inkvero/pdf-renderer
 
+## 0.18.1
+
+### Patch Changes
+
+- 4589e69: Rendering text with OpenType features no longer does work for features the font does not have.
+
 ## 0.18.0
 
 ### Minor Changes
