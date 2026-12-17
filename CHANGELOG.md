@@ -1,5 +1,11 @@
 # @inkvero/pdf-renderer
 
+## 0.18.3
+
+### Patch Changes
+
+- 0bf821b: Line breaking takes less time on some texts.
+
 ## 0.18.2
 
 ### Patch Changes
