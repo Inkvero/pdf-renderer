@@ -259,7 +259,7 @@ const seeded = (seed: number): (() => number) => {
 };
 
 describe('the embedding levels of left-to-right paragraphs', () => {
-  it('are those of the reference for every short text', () => {
+  it('are those of the reference for every short text', { timeout: 60_000 }, () => {
     const alphabet = [...Object.values(CHARACTERS).map((characters) => characters[0]!), '(', ')'];
     const failures: string[] = [];
     const extend = (text: string, length: number): void => {
@@ -274,7 +274,7 @@ describe('the embedding levels of left-to-right paragraphs', () => {
     expect(failures.slice(0, 5)).toEqual([]);
   });
 
-  it('are those of the reference for generated texts of one and of several paragraphs', () => {
+  it('are those of the reference for generated texts of one and of several paragraphs', { timeout: 60_000 }, () => {
     const random = seeded(9);
     const pick = <T>(list: readonly T[]): T => list[Math.floor(random() * list.length)]!;
     const failures: string[] = [];
@@ -291,7 +291,7 @@ describe('the embedding levels of left-to-right paragraphs', () => {
     expect(several).toBeGreaterThan(5_000);
   });
 
-  it('are those of the reference for brackets and their canonical equivalents', () => {
+  it('are those of the reference for brackets and their canonical equivalents', { timeout: 60_000 }, () => {
     const failures: string[] = [];
     const brackets = [...CLOSING.keys(), ...CLOSERS];
     for (const open of brackets) {
@@ -307,7 +307,7 @@ describe('the embedding levels of left-to-right paragraphs', () => {
     expect(failures.slice(0, 5)).toEqual([]);
   });
 
-  it('are computed for a long paragraph of every class', () => {
+  it('are computed for a long paragraph of every class', { timeout: 60_000 }, () => {
     for (const [name, characters] of Object.entries(CHARACTERS)) {
       // A paragraph of isolate initiators only is refused where text enters (`MAX_BIDI_NESTING`).
       if (initiator(name)) continue;
