@@ -1,3 +1,4 @@
+// Modified for @inkvero/pdf-renderer: how the rules W2, N0 and L1 are computed (see README.md).
 import {
   BN_LIKE_TYPES,
   getBidiCharType,
@@ -356,18 +357,15 @@ export function getEmbeddingLevels (string, baseDirection) {
       // W2. Search backward from each instance of a European number until the first strong type (R, L, AL, or sos)
       // is found. If an AL is found, change the type of the European number to Arabic number.
       if (charTypeCounts.get(TYPE_EN)) {
-        for (let si = 0; si < seqIndices.length; si++) {
+        for (let si = 0, prevStrongType = sosType; si < seqIndices.length; si++) {
           const i = seqIndices[si]
-          if (charTypes[i] & TYPE_EN) {
-            for (let sj = si - 1; sj >= -1; sj--) {
-              const prevCharType = sj === -1 ? sosType : charTypes[seqIndices[sj]]
-              if (prevCharType & STRONG_TYPES) {
-                if (prevCharType === TYPE_AL) {
-                  changeCharType(i, TYPE_AN)
-                }
-                break
-              }
+          const type = charTypes[i]
+          if (type & TYPE_EN) {
+            if (prevStrongType === TYPE_AL) {
+              changeCharType(i, TYPE_AN)
             }
+          } else if (type & STRONG_TYPES) {
+            prevStrongType = type
           }
         }
       }
@@ -482,18 +480,19 @@ export function getEmbeddingLevels (string, baseDirection) {
               // Opening bracket
               if (openingToClosingBracket(char) !== null) {
                 if (openerStack.length < 63) {
-                  openerStack.push({ char, seqIndex: si })
+                  openerStack.push({ char, seqIndex: si, canonicalClose: openingToClosingBracket(getCanonicalBracket(char)) })
                 } else {
                   break
                 }
               }
               // Closing bracket
               else if ((oppositeBracket = closingToOpeningBracket(char)) !== null) {
+                const canonicalOpen = closingToOpeningBracket(getCanonicalBracket(char))
                 for (let stackIdx = openerStack.length - 1; stackIdx >= 0; stackIdx--) {
                   const stackChar = openerStack[stackIdx].char
                   if (stackChar === oppositeBracket ||
-                    stackChar === closingToOpeningBracket(getCanonicalBracket(char)) ||
-                    openingToClosingBracket(getCanonicalBracket(stackChar)) === char
+                    stackChar === canonicalOpen ||
+                    openerStack[stackIdx].canonicalClose === char
                   ) {
                     bracketPairs.push([openerStack[stackIdx].seqIndex, si])
                     openerStack.length = stackIdx //pop the matching bracket and all following
@@ -608,6 +607,7 @@ export function getEmbeddingLevels (string, baseDirection) {
 
     // === 3.3.6 Resolving Implicit Levels ===
 
+    let lastReset = paragraph.start - 1 // the last index for which L1 below is done
     for (let i = paragraph.start; i <= paragraph.end; i++) {
       const level = embedLevels[i]
       const type = charTypes[i]
@@ -637,9 +637,10 @@ export function getEmbeddingLevels (string, baseDirection) {
       // isolate formatting characters preceding them or the end of the paragraph, to the paragraph level.
       // NOTE: this will also need to be applied to each individual line ending after line wrapping occurs.
       if (i === paragraph.end || getBidiCharType(string[i]) & (TYPE_S | TYPE_B)) {
-        for (let j = i; j >= 0 && (getBidiCharType(string[j]) & TRAILING_TYPES); j--) {
+        for (let j = i; j > lastReset && (getBidiCharType(string[j]) & TRAILING_TYPES); j--) {
           embedLevels[j] = paragraph.level
         }
+        lastReset = i
       }
     }
   }

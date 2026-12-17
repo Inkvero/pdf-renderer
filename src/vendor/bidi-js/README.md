@@ -10,7 +10,8 @@ Taken from the npm package `bidi-js@1.1.0`
 `sha512-fX1Onk0tdVPC7obPWB5EbJ1z7NVhLq4m2xZLq2YXBkxzMXIGRpNMU88n0EPgWseKl12J7zXs7qrDxPK4sRs2fg==`, SHA-256 of the
 `.tgz` `8a89fce4e2b00c5141929ecde8336e955901e8fa2c7f01c6b5c9732639dd4175`).
 
-Copied unchanged, byte for byte, from the package's `src/` directory and its root:
+Copied byte for byte from the package's `src/` directory and its root, and unchanged except for
+`embeddingLevels.js` (see below). The hashes are those of the files in the package:
 
 | File | SHA-256 |
 | --- | --- |
@@ -26,7 +27,19 @@ Copied unchanged, byte for byte, from the package's `src/` directory and its roo
 | `util/parseCharacterMap.js` | `c9cbba2103272afe4b810e9cf0e14e9eb24580ae1279ea47947e382962b6400a` |
 | `LICENSE.txt` (from the package root) | `49d4d143fed599deb502a0fe6e02f49832f87e9a3a4cd0502e469596d50faa6d` |
 
+`embeddingLevels.js` is modified for this library. As it is here, its SHA-256 is
+`03f526a57f463e19ec3c6c81cf47a9ad8ac6c777417fe197390e0adb66e44442`. A line at its top says that it is modified, and
+three rules are written differently in it, with the same levels for the base direction `ltr`, the only one this
+library uses:
+
+- Rule W2: one forward pass carries the last strong type, as the file does for rule W7.
+- Rule N0: the canonical forms of a bracket are looked up where the bracket is read, not where it is compared.
+- Rule L1: the levels before a separator are reset back to the separator before it, or to the start of the
+  paragraph.
+
+`test/bidi-levels.test.ts` compares the levels with a plain reference of the rules, for that direction.
+
 Written for this library: this README and `index.d.ts` (the types of the two functions used). The copied files
-are not linted (`.oxlintrc.json` ignores this directory) and are not changed; a fix from upstream is applied by
-copying the files of a new release, and the tests of the Unicode conformance files
-(`test/bidi-conformance.test.ts`) prove it.
+are not linted (`.oxlintrc.json` ignores this directory). A new release of bidi-js is applied by copying its files
+and making the three changes to `embeddingLevels.js` again; the tests of the Unicode conformance files
+(`test/bidi-conformance.test.ts`) and `test/bidi-levels.test.ts` prove the result.
