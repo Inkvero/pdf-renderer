@@ -1,5 +1,11 @@
 # @inkvero/pdf-renderer
 
+## 0.18.2
+
+### Patch Changes
+
+- 2a65ab8: Simplify how the order of right-to-left text is computed. The output does not change.
+
 ## 0.18.1
 
 ### Patch Changes
