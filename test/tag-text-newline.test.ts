@@ -364,6 +364,42 @@ describe('a newline followed by nothing drawn', () => {
   });
 });
 
+describe('a newline followed only by a no-break space or a zero width no-break space', () => {
+  // Both are white space for this rule, so they add no space after the newline. Pinned from version 0.16.1,
+  // where a newline added nothing to the tag text: the bytes stay those.
+  const BEFORE: Record<string, string> = {
+    'a paragraph': '1336f18f75b0cc87142ae7c51a1ce2130dee082909a048152e7158bd6933772a',
+    'a heading': '33066b7cf16bfa33db079954f274dd946382fafa7bc21cf6a8af69d653dfa2a6',
+    'a table cell': 'b86f96dbfe28448dda1e027315e1e8110d3e43584fcc54a4cc2057731ebc65e7',
+    'a footer band': 'ea265af7429753aa1a728c71bc79a636be184b7f3cdc40cd1b76652f48e783d6',
+    'a no-break space after spaces and newlines': '6b07d03c1cf8a28ca7998f54a39bad0c768aa2d779da70baed0e629053a0135d',
+    'a zero width no-break space': 'acb8c0f5093be6f8cb83554be35640d633061b9df40cac4b3121f9e01d16225d',
+  };
+  const cell = (inl: Inline[]): Block[] => [table({ columns: [{ fr: 1 }, { fr: 1 }], header: [[paragraph(['One']), paragraph(['Two'])]], rows: [[paragraph(inl), paragraph(['Cell'])]] })];
+  const CASES: [string, DocumentNode][] = [
+    ['a paragraph', documentOf([paragraph(['Door 3.\n\u00a0'])])],
+    ['a heading', documentOf([heading(1, ['Door 3.\n\u00a0'])])],
+    ['a table cell', documentOf(cell(['Door 3.\n\u00a0']))],
+    ['a footer band', documentOf([paragraph(['Body.'])], { footer: { content: [paragraph(['Door 3.\n\u00a0'])] } })],
+    ['a no-break space after spaces and newlines', documentOf([paragraph(['Door 3.\n \u00a0\n'])])],
+    ['a zero width no-break space', documentOf([paragraph(['Door 3.\n\ufeff'])])],
+  ];
+  it('keeps its bytes, in a paragraph, a heading, a table cell and a footer', async () => {
+    for (const [name, document] of CASES) {
+      const { pdf } = await render(document, { fonts });
+      expect(pinnedHash(pdf), name).toBe(BEFORE[name]);
+    }
+  });
+
+  it.each([
+    ['a no-break space', '\u00a0'],
+    ['a zero width no-break space', '\ufeff'],
+  ])('does not end the line with a space when only %s follows', (_name, tail) => {
+    const items = laidOut(documentOf([paragraph([`Door 3.\n${tail}`])]));
+    expect(items.map((item) => [item.text, item.end])).toEqual([['Door 3.', undefined], [tail, undefined]]);
+  });
+});
+
 describe('a newline followed only by direction marks, spaces and newlines', () => {
   // Pinned from version 0.16.0. LRO and RLO are left out: they are refused there and here alike.
   const BEFORE: Record<string, string> = {
