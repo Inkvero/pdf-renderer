@@ -3,8 +3,8 @@
 
 // Test faces made at run time from the fonts in `test/fonts`: the same outlines with other vertical metrics
 // (hhea ascent and descent, OS/2 cap height), with the cap height left out, with a character dropped from the
-// character map, or with a character mapped to a glyph of advance 0. Only the table entries named are changed;
-// the result is a complete font that the renderer reads like any other.
+// character map, or with a character mapped to the glyph of another or to a glyph of advance 0. Only the table
+// entries named are changed; the result is a complete font that the renderer reads like any other.
 
 import * as fontkit from "fontkit";
 import type { Font } from "fontkit";
@@ -17,6 +17,8 @@ export interface Scaling {
   cap?: number | "none";
   /** Characters taken out of the character map. */
   drop?: string[];
+  /** Characters added to the character map, each with the glyph of the character it names. */
+  add?: Record<string, string>;
   /** Maps U+007F to a glyph of advance 0 (the glyph of U+2713, whose advance is set to 0). */
   zeroDel?: boolean;
 }
@@ -156,11 +158,13 @@ export const scaledFont = (
     }
   }
 
-  if (scaling.drop?.length || scaling.zeroDel) {
+  if (scaling.drop?.length || scaling.add || scaling.zeroDel) {
     const map = new Map<number, number>();
     for (const point of extras.characterSet)
       map.set(point, parsed.glyphForCodePoint(point).id);
     for (const ch of scaling.drop ?? []) map.delete(ch.codePointAt(0)!);
+    for (const [ch, like] of Object.entries(scaling.add ?? {}))
+      map.set(ch.codePointAt(0)!, parsed.glyphForCodePoint(like.codePointAt(0)!).id);
     if (scaling.zeroDel) {
       const glyph = parsed.glyphForCodePoint(0x2713).id;
       if (glyph === 0)

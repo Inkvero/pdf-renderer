@@ -91,12 +91,6 @@ export const DIRECTION_CHARACTER: RegExp = /[\u200e\u200f\u061c\u202a-\u202c\u20
 /** Any of `NEVER_DRAWN`: text without one is visible as it stands. */
 const NEVER_DRAWN_CHAR = new RegExp(`[${[...NEVER_DRAWN].map((codePoint) => `\\u{${codePoint.toString(16)}}`).join('')}]`, 'u');
 /**
- * The variation selectors U+FE0E and U+FE0F (text and emoji presentation), which pasted text often has after
- * a symbol: `cleanText` removes them, so text with them is laid out, drawn and read back exactly as without
- * them. Only these two; the other variation selectors are characters like any other.
- */
-const PRESENTATION_SELECTOR = /[\ufe0e\ufe0f]/;
-/**
  * The private-use characters, as the Unicode standard names them: U+E000 to U+F8FF and planes 15 and 16 but
  * for their last two code points, which are noncharacters. Exactly these three ranges.
  */
@@ -113,9 +107,50 @@ const PRIVATE_USE: readonly (readonly [number, number])[] = [
 const isPrivateUse = (codePoint: number): boolean =>
   // Most text is below the first range: one comparison for it.
   codePoint >= 0xe000 && PRIVATE_USE.some(([from, to]) => codePoint >= from && codePoint <= to);
-/** Tab, carriage return or another control character below U+0020 except newline: what `cleanText` changes. */
-// oxlint-disable-next-line no-control-regex -- control characters are exactly what it looks for
-const CONTROL_CHAR = /[\u0000-\u0009\u000b-\u001f]/;
+/**
+ * The characters besides a newline that end a line: those after which the Unicode line breaking algorithm
+ * (UAX #14) always breaks. They are vertical tab, form feed, carriage return (with a newline directly after it,
+ * the two are one line end), next line, and the line and paragraph separators. Exactly these six; `cleanText`
+ * makes a newline of each, so that nothing after it has to know them.
+ */
+const isLineEnd = (unit: number): boolean => (unit >= 0x0b && unit <= 0x0d) || unit === 0x85 || unit === 0x2028 || unit === 0x2029;
+/**
+ * What `cleanText` removes: the control characters below U+0020 but tab and the line ends, and the variation
+ * selectors U+FE0E and U+FE0F (text and emoji presentation), which pasted text often has after a symbol, so text
+ * with them is laid out, drawn and read back exactly as without them. Only these two; the other variation
+ * selectors are characters like any other.
+ */
+const isRemoved = (unit: number): boolean => unit <= 0x08 || (unit >= 0x0e && unit <= 0x1f) || unit === 0xfe0e || unit === 0xfe0f;
+/** Any character that `cleanText` changes: text without one is clean as it stands. */
+// oxlint-disable-next-line no-control-regex, no-misleading-character-class -- single code points, control characters and variation selectors among them
+const NOT_CLEAN = /[\u0000-\u0009\u000b-\u001f\u0085\u2028\u2029\ufe0e\ufe0f]/;
+
+/** `text` as `FontBook.cleanText` gives it; a carriage return at its end goes where `newlineFollows`. */
+function cleanUnits(text: string, newlineFollows: boolean): string {
+  const pieces: string[] = [];
+  const piece = new Uint16Array(Math.min(text.length, 8192));
+  let length = 0;
+  // Whether the last unit kept was a carriage return: it is written with what follows it.
+  let afterReturn = false;
+  const put = (unit: number): void => {
+    if (length === piece.length) {
+      pieces.push(String.fromCharCode(...piece));
+      length = 0;
+    }
+    piece[length] = unit;
+    length += 1;
+  };
+  for (let i = 0; i < text.length; i += 1) {
+    const unit = text.charCodeAt(i);
+    if (isRemoved(unit)) continue;
+    if (afterReturn && unit !== 0x0a) put(0x0a);
+    afterReturn = unit === 0x0d;
+    if (!afterReturn) put(unit === 0x09 ? 0x20 : isLineEnd(unit) ? 0x0a : unit);
+  }
+  if (afterReturn && !newlineFollows) put(0x0a);
+  pieces.push(String.fromCharCode(...piece.subarray(0, length)));
+  return pieces.join('');
+}
 
 /**
  * The most characters (UTF-16 code units of visible text) handed to the shaper in one call. Shaping takes
@@ -802,18 +837,37 @@ export class FontBook {
 
 
   /**
-   * Tab becomes a space, carriage returns and other control characters are removed, newlines stay; the
-   * variation selectors U+FE0E and U+FE0F are removed. Every text is cleaned before it is laid out.
+   * Every line end (`isLineEnd`) becomes a newline, tab becomes a space, and other control characters and the
+   * variation selectors U+FE0E and U+FE0F are removed. Every text is cleaned before it is laid out; cleaning it
+   * again changes nothing.
    */
   cleanText(text: string): string {
-    if (!CONTROL_CHAR.test(text) && !PRESENTATION_SELECTOR.test(text)) return text;
-    let out = '';
-    for (const ch of text) {
-      if (ch === '\t') out += ' ';
-      else if (ch === '\ufe0e' || ch === '\ufe0f') continue;
-      else if (ch === '\n' || ch >= ' ') out += ch;
+    return this.cleanTexts([text])[0]!;
+  }
+
+  /**
+   * The texts of one paragraph, each cleaned as `cleanText` cleans it; null stands for a page token and gives an
+   * empty text. A carriage return that ends one text and a newline that starts the next are one line end, as they
+   * are inside one text, also with empty texts or removed characters between them, but not with a page token
+   * between them. The newline stays in its own text and the carriage return goes, so each text is cut into runs as
+   * if the carriage return had not been written. Read from the last text to the first, to know what follows each.
+   */
+  cleanTexts(texts: readonly (string | null)[]): string[] {
+    const cleaned = new Array<string>(texts.length).fill('');
+    let newlineFollows = false;
+    for (let i = texts.length - 1; i >= 0; i -= 1) {
+      const text = texts[i] as string | null;
+      if (text === null) {
+        newlineFollows = false;
+        continue;
+      }
+      cleaned[i] = NOT_CLEAN.test(text) ? cleanUnits(text, newlineFollows) : text;
+      // Its first character that is kept; a text without one is as if it were not there.
+      let first = 0;
+      while (first < text.length && isRemoved(text.charCodeAt(first))) first += 1;
+      if (first < text.length) newlineFollows = text.charCodeAt(first) === 0x0a;
     }
-    return out;
+    return cleaned;
   }
 
   /**

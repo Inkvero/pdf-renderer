@@ -108,7 +108,7 @@ describe('FontBook', () => {
   it('removes the variation selectors U+FE0E and U+FE0F when it cleans text, and no other character', () => {
     expect(book.cleanText('\u2611\ufe0f erledigt \u26a0\ufe0e\ufe0f')).toBe('\u2611 erledigt \u26a0');
     expect(book.cleanText('\ufe0f\ufe0e')).toBe('');
-    expect(book.cleanText('a\ufe0f\tb\r\u00ad\ufe0e\u200d')).toBe('a b\u00ad\u200d');
+    expect(book.cleanText('a\ufe0f\tb\r\u00ad\ufe0e\u200d')).toBe('a b\n\u00ad\u200d');
     // Other variation selectors, a Mongolian one and the ignorable characters stay, as before.
     for (const ch of ['\ufe00', '\ufe0d', '\u{e0100}', '\u{e01ef}', '\u180b', '\u200e', '\ufeff', '\u034f']) {
       expect(book.cleanText(`a${ch}b`)).toBe(`a${ch}b`);
@@ -120,6 +120,74 @@ describe('FontBook', () => {
   it('cleans text', () => {
     expect(book.cleanText('a\tb\r\nc')).toBe('a b\nc');
     expect(book.cleanText('a\u0000b\u0007c\u001Fd')).toBe('abcd');
+  });
+
+  it('cleans every kind of line end to one newline', () => {
+    for (const end of ['\n', '\r', '\r\n', '\u000b', '\u000c', '\u0085', '\u2028', '\u2029']) {
+      const label = JSON.stringify(end);
+      expect(book.cleanText(`a${end}b`), label).toBe('a\nb');
+      expect(book.cleanText(`${end}a${end}`), label).toBe('\na\n');
+      expect(book.cleanText(`a${end}${end}b`), label).toBe('a\n\nb');
+      expect(book.cleanText(end), label).toBe('\n');
+    }
+    // Only a carriage return directly before a newline is one line end with it.
+    expect(book.cleanText('a\r\r\nb')).toBe('a\n\nb');
+    expect(book.cleanText('a\n\rb')).toBe('a\n\nb');
+    expect(book.cleanText('a\r\u200b\nb')).toBe('a\n\u200b\nb');
+    expect(book.cleanText('a\r\t\nb')).toBe('a\n \nb');
+    expect(book.cleanText('a\r\u000b\u2028\nb')).toBe('a\n\n\n\nb');
+    // Characters that are removed do not stand between the two.
+    for (const removed of ['\ufe0e', '\ufe0f', '\u0000', '\u001f\ufe0f']) expect(book.cleanText(`a\r${removed}\nb`)).toBe('a\nb');
+  });
+
+  it('removes or keeps every other control character as before', () => {
+    const lineEnds = new Set([0x0a, 0x0b, 0x0c, 0x0d, 0x85]);
+    for (let code = 0; code <= 0x9f; code += 1) {
+      if (lineEnds.has(code) || (code >= 0x20 && code < 0x7f)) continue;
+      const ch = String.fromCharCode(code);
+      const want = code === 0x09 ? 'a b' : code < 0x20 ? 'ab' : `a${ch}b`;
+      expect(book.cleanText(`a${ch}b`), code.toString(16)).toBe(want);
+    }
+    for (const ch of ['\u2027', '\u202a', '\u00a0', '\u3000', '\ud800']) expect(book.cleanText(`a${ch}b`)).toBe(`a${ch}b`);
+  });
+
+  it('leaves text it has cleaned as it is', () => {
+    const text = book.cleanText('\r\na\r\r\n\tb\u0085\u2028\ufe0fc\u0001\u2029\u000b\u000cd\r');
+    expect(text).toBe('\na\n\n b\n\nc\n\n\nd\n');
+    expect(book.cleanText(text)).toBe(text);
+  });
+
+  it('cleans a long text as it cleans a short one', () => {
+    for (const length of [8190, 8191, 8192, 8193, 16384, 16385, 20000]) {
+      const letters = 'abcdefghij'.repeat(Math.ceil(length / 10)).slice(0, length);
+      for (const [end, clean] of [['\r', '\n'], ['\r\n', '\n'], ['\u2028', '\n'], ['\t', ' '], ['\ufe0f', '']] as const) {
+        // Compared as a boolean: a failure would print two long texts.
+        expect(book.cleanText(`${letters}${end}${letters}`) === `${letters}${clean}${letters}`, `${length} ${JSON.stringify(end)}`).toBe(true);
+        expect(book.cleanText(`${end}${letters}`) === `${clean}${letters}`, `${length} ${JSON.stringify(end)} first`).toBe(true);
+      }
+    }
+  });
+
+  it('takes a carriage return and the newline that starts the next text as one line end', () => {
+    const clean = (...texts: (string | null)[]): string[] => book.cleanTexts(texts);
+    expect(clean()).toEqual([]);
+    expect(clean('a\r', '\nb')).toEqual(['a', '\nb']);
+    expect(clean('a', '\r', '\n', 'b')).toEqual(['a', '', '\n', 'b']);
+    expect(clean('a\r', '', '\ufe0f\u0000', '\nb')).toEqual(['a', '', '', '\nb']);
+    expect(clean('a\r', '\n', '\nb')).toEqual(['a', '\n', '\nb']);
+    expect(clean('a\r', '\ufe0f\n\r', '\nb')).toEqual(['a', '\n', '\nb']);
+    // Two line ends: a second carriage return, another line end, or anything that is not removed between the two.
+    expect(clean('a\r', '\r\nb')).toEqual(['a\n', '\nb']);
+    expect(clean('a\r', '\r', '\nb')).toEqual(['a\n', '', '\nb']);
+    expect(clean('a\r', '\u000b', '\nb')).toEqual(['a\n', '\n', '\nb']);
+    expect(clean('a\r', 'b', '\nc')).toEqual(['a\n', 'b', '\nc']);
+    expect(clean('a\r', '\t', '\nb')).toEqual(['a\n', ' ', '\nb']);
+    expect(clean('a\r', '\u200b', '\nb')).toEqual(['a\n', '\u200b', '\nb']);
+    expect(clean('a\r', null, '\nb')).toEqual(['a\n', '', '\nb']);
+    expect(clean('a\n', '\nb')).toEqual(['a\n', '\nb']);
+    expect(clean('a\u2028', '\nb')).toEqual(['a\n', '\nb']);
+    expect(clean('a\r', 'b')).toEqual(['a\n', 'b']);
+    expect(clean('a\r')).toEqual(['a\n']);
   });
 
   it('refuses faces that were not registered, never substituting', () => {

@@ -120,9 +120,9 @@ const readable = async (document: DocumentNode, renderFonts: FontInput[] = fonts
 };
 
 describe('a newline read through the tag tree', () => {
-  it('reads a space between the lines in every block that holds text, for LF and CRLF', async ({ skip }) => {
+  it('reads a space between the lines in every block that holds text, for every kind of line end', async ({ skip }) => {
     for (const [name, make] of Object.entries(CONTAINERS)) {
-      for (const newline of ['\n', '\r\n']) {
+      for (const newline of ['\n', '\r\n', '\r', '\u000b', '\u000c', '\u0085', '\u2028', '\u2029']) {
         const result = await readable(documentOf(make([`Door 3.${newline}Please ring`])));
         if (!result) skip('poppler is not installed');
         const label = `${name} ${JSON.stringify(newline)}`;

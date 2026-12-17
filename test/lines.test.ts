@@ -315,7 +315,14 @@ describe('breakLines', () => {
 
   it('cleans text itself and removes invisible characters from the output', () => {
     const lines = lay([run('a\tb\r​c')], 200);
-    expect(textOf(lines[0]!)).toBe('a bc');
+    expect(lines.map(textOf)).toEqual(['a b', 'c']);
+  });
+
+  it('starts a new line at every kind of line end, as at a newline', () => {
+    const laid = (end: string): unknown[] =>
+      lay([run('a b\nc\n\nd\n'.replaceAll('\n', end))], 200).map((line) => [textOf(line), line.width, line.height, line.end]);
+    expect(laid('\n').map((line) => (line as unknown[])[0])).toEqual(['a b', 'c', '', 'd', '']);
+    for (const end of ['\r', '\r\n', '\u000b', '\u000c', '\u0085', '\u2028', '\u2029']) expect(laid(end), JSON.stringify(end)).toEqual(laid('\n'));
   });
 });
 

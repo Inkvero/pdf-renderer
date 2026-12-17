@@ -488,10 +488,10 @@ const CLASSES: ClassDef[] = [
   { name: 'cyrillic', make: (c) => ({ atoms: [pick(c.r, ['Привет', 'мир', 'Заказ'])] }), good: latin },
   { name: 'hebrew', make: (c) => ({ atoms: [pick(c.r, HE), ...(chance(c.r, 0.3) ? [pick(c.r, ['\u05e9\u05b8\u05c1\u05dc\u05d5\u05b9\u05dd', '\u05d1\u05b0\u05bc\u05e8\u05b5\u05d0\u05e9\u05b4\u05c1\u05d9\u05ea', '\u05d0\u05f3'])] : [])] }), good: (c) => c.family.script === 'hebrew' || (c.set.name !== 'F4' && withFallbacks(c)), rtl: true },
   { name: 'arabic', make: (c) => ({ atoms: [pick(c.r, AR), ...(chance(c.r, 0.3) ? ['\u0661\u0662\u0663'] : [])] }), good: withFallbacks, rtl: true },
-  { name: 'controlsRemoved', make: (c) => ({ attach: pick(c.r, ['\u0001', '\u0008', '\u000b', '\u001f', '\r', '\t', '\ufe0e', '\ufe0f', '\u0000']) }), good: () => true },
+  { name: 'controlsRemoved', make: (c) => ({ attach: pick(c.r, ['\u0001', '\u0008', '\u000e', '\u001f', '\u001c', '\t', '\ufe0e', '\ufe0f', '\u0000']) }), good: () => true },
   { name: 'neverDrawn', make: (c) => ({ attach: pick(c.r, ['\u00ad', '\u200b', '\u200c', '\u200d', '\u2060']) }), good: () => true },
   { name: 'digitsTokens', make: (c) => ({ atoms: pick(c.r, [['Page ', NUMBER, ' of ', COUNT], ['No.12', NUMBER], [NUMBER, '3'], ['p.', NUMBER, '/', COUNT]] as Atom[][]) }), good: latin },
-  { name: 'newlines', make: (c) => ({ attach: pick(c.r, ['\n', '\n\n', ' \n', '\n ']) }), good: () => true },
+  { name: 'newlines', make: (c) => ({ attach: pick(c.r, ['\n', '\n\n', ' \n', '\n ', '\r', '\r\n', '\u000b', '\u000c', '\u0085', '\u2028', '\u2029']) }), good: () => true },
   { name: 'softHyphens', make: (c) => ({ atoms: [pick(c.r, SOFT_WORDS)] }), good: latin },
   { name: 'longWords', make: (c) => ({ atoms: [pick(c.r, LONG_WORDS)] }), good: latin },
   { name: 'mirrored', make: (c) => ({ atoms: [pick(c.r, ['(\u05d0)', '[\u05d1] <\u05d2>', '«\u05e9\u05dc\u05d5\u05dd»', '(a) [b]', '{x}'])] }), good: (c) => latin(c) && withFallbacks(c) },
@@ -520,7 +520,7 @@ const CLASSES: ClassDef[] = [
   { name: 'unassigned', make: (c) => ({ attach: pick(c.r, ['\u0378', '\u0fff', '\u{e0080}', '\u2fe0', '\u{323af}']) }), good: () => false },
   { name: 'noncharacters', make: (c) => ({ attach: pick(c.r, ['\ufffe', '\uffff', '\u{1fffe}', '\u{10ffff}', '\ufdef']) }), good: () => false },
   { name: 'loneSurrogates', make: (c) => ({ attach: pick(c.r, ['\ud800', '\udc00', '\udbff', '\ud83d']) }), good: () => false },
-  { name: 'controlsKept', make: (c) => ({ attach: pick(c.r, ['\u007f', '\u0080', '\u009f', '\u0085']) }), good: () => false },
+  { name: 'controlsKept', make: (c) => ({ attach: pick(c.r, ['\u007f', '\u0080', '\u009f', '\u0084']) }), good: () => false },
   { name: 'feff', make: () => ({ attach: '\ufeff' }), good: () => false },
   // The fixed bounds of the right-to-left path: isolates nested too deep, and too many opened.
   {
