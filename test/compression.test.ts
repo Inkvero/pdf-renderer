@@ -8,9 +8,11 @@
 import { createHash } from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
 import zlib from 'node:zlib';
+import { Deflate, Z_NO_FLUSH } from 'pako';
 import PDFDocument from 'pdfkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render } from '../src/index.ts';
+import { PIECE_BYTES } from '../src/deflate.ts';
 import { DeflatingDocument } from '../src/pdfkit-document.ts';
 import { RenderError } from '../src/index.ts';
 import { compress, SLICE_BYTES } from '../src/png-convert.ts';
@@ -302,14 +304,16 @@ describe('a large image the writer embeds as it is', () => {
   };
 
   for (const kind of ['rgba', 'indexed'] as const) {
-    it(`keeps its bytes and stops at the first check past the time limit or after an abort (${kind})`, { timeout: 300_000 }, async () => {
+    it(`keeps its bytes and stops at the first check past the time limit or after an abort while the PNG is read, before the writer starts (${kind})`, { timeout: 300_000 }, async () => {
       const sample = largeImage(kind);
       // Counted, not timed: every checkpoint reads the signal once, and the clock once.
       const whole = countingSignal(Infinity);
       expect(pinnedHash(await render(sample.document, { ...sample.options, signal: whole.signal }).then((r) => r.pdf))).toBe(PINNED[kind]);
       const checks = whole.reads();
-      // The pixels are deflated in pieces of 64 KB, a check after each: 16 MB of them for 2,048 by 2,048 RGBA, 4 MB
-      // of indices.
+      // The checks of the whole render: mostly those of reading and checking the PNG's data, which run before the
+      // writer starts (a few come from the fonts, the tree, the assets and the layout), and those of the writer, which
+      // deflates the pixels in pieces, a check after each. Most are from before the writer, so a third of them falls
+      // there: that is the stop this test shows.
       expect(checks).toBeGreaterThan(kind === 'rgba' ? 256 : 64);
 
       // A limit a third of the way through the checks.
@@ -328,6 +332,107 @@ describe('a large image the writer embeds as it is', () => {
       const aborted = await render(sample.document, { ...sample.options, signal: abort.signal }).catch((e: unknown) => e);
       expect((aborted as RenderError).code).toBe('ABORTED');
       expect(abort.reads()).toBe(Math.ceil(checks / 3));
+    });
+  }
+
+  for (const kind of ['rgba', 'indexed'] as const) {
+    it(`stops at the first check past the time limit or after an abort while the writer embeds it (${kind})`, { timeout: 300_000 }, async () => {
+      const sample = largeImage(kind);
+      // The docs give the size of a piece: 64 KB. The counts below follow the constant, so it is pinned here.
+      expect(PIECE_BYTES).toBe(64 * 1024);
+      // The pieces the writer deflates the pixels in: the colour (3 bytes a pixel) and the alpha (1 byte) of an RGBA
+      // image, only the alpha of an indexed one. The sample is 2,048 by 2,048. Each buffer is cut into whole pieces and
+      // a shorter last one, if any is left.
+      const pixels = 2048 * 2048;
+      const cut = (bytes: number): number[] => [
+        ...Array.from({ length: Math.floor(bytes / PIECE_BYTES) }, () => PIECE_BYTES),
+        ...(bytes % PIECE_BYTES ? [bytes % PIECE_BYTES] : []),
+      ];
+      const sizes = [...(kind === 'rgba' ? cut(pixels * 3) : []), ...cut(pixels)];
+      const pieces = sizes.length;
+
+      // What is counted, by the reads of the signal or the clock of the run in hand. `openedAt`: the count when pdfkit
+      // opens an image, which every image the writer embeds goes through. `pushedAt` and `pushedBytes`: the count at, and
+      // the length of, each piece pushed to the deflate without a flush: every other push of the library finishes or
+      // flushes, so these are the pieces and nothing else.
+      let count = () => 0;
+      let openedAt: number[] = [];
+      let pushedAt: number[] = [];
+      let pushedBytes: number[] = [];
+      const original = PDFDocument.prototype.openImage;
+      const opening = vi.spyOn(PDFDocument.prototype, 'openImage').mockImplementation(function (this: unknown, ...args: Parameters<typeof original>) {
+        openedAt.push(count());
+        return original.apply(this as PDFDocument, args);
+      });
+      const originalPush = Deflate.prototype.push;
+      const pushing = vi.spyOn(Deflate.prototype, 'push').mockImplementation(function (this: Deflate, data: Parameters<typeof originalPush>[0], mode?: Parameters<typeof originalPush>[1]) {
+        if (mode === Z_NO_FLUSH || mode === false) {
+          pushedAt.push(count());
+          pushedBytes.push((data as Uint8Array).byteLength);
+        }
+        return originalPush.call(this, data, mode);
+      });
+      try {
+        const run = async (options: Record<string, unknown>, reads: () => number) => {
+          openedAt = [];
+          pushedAt = [];
+          pushedBytes = [];
+          count = reads;
+          return render(sample.document, { ...sample.options, ...options }).catch((e: unknown) => e);
+        };
+        /**
+         * Every piece is pushed at the check after the one before it: none skipped, none put off until later. And each
+         * is as long as it should be, so that the data is deflated in the pieces and not at the end.
+         */
+        const oneCheckAfterAnother = (): void => {
+          expect(openedAt).toHaveLength(1);
+          const first = pushedAt.slice(0, pieces);
+          expect(first).toEqual(Array.from({ length: first.length }, (_, k) => openedAt[0]! + k));
+          expect(pushedBytes).toEqual(sizes.slice(0, pushedBytes.length));
+        };
+
+        const whole = countingSignal(Infinity);
+        await run({ signal: whole.signal }, whole.reads);
+        const opened = openedAt[0]!;
+        expect(pushedAt).toHaveLength(pieces);
+        oneCheckAfterAnother();
+        // Together they are the bytes deflated.
+        expect(pushedBytes.reduce((a, b) => a + b, 0)).toBe(kind === 'rgba' ? pixels * 4 : pixels);
+        // Halfway into the pieces: the check after piece `stop - opened` is read `stop`.
+        const stop = opened + Math.ceil(pieces / 2);
+        expect(whole.reads()).toBeGreaterThanOrEqual(opened + pieces);
+
+        const clock = countingClock();
+        let late: unknown;
+        let atStop = 0;
+        try {
+          late = await run({ timeoutMs: stop }, () => clock.reads());
+          atStop = clock.reads();
+        } finally {
+          clock.restore();
+        }
+        expect((late as RenderError).code).toBe('TIMEOUT');
+        expect((late as RenderError).details).toEqual({ timeoutMs: stop });
+        // One read at the start, one at each check: the check that finds the limit passed is the last.
+        expect(atStop).toBe(stop + 2);
+        // The deflate had been given exactly the pieces whose check had passed, and the one after which the limit was
+        // found passed: it stopped within a piece, inside the embedding.
+        oneCheckAfterAnother();
+        expect(pushedAt).toHaveLength(atStop - openedAt[0]!);
+        expect(pushedAt.length).toBeLessThan(pieces);
+
+        const abort = countingSignal(stop);
+        const aborted = await run({ signal: abort.signal }, abort.reads);
+        expect((aborted as RenderError).code).toBe('ABORTED');
+        expect(abort.reads()).toBe(stop);
+        oneCheckAfterAnother();
+        expect(openedAt).toEqual([opened]);
+        expect(pushedAt).toHaveLength(stop - opened);
+        expect(pushedAt.length).toBeLessThan(pieces);
+      } finally {
+        pushing.mockRestore();
+        opening.mockRestore();
+      }
     });
   }
 });
