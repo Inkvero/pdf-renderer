@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { RenderError } from './errors.ts';
+import { copiesOfLength, sameBytes } from './font-key.ts';
 import { MAX_FALLBACK_FONTS } from './fonts.ts';
 import type { FontInput } from './fonts.ts';
 
@@ -43,7 +44,8 @@ export interface AssetInput {
 
 /**
  * Everything a render takes from the caller's options, each field read exactly once, with private copies
- * of all font and asset bytes. Nothing in it is an object of the caller's, except the signal.
+ * of all font and asset bytes (for a font, possibly the equal copy an earlier render made; see `fontBytes`).
+ * Nothing in it is an object of the caller's, except the signal.
  */
 export interface OptionsSnapshot {
   signal: AbortSignal | undefined;
@@ -95,11 +97,21 @@ const builtIn = (name: string | symbol): PropertyDescriptor => Object.getOwnProp
 const kindOf = builtIn(Symbol.toStringTag).get! as (this: unknown) => string | undefined;
 const lengthOf = builtIn('byteLength').get! as (this: unknown) => number;
 const copyInto = builtIn('set').value as (this: Uint8Array, source: unknown) => void;
+const bufferOf = builtIn('buffer').get! as (this: unknown) => ArrayBufferLike;
+const offsetOf = builtIn('byteOffset').get! as (this: unknown) => number;
 
 /** Running total of font and asset bytes against `maxInputBytes`. */
 interface ByteBudget {
   used: number;
   max: number;
+}
+
+/** Counts `length` bytes against the budget, before anything is copied. */
+function count(budget: ByteBudget, length: number): void {
+  budget.used += length;
+  if (budget.used > budget.max) {
+    throw new RenderError('LIMIT_EXCEEDED', `the input is larger than ${budget.max} bytes`, { limit: 'maxInputBytes', value: budget.max });
+  }
 }
 
 /**
@@ -110,10 +122,7 @@ interface ByteBudget {
 function copyBytes(value: unknown, budget: ByteBudget, path: string): Uint8Array | undefined {
   if (kindOf.call(value) !== 'Uint8Array') return undefined;
   const length = lengthOf.call(value);
-  budget.used += length;
-  if (budget.used > budget.max) {
-    throw new RenderError('LIMIT_EXCEEDED', `the input is larger than ${budget.max} bytes`, { limit: 'maxInputBytes', value: budget.max });
-  }
+  count(budget, length);
   const copy = new Uint8Array(length);
   try {
     copyInto.call(copy, value);
@@ -122,6 +131,65 @@ function copyBytes(value: unknown, budget: ByteBudget, path: string): Uint8Array
   }
   if (lengthOf.call(value) !== length) throw invalid(path, 'changed while it was read');
   return copy;
+}
+
+/** The bytes of the font files are compared in pieces of this many bytes. */
+const COMPARED_PIECE = 65_536;
+
+/**
+ * The bytes of a font file as `copyBytes` gives them, with the same checks in the same order, but taken from a
+ * private copy that an earlier render hashed (`copiesOfLength`) when the bytes are equal, so that the file is
+ * neither copied nor hashed again. The caller's array is read once, piece by piece, each piece copied before it
+ * is compared: the result holds exactly the bytes read, as a copy would. When no kept copy is equal, the bytes
+ * read so far and the rest of the array make a new copy. A kept copy is never written. Each copy goes to one
+ * font of a render at most (`taken`): two fonts of one file each get an array of their own, as with `copyBytes`,
+ * since the writer tells the fonts it draws apart by their arrays.
+ */
+function fontBytes(value: unknown, budget: ByteBudget, path: string, taken: Set<Uint8Array>): Uint8Array | undefined {
+  if (kindOf.call(value) !== 'Uint8Array') return undefined;
+  const length = lengthOf.call(value);
+  let candidates = length > 0 ? copiesOfLength(length).filter((copy) => !taken.has(copy)) : [];
+  if (candidates.length === 0) return copyBytes(value, budget, path);
+  count(budget, length);
+  const changed = (): RenderError => invalid(path, 'changed while it was read');
+  // Views of the caller's memory made with the built-in accessors, so that no code of the caller runs.
+  const view = (from: number, size: number): Uint8Array => {
+    try {
+      return new Uint8Array(bufferOf.call(value), offsetOf.call(value) + from, size);
+    } catch {
+      throw changed();
+    }
+  };
+  const piece = new Uint8Array(Math.min(length, COMPARED_PIECE));
+  for (let at = 0; at < length; at += piece.length) {
+    const size = Math.min(piece.length, length - at);
+    const read = size === piece.length ? piece : piece.subarray(0, size);
+    try {
+      copyInto.call(read, view(at, size));
+    } catch {
+      throw changed();
+    }
+    const equal = candidates.filter((candidate) => sameBytes(read, candidate.subarray(at, at + size)));
+    if (equal.length === 0) {
+      // The bytes before this piece were read equal to every candidate left; the rest is read once, as a copy.
+      const copy = new Uint8Array(length);
+      copy.set(candidates[0]!.subarray(0, at));
+      copy.set(read, at);
+      if (at + size < length) {
+        try {
+          copyInto.call(copy.subarray(at + size), view(at + size, length - at - size));
+        } catch {
+          throw changed();
+        }
+      }
+      if (lengthOf.call(value) !== length) throw changed();
+      return copy;
+    }
+    candidates = equal;
+  }
+  if (lengthOf.call(value) !== length) throw changed();
+  taken.add(candidates[0]!);
+  return candidates[0];
 }
 
 /**
@@ -188,6 +256,7 @@ function readFonts(value: unknown, budget: ByteBudget): FontInput[] {
   if (length > MAX_FONTS) throw tooMany('maxFonts', MAX_FONTS);
   if (!Number.isInteger(length)) throw invalid('options.fonts', 'must be a list of fonts');
   const fonts: FontInput[] = [];
+  const taken = new Set<Uint8Array>();
   for (let i = 0; i < length; i += 1) {
     const path = `options.fonts[${i}]`;
     const entry = read(path, () => {
@@ -202,7 +271,7 @@ function readFonts(value: unknown, budget: ByteBudget): FontInput[] {
     if (weight !== 400 && weight !== 600 && weight !== 700) throw invalid(`${path}.weight`, 'must be 400, 600 or 700');
     const style = read(`${path}.style`, () => entry.style);
     if (style !== 'normal' && style !== 'italic') throw invalid(`${path}.style`, 'must be "normal" or "italic"');
-    const data = read(`${path}.data`, () => copyBytes(entry.data, budget, `${path}.data`));
+    const data = read(`${path}.data`, () => fontBytes(entry.data, budget, `${path}.data`, taken));
     if (data === undefined) throw invalid(`${path}.data`, 'must be a Uint8Array');
     fonts.push({ family, weight, style, data });
   }
