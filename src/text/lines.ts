@@ -271,19 +271,22 @@ export function breakLinesTraced(runs: Run[], maxWidth: number, opts: BreakOptio
     return span !== undefined && span.run.token !== undefined && span.start < pos;
   };
 
+  /**
+   * For each position, where the content of the text before it ends: just after the last code unit before it that is
+   * content, or 0 when there is none. Spaces, newlines and characters that are never drawn are not content, except
+   * that in a paragraph with right-to-left text a joiner or non-joiner is: at a line's end it stays with its word, as
+   * it gives the letter before it its form.
+   */
+  const contentStop = new Int32Array(all.length + 1);
+  for (let i = 0; i < all.length; i += 1) {
+    if ((i & 1023) === 0) checkpoint();
+    const ch = all[i]!;
+    const trailing = (ch === ' ' || ch === '\n' || book.visibleText(ch) === '') && !(typed !== undefined && (ch === '\u200d' || ch === '\u200c'));
+    contentStop[i + 1] = trailing ? contentStop[i]! : i + 1;
+  }
+
   /** End of the content in [start, end): trailing spaces, newlines and invisible characters removed. */
-  const contentEnd = (start: number, end: number): number => {
-    let stop = end;
-    while (stop > start) {
-      const ch = all[stop - 1]!;
-      if (ch !== ' ' && ch !== '\n' && book.visibleText(ch) !== '') break;
-      // In a paragraph with right-to-left text a joiner or non-joiner at a line's end stays with its word: it gives
-      // the letter before it its form.
-      if (typed !== undefined && (ch === '\u200d' || ch === '\u200c')) break;
-      stop -= 1;
-    }
-    return stop;
-  };
+  const contentEnd = (start: number, end: number): number => (end <= start ? end : Math.max(start, contentStop[end]!));
 
   /**
    * For each position, whether a hyphen added there would be drawn in a face that has none: the hyphen
