@@ -14,6 +14,7 @@ import { parsePath } from './path.ts';
 import type { PathCommand } from './path.ts';
 import { DeflatingDocument } from './pdfkit-document.ts';
 import type { NeutralScript } from './text/neutral-script.ts';
+import { FontFeatures } from './text/features.ts';
 import { shapeRun } from './text/shape.ts';
 import { Transparency } from './transparency.ts';
 import type { Writer, WriterMeta } from './writer.ts';
@@ -468,6 +469,8 @@ interface Shared {
   checkpoint: () => void;
   /** Reuses pdfkit's layout of a drawn text and shapes runs of right-to-left paragraphs (see `LayoutMemory`). */
   layouts: LayoutMemory;
+  /** What the font each text is drawn in has of its features (see `drawnFeatures`). */
+  features: FontFeatures;
   /** Whether the memory is in use for text without a shaping. */
   remember: boolean;
   /** See `PdfkitWriter`'s `observe`. */
@@ -494,6 +497,16 @@ const drawGroup = (doc: PDFDocument, shared: Shared, group: GroupShape): void =>
   );
 };
 
+/**
+ * The features the item is drawn with: those of its style that the font pdfkit draws it in has. That font is the
+ * item's own, whose tags the layout has read, or the one pdfkit opened for another face (see `isOwnFont`).
+ */
+const drawnFeatures = (doc: PDFDocument, shared: Shared, item: Extract<Item, { kind: 'text' }>): string[] => {
+  const font = (doc as unknown as { _font?: Partial<LayoutFont> | null })._font;
+  const other = typeof font?.font?.layout === 'function' && !isOwnFont(font, item.face);
+  return shared.features.of(other ? font.font! : (item.face._font as Font), item.features);
+};
+
 const draw = (doc: PDFDocument, shared: Shared, item: Item | Shape): void => {
   switch (item.kind) {
     case 'text':
@@ -504,7 +517,8 @@ const draw = (doc: PDFDocument, shared: Shared, item: Item | Shape): void => {
         shared.layouts.install(doc, item.shaping, item.script, item);
         shared.layouts.last = undefined;
       } else if (shared.remember) shared.layouts.install(doc, undefined, undefined, item);
-      doc.text(item.text, item.x, item.baseline, { lineBreak: false, features: item.features, baseline: 'alphabetic' });
+      const features = drawnFeatures(doc, shared, item);
+      doc.text(item.text, item.x, item.baseline, { lineBreak: false, features, baseline: 'alphabetic' });
       // The shaped run must have come through the wrapper: pdfkit laying the text out by another way would draw
       // other glyphs than were measured.
       if ((item.shaping || item.script) && shared.layouts.last === undefined) {
@@ -518,9 +532,9 @@ const draw = (doc: PDFDocument, shared: Shared, item: Item | Shape): void => {
       // tag tree has it between the lines. It is drawn by itself, to the right of the run: as a part of the run's text it
       // would be shaped with it, and in a right-to-left run be put first and move the line.
       if (item.end === 'space') {
-        const width = doc.widthOfString(item.text, { features: item.features });
+        const width = doc.widthOfString(item.text, { features });
         shared.layouts.plain();
-        doc.text(' ', item.x + width, item.baseline, { lineBreak: false, features: item.features, baseline: 'alphabetic' });
+        doc.text(' ', item.x + width, item.baseline, { lineBreak: false, features, baseline: 'alphabetic' });
       }
       shared.layouts.plain();
       return;
@@ -602,6 +616,7 @@ export class PdfkitWriter implements Writer {
   private readonly reuseLayouts: boolean;
   private readonly observe: ((text: string, glyphs: number[], width: number) => void) | undefined;
   private readonly runs: KeptRuns | undefined;
+  private readonly features: FontFeatures;
 
   /**
    * `maxGradientStops`, `maxGradients` and `maxPathSegments`: the gradient stops, the gradients and the
@@ -609,7 +624,8 @@ export class PdfkitWriter implements Writer {
    * `LIMIT_EXCEEDED`. `guard`: checked for every item and structure element, and given a chance to pause
    * after every page. `reuseLayouts: false` switches the layout memory off (see `LayoutMemory`), for tests.
    * `runs`: the runs the layout kept for the texts it measured, drawn instead of shaping those texts again (see
-   * `LayoutMemory`); the font book of the render that laid the document out.
+   * `LayoutMemory`); the font book of the render that laid the document out. `features`: what that book
+   * found each font to have of the features of the texts.
    */
   constructor(
     options: {
@@ -621,6 +637,7 @@ export class PdfkitWriter implements Writer {
       /** Called with the text, the glyph ids and the width in points of every run drawn with a shaping, for tests. */
       observe?: (text: string, glyphs: number[], width: number) => void;
       runs?: KeptRuns;
+      features?: FontFeatures;
     } = {},
   ) {
     this.maxGradientStops = options.maxGradientStops ?? Infinity;
@@ -630,6 +647,7 @@ export class PdfkitWriter implements Writer {
     this.reuseLayouts = options.reuseLayouts ?? true;
     this.observe = options.observe;
     this.runs = options.runs;
+    this.features = options.features ?? new FontFeatures(options.guard?.checkpoint);
   }
 
   async write(laidOut: LaidOut, meta: WriterMeta): Promise<Uint8Array> {
@@ -732,7 +750,7 @@ export class PdfkitWriter implements Writer {
     try {
       for (const page of laidOut.pages) {
         doc.addPage({ size: [page.width, page.height], margin: 0 });
-        const shared: Shared = { images, gradients: new Map(), budget, checkpoint, layouts, remember: this.reuseLayouts, observe: this.observe, transparency };
+        const shared: Shared = { images, gradients: new Map(), budget, checkpoint, layouts, features: this.features, remember: this.reuseLayouts, observe: this.observe, transparency };
         for (const group of groupByRef(page.items)) {
           const ref = group[0]!;
           if (readsTyped(ref)) {

@@ -33,6 +33,7 @@ export type Item =
       face: Face;
       size: number;
       color: string;
+      /** As the text's style has them; `measure` and the writer take those the font has (see `FontFeatures`). */
       features: string[];
       /** Set on a run that shows the page number or count; the text is a placeholder until pagination. */
       token?: 'pageNumber' | 'pageCount';

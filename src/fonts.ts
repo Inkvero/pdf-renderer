@@ -5,6 +5,7 @@ import * as fontkit from 'fontkit';
 import type { Font, Glyph, GlyphRun } from 'fontkit';
 import { refuseCharacter, RenderError } from './errors.ts';
 import { fontKey } from './font-key.ts';
+import { FontFeatures } from './text/features.ts';
 import type { NeutralScript } from './text/neutral-script.ts';
 import { shapeRun } from './text/shape.ts';
 
@@ -402,6 +403,7 @@ export const fontMemory: FontMemory = new FontMemory();
 export interface FontBookOptions {
   /** Parsed fonts kept across renders; without it, every font is read from its bytes. */
   memory?: FontMemory;
+  /** Called before each font is read and while the features of a text are looked up (`ownFeatures`); may throw to stop. */
   checkpoint?: () => void;
   /**
    * The bound on remembered text, replaced for tests.
@@ -458,6 +460,8 @@ export class FontBook {
   #recent = new Map<string, number>();
   #older = new Map<string, number>();
   readonly #faceIds = new Map<Face, number>();
+  /** What the fonts of this render have of the features of its texts, shared with the writer. @internal */
+  readonly features: FontFeatures;
   /** Code units of the keys held in `#recent`. */
   #remembered = 0;
   readonly #maxRemembered: number;
@@ -484,8 +488,8 @@ export class FontBook {
   /** Set once a run did not fit under `#maxKept` (or it is 0): from then on nothing is kept or held. */
   #full: boolean;
 
-  /** `checkpoint` is called before each font is read, and may throw to stop. */
   constructor(fonts: FontInput[], options: FontBookOptions = {}) {
+    this.features = new FontFeatures(options.checkpoint);
     this.#maxRemembered = options.remember ?? MAX_REMEMBERED;
     this.#maxShaped = options.maxShapedCharacters ?? Infinity;
     this.#maxKept = options.maxKeptGlyphs ?? MAX_KEPT_GLYPHS;
@@ -571,17 +575,37 @@ export class FontBook {
   }
 
   /**
+   * The entries of `features` that the font of `face` has (see `FontFeatures`): what a text in the face is shaped with
+   * and remembered by. `length`: the characters of a text about to be shaped. In a font no features were looked up in
+   * so far they are held against `maxShapedCharacters` here; in any other `measure` does it, since the width may be
+   * remembered.
+   */
+  ownFeatures(face: Face, features: readonly string[], length = 0): string[] {
+    const font = face._font as Font;
+    if (features.length > 0 && !this.features.knows(font) && this.#shaped + length > this.#maxShaped) throw this.#tooMuchShaped();
+    return this.features.of(font, features);
+  }
+
+  #tooMuchShaped(): RenderError {
+    return new RenderError('LIMIT_EXCEEDED', `the render needs to shape more than ${this.#maxShaped} characters`, {
+      limit: 'maxShapedCharacters',
+      value: this.#maxShaped,
+    });
+  }
+
+  /**
    * The glyphs of a piece of a paragraph with right-to-left text, shaped with its explicit script and
    * direction, in the order they are drawn.
    */
   shape(face: Face, text: string, features: string[], shaping: Shaping): ShapedRun {
-    return shapeRun(face._font as Font, this.drawnText(text, shaping), features, shaping);
+    return shapeRun(face._font as Font, this.drawnText(text, shaping), this.ownFeatures(face, features), shaping);
   }
 
   /**
-   * Advance width in points, with kerning and standard ligatures; `features` are extra OpenType tags. With
-   * `shaping`, the piece is shaped with that script and direction (see `shape`). Without it, `script` shapes a
-   * piece that has no script of its own with the script of the text around it (`Run.script`).
+   * Advance width in points, with kerning and standard ligatures; `features` are extra OpenType tags, of which only
+   * those the font has count (`ownFeatures`). With `shaping`, the piece is shaped with that script and direction (see
+   * `shape`). Without it, `script` shapes a piece that has no script of its own with the script of the text around it
+   * (`Run.script`).
    */
   measure(face: Face, text: string, size: number, features: string[] = [], shaping?: Shaping, script?: NeutralScript): number {
     const visible = shaping ? this.drawnText(text, shaping) : this.visibleText(text);
@@ -589,7 +613,8 @@ export class FontBook {
     if (visible.length > MAX_SHAPED) {
       throw new Error(`internal error: ${visible.length} characters handed to the shaper at once, more than ${MAX_SHAPED}`);
     }
-    const key = this.#keyOf(face, size, features, shaping, script, visible, true)!;
+    const own = this.ownFeatures(face, features, visible.length);
+    const key = this.#keyOf(face, size, own, shaping, script, visible, true)!;
     const recent = this.#recent.get(key);
     if (recent !== undefined) return recent;
     const older = this.#older.get(key);
@@ -598,20 +623,15 @@ export class FontBook {
       return older;
     }
     this.#shaped += visible.length;
-    if (this.#shaped > this.#maxShaped) {
-      throw new RenderError('LIMIT_EXCEEDED', `the render needs to shape more than ${this.#maxShaped} characters`, {
-        limit: 'maxShapedCharacters',
-        value: this.#maxShaped,
-      });
-    }
+    if (this.#shaped > this.#maxShaped) throw this.#tooMuchShaped();
     const font = face._font as Font;
     let run: ShapedRun;
     let laid: GlyphRun | undefined;
-    if (shaping) run = shapeRun(font, visible, features, shaping);
+    if (shaping) run = shapeRun(font, visible, own, shaping);
     else {
       laid = script
-        ? font.layout(visible, features.length > 0 ? features : undefined, script)
-        : font.layout(visible, features.length > 0 ? features : undefined);
+        ? font.layout(visible, own.length > 0 ? own : undefined, script)
+        : font.layout(visible, own.length > 0 ? own : undefined);
       run = laid;
     }
     let units = 0;
@@ -624,7 +644,7 @@ export class FontBook {
   }
 
   /**
-   * The key of a measurement: the face (by its number in `#faceIds`), the size, the features, the shaping or the
+   * The key of a measurement: the face (by its number in `#faceIds`), the size, its own features, the shaping or the
    * script, and the text exactly as it is handed to the shaper. For a face that was never measured, `undefined`,
    * unless `assign` gives it its number.
    */
@@ -681,7 +701,7 @@ export class FontBook {
    */
   keepForDrawing(face: Face, text: string, size: number, features: readonly string[], script?: NeutralScript): void {
     if (this.#full) return;
-    const key = this.#keyOf(face, size, features, undefined, script, text, false);
+    const key = this.#keyOf(face, size, this.ownFeatures(face, features), undefined, script, text, false);
     if (key === undefined || this.#kept.has(key)) return;
     const run = this.#held.get(key);
     if (run === undefined) return;
@@ -700,8 +720,9 @@ export class FontBook {
 
   /**
    * The glyphs kept for `text` (`keepForDrawing`) in `face` at `size` with `features` and with `shaping` or `script`:
-   * `undefined` unless each of these is what it was kept with, the face the same object and `text` the same to the
-   * code unit. The one check that a kept run is the run of the text drawn.
+   * `undefined` unless each of these is what it was kept with, the face the same object, `features` those the font has
+   * (`ownFeatures`, as the writer takes them) and `text` the same to the code unit. The one check that a kept run is
+   * the run of the text drawn.
    * @internal
    */
   keptRun(face: Face, text: string, size: number, features: readonly string[], shaping?: Shaping, script?: NeutralScript): KeptRun | undefined {
