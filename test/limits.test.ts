@@ -945,53 +945,79 @@ describe('converted PNG', () => {
    */
   const twoValued = [encodeTwoValuedPalettePng(2048, 2048, 5), encodeTwoValuedPalettePng(2048, 2048, 6)];
 
-  it('renders a 2048 by 2048 16-bit RGBA interlaced PNG holding less than 3.5 times its decoded pixels at once', { timeout: 120_000 }, async () => {
+  it('converts a 2048 by 2048 16-bit RGBA interlaced PNG holding less than 1.6 times its decoded pixels at once, and renders it holding less than 3.5 times', { timeout: 120_000 }, async () => {
     const dir = await mkdtemp(join(tmpdir(), 'inkvero-png-'));
     try {
       const file = join(dir, 'logo.png');
       await writeFile(file, heavy);
       const script = fileURLToPath(new URL('./support/png-memory.ts', import.meta.url));
-      // The child measures what the render still references after a full collection, at every checkpoint (see
-      // png-memory.ts): that is set by the code and the input, not by when the collector would have run. Its one
-      // limit: what is held only between two checkpoints, inside one synchronous call, is not seen. The peak
-      // resident memory of the process, bounded here before, is not: for the same build it was measured from 261
-      // to 312 MiB alone and under load, and at 330 MiB once in a full suite. The V8 flags fix what is left:
+      // Two children measure what the work still references after a full collection, at each of its checkpoints
+      // (see png-memory.ts): the conversion alone, through the converter's own checkpoint, and the whole render,
+      // through the clock it reads at every checkpoint. That is fixed by the code, the input and the measurement's
+      // own schedule of collections, not by when the collector would have run: the render's value moves from
+      // 46.5 MiB, collecting only past a slack of 4 MiB, to 47.2 MiB, collecting at every checkpoint, and not at
+      // all with the machine's load. Not counted: native memory outside ArrayBuffers (zlib's state, WebAssembly
+      // memory), and what is held only between two checkpoints, inside one synchronous call. The peak resident
+      // memory of the process, bounded here before, does follow the load: for the same build it was measured from
+      // 261 to 312 MiB alone and under load, and at 330 MiB once in a full suite. The V8 flags fix what is left:
       // - --single-threaded: the collector and the compilers work on the main thread, at points set by the work
       //   done, not by how other processes share the cores;
       // - --no-use-osr: a function is not optimized in the middle of a call, so one that holds an image while it
       //   runs (the conversion, the writer's split of colour and alpha) keeps what it references until it returns.
-      //   Optimized code may drop a buffer it no longer reads, and whether a long loop is optimized while it runs
-      //   depends on timing and on the V8 version: with the default flags the same render, under load, was
-      //   measured holding from 26 to 61 MiB.
+      //   That makes the values upper estimates: optimized code drops a buffer it no longer reads, and with
+      //   optimization in a running loop the render holds 30.5 MiB instead of 46.5, the writer's decoded pixels
+      //   being let go early. But when a long loop gets optimized depends on timing and on the V8 version: with
+      //   the default flags the same render, under load, was measured holding from 26 to 61 MiB.
       const flags = ['--no-warnings', '--expose-gc', '--single-threaded', '--no-use-osr'];
       if (!process.features.typescript) flags.push('--experimental-strip-types');
-      const output = await new Promise<string>((resolve, reject) => {
-        execFile(process.execPath, [...flags, script, file], { encoding: 'utf8' }, (error, stdout, stderr) => {
-          if (error) reject(new Error(`${error.message}\n${stderr}`));
-          else resolve(stdout);
+      const measure = (mode: 'convert' | 'render'): Promise<string> =>
+        new Promise((resolve, reject) => {
+          execFile(process.execPath, [...flags, script, mode, file], { encoding: 'utf8' }, (error, stdout, stderr) => {
+            if (error) reject(new Error(`${error.message}\n${stderr}`));
+            else resolve(stdout);
+          });
         });
-      });
-      const { held, readings } = JSON.parse(output) as { held: number; readings: number };
+      interface Measured {
+        held: number;
+        readings: number;
+      }
+      const [conversion, rendering] = (await Promise.all([measure('convert'), measure('render')])).map((output) => JSON.parse(output)) as [
+        Measured,
+        Measured & { embedding: Measured | null },
+      ];
       const decoded = 2048 * 2048 * 4;
+      const embedding = rendering.embedding ?? { held: 0, readings: 0 };
+      const mib = (bytes: number): string => (bytes / 2 ** 20).toFixed(1);
       console.info(
-        `rendering a 2048 by 2048 16-bit PNG: at most ${(held / 2 ** 20).toFixed(1)} MiB held at once, ${(held / decoded).toFixed(2)} times its decoded pixels, measured at ${readings} checkpoints`,
+        `a 2048 by 2048 16-bit PNG: converting holds at most ${mib(conversion.held)} MiB at once (${(conversion.held / decoded).toFixed(2)} times its decoded pixels, ` +
+          `${conversion.readings} checkpoints), rendering ${mib(rendering.held)} MiB (${(rendering.held / decoded).toFixed(2)} times, ${rendering.readings} checkpoints, ` +
+          `${embedding.readings} of them while the writer embeds it)`,
       );
-      // Memory is measured only where the render reads this clock: 6,235 times in this render, once per row
-      // converted and per piece decompressed or compressed, and about 20 times outside the work on the image. The
-      // floor is far below the first, so that converting in larger pieces still passes, and far above the second,
-      // so that a render that read its clock another way or less often fails here instead of passing the bound
-      // below unmeasured.
-      expect(readings).toBeGreaterThan(500);
-      // The decoded pixels are held all through the conversion and the embedding, so a peak above them was read
-      // inside that work, not only before or after it.
-      expect(held).toBeGreaterThan(decoded);
-      // The decoded image, 8-bit RGBA, is 16 MiB. The most is held while the writer embeds it: the decoded pixels,
-      // their colour and their alpha (as much again), the compressed colour, the rewritten file, the writer's copy
-      // of its image data and the render's copy of the input: 46.3 to 46.4 MiB, 2.9 times the decoded pixels, on
-      // Node 24 and 26, the same in every run, alone and under load. One more copy of the decoded image kept
-      // through the render makes it 62.3 to 62.4 MiB, 3.9 times. The bound lies between the two, about 10 MiB
-      // above the first and 6 MiB below the second; it is not a documented figure.
-      expect(held).toBeLessThan(3.5 * decoded);
+      // Memory is measured only at the checkpoints the children reach. Today the converter calls its checkpoint
+      // 5,962 times (every row converted and every piece decompressed or compressed), the render reads its clock
+      // 6,235 times (the same, and about 20 more outside the work on the image), and 257 of those come after the
+      // writer has opened the image: one per 64 KB piece of pixels it compresses. Each floor is far below today's
+      // count, so that working in larger pieces still passes (pieces four times larger leave 65 in the embedding,
+      // a clock read at every eighth checkpoint 32), and far above none, so that a measurement that no longer
+      // reaches the checkpoints, all of them or only the writer's, fails here instead of passing the bounds below
+      // unmeasured.
+      expect(conversion.readings).toBeGreaterThan(500);
+      expect(rendering.readings).toBeGreaterThan(500);
+      expect(embedding.readings).toBeGreaterThan(16);
+      // The decoded image, 8-bit RGBA, is 16 MiB. The conversion holds the rewritten rows (one decoded image),
+      // two scanlines, and at its end the compressed rows: 18.8 MiB on Node 24 and 26, 19.8 MiB on Node 22, 1.17
+      // to 1.24 times the decoded pixels. One more copy of the decoded image while it converts makes it 32.1 to
+      // 32.6 MiB, 2.01 to 2.04 times; every scanline kept instead of two, or a 16-bit image in between, 48.2 to
+      // 49.1 MiB. The bound lies between, about 6 MiB from good and from one more copy.
+      expect(conversion.held).toBeLessThan(1.6 * decoded);
+      // The render holds the most while the writer embeds the image: the decoded pixels, their colour and their
+      // alpha (as much again), the compressed colour, the rewritten file, the writer's copy of its image data and
+      // the render's copy of the input: 46.4 to 46.5 MiB on Node 24 and 26, 47.3 MiB on Node 22, 2.90 to 2.95 times
+      // the decoded pixels, the same in every run, alone and under load. One more copy of the decoded image kept
+      // through the render, or made by the writer, makes it 62.4 to 63.3 MiB, 3.90 to 3.95 times. The bound lies
+      // between, 8.7 MiB above good on Node 22 and 6.4 MiB below one more copy on Node 24. Neither bound is a
+      // documented figure.
+      expect(rendering.held).toBeLessThan(3.5 * decoded);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
