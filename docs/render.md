@@ -66,6 +66,8 @@ What a caller can notice: memory that stays after the render, within the bound a
 
 The first renders in a new process are slower than later ones, with or without kept fonts and texts: the code is compiled while it runs, and the fonts are read on first use. A long-lived process can render one document with its fonts when it starts, so that the first real document does not pay for loading and compiling. Render it with the options the real documents use (`rememberText` included), so that what it keeps is what they use.
 
+On a small share of a CPU (half a core, for example), the tables that make laying out text faster (see [Fonts kept across renders](#fonts-kept-across-renders)) make the documents after the first in a freshly started process somewhat slower than without them, up to about the tenth; from a few dozen documents on, the process is faster than without them. A process that needs its first real documents fast on such a share can render a few documents with its fonts when it starts.
+
 ## Fallback fonts
 
 Text is drawn in the font its style names. With `fallbackFonts`, a character that font has no glyph for is drawn from the first fallback family that has one:
