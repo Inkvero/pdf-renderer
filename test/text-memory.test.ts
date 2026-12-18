@@ -20,6 +20,10 @@ import { withScriptList, withScriptsRenamed, withTablesRenamed } from './support
 import { formDocument, formOptions } from './support/form.ts';
 import { random } from './support/generated-text.ts';
 import { pinnedHash } from './support/pinned.ts';
+import { generateItems } from './support/text-check-documents.ts';
+
+/** The seed of the documents of the text checks' tests (`check-text.test.ts`). */
+const TEXT_CHECK_SEED = 20_261_216;
 
 /** The one-page form as pinned (see the font memory's test). */
 const ONE_PAGE = '64032d2bb134f02f09318c07ebe5f266d2746d44db9f33951a3cf9ce6fc11cda';
@@ -355,6 +359,7 @@ describe('the font objects after a kept text', () => {
     expect(Object.hasOwn(face._font as object, 'getGlyph')).toBe(false);
     expect(textMemory.size).toBe(0);
   });
+
 });
 
 describe('what is kept', () => {
@@ -751,27 +756,60 @@ describe('nothing of a kept text can be read', () => {
     expect(textMemory.size).toBeGreaterThan(0);
     const page = { ...A4, margins: { top: 56, right: 56, bottom: 56, left: 56 } };
     const meta = { title: 'Refused', author: 'Example Paper Goods', lang: 'en', creationDate: '2026-12-01' };
-    const refused: [DocumentNode, Partial<RenderOptions>][] = [
-      [{ meta, page, style: { font: 'Inter', size: 10 }, content: [paragraph(['Dear Mr office 中'])] }, {}],
-      [{ meta, page, style: { font: 'Inter', size: 10 }, content: [paragraph(['Dear Mr \u{e000}'])] }, {}],
-      [{ meta, page, style: { font: 'Inter', size: 10 }, content: [paragraph([text('Dear Mr', { weight: 300 as never })])] }, {}],
-      [{ meta, page, style: { font: 'Missing', size: 10 }, content: [paragraph(['Dear Mr'])] }, {}],
-      [secretLetter(1), { limits: { maxShapedCharacters: 20 } }],
-      [secretLetter(2), { limits: { maxItems: 3 } }],
-      [{ meta, page, style: { font: 'Inter', size: 10 }, content: [table({ columns: [{ width: 2_000 }], rows: [[paragraph(['Dear Mr'])]] })] }, {}],
-      [{ meta, page, style: { font: 'Inter', size: 10 }, content: [paragraph(['Dear Mr'])] }, { fonts: [] }],
+    // A few refusals of its own, then the documents of the text checks' tests (in their font sets), most refused.
+    const refused: [DocumentNode, RenderOptions][] = [
+      [{ meta, page, style: { font: 'Inter', size: 10 }, content: [paragraph(['Dear Mr office 中'])] }, options()],
+      [{ meta, page, style: { font: 'Inter', size: 10 }, content: [paragraph(['Dear Mr \u{e000}'])] }, options()],
+      [{ meta, page, style: { font: 'Inter', size: 10 }, content: [paragraph([text('Dear Mr', { weight: 300 as never })])] }, options()],
+      [{ meta, page, style: { font: 'Missing', size: 10 }, content: [paragraph(['Dear Mr'])] }, options()],
+      [secretLetter(1), options({ limits: { maxShapedCharacters: 20 } })],
+      [secretLetter(2), options({ limits: { maxItems: 3 } })],
+      [{ meta, page, style: { font: 'Inter', size: 10 }, content: [table({ columns: [{ width: 2_000 }], rows: [[paragraph(['Dear Mr'])]] })] }, options()],
+      [{ meta, page, style: { font: 'Inter', size: 10 }, content: [paragraph(['Dear Mr'])] }, options({ fonts: [] })],
     ];
+    const sets = new Map<string, FontInput[]>([['', fonts()]]);
+    for (const item of generateItems(TEXT_CHECK_SEED, 1_200)) {
+      refused.push([item.document, item.renderOptions]);
+      sets.set(item.variant, item.renderOptions.fonts);
+    }
+    // The memory filled to its bound, in both generations, with texts in every face of those renders, each with a
+    // mark of its own (`MARK` and a number), and filled again every 300 renders.
+    const MARK = 'Vexkolq';
+    const faces = [...sets.values()].flatMap((inputs) => {
+      const book = new FontBook(inputs, { memory: fontMemory, textMemory });
+      return inputs.map((input) => ({ book, face: book.face(input.family, input.weight, input.style === 'italic') }));
+    });
+    let marked = 0;
+    const fill = (): void => {
+      while (textMemory.bytes <= MAX_TEXT_MEMORY_BYTES - 20_000) {
+        const { book, face } = faces[marked % faces.length]!;
+        marked += 1;
+        book.measure(face, `${MARK}${marked.toString(36)} Dear Ms Rivera, thank you for your order`, 10);
+      }
+    };
     let errors = 0;
-    for (const [document, more] of refused) {
-      const error = await failure(document, kept(more));
+    for (const [i, [document, without]] of refused.entries()) {
+      if (i % 300 === 0) {
+        fill();
+        expect(textMemory.bytes).toBeGreaterThan(MAX_TEXT_MEMORY_BYTES - 20_000);
+      }
+      let error: { code: string; message: string; details: unknown } | undefined;
+      try {
+        await render(document, { ...without, rememberText: true });
+      } catch (thrown) {
+        expect(thrown).toBeInstanceOf(RenderError);
+        const { code, message, details } = thrown as RenderError;
+        error = { code, message, details };
+      }
+      if (error === undefined) continue;
       errors += 1;
       const said = `${error.message} ${JSON.stringify(error.details)}`;
-      for (const word of SECRET) expect(said).not.toContain(word);
+      for (const word of [...SECRET, MARK]) expect(said).not.toContain(word);
       // The same error without the memory.
-      const plain = { ...more };
-      expect(await failure(document, options(plain))).toEqual(error);
+      expect(await failure(document, without)).toEqual(error);
     }
-    expect(errors).toBe(refused.length);
+    expect(errors).toBeGreaterThan(700);
+    expect(marked).toBeGreaterThan(2_000);
   });
 
   it('is not exported, and no export returns it', () => {
