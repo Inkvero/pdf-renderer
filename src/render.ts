@@ -112,6 +112,25 @@ export interface RenderOptions {
    * and keeps nothing.
    */
   rememberFonts?: boolean;
+  /**
+   * Whether the render may use and keep texts shaped by earlier renders in the same process. Default `false`: every
+   * render shapes its texts itself. With `true`, a text the layout shapes (a word, a line) in a font file the font
+   * memory keeps is kept with its glyphs and positions, found by the font file, its features and the text itself,
+   * and a later render with `rememberText: true` that sets the same text in the same file with the same features
+   * takes it instead of shaping it again. The result is the same bytes either way. The texts are kept as they are,
+   * so the memory holds the content of earlier documents: at most 4,000,000 bytes, in two generations, the least
+   * recently used dropped first, until `clearMemory` empties it. Nothing is kept with `rememberFonts: false`.
+   */
+  rememberText?: boolean;
+  /**
+   * Whether the render may use and keep PNG assets read by earlier renders in the same process. Default `false`:
+   * every render reads, checks and compresses its PNG assets itself. With `true`, a PNG file is found again by its
+   * bytes, and a later render with `rememberPictures: true` takes what was read and compressed from it before
+   * instead of doing that work again. The result is the same bytes either way, and every limit counts as without it.
+   * The memory holds the pixels of earlier documents' pictures: at most 8 files and 32,000,000 bytes, the oldest
+   * dropped first, until `clearMemory` empties it.
+   */
+  rememberPictures?: boolean;
 }
 
 export interface RenderResult {

@@ -5,6 +5,7 @@ import * as fontkit from 'fontkit';
 import type { Font, Glyph, GlyphRun } from 'fontkit';
 import { refuseCharacter, RenderError } from './errors.ts';
 import { fontKey } from './font-key.ts';
+import { registerMemory } from './memory.ts';
 import { FontFeatures } from './text/features.ts';
 import type { NeutralScript } from './text/neutral-script.ts';
 import { shapeRun } from './text/shape.ts';
@@ -434,6 +435,7 @@ export class FontMemory {
 
 /** The font memory that renders share, unless a render turns it off with `rememberFonts: false`. @internal */
 export const fontMemory: FontMemory = new FontMemory();
+registerMemory('fonts', () => fontMemory.clear());
 
 export interface FontBookOptions {
   /** Parsed fonts kept across renders; without it, every font is read from its bytes. */

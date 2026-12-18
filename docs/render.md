@@ -24,6 +24,8 @@ const result = await render(document, { fonts });
 | `timeoutMs` | number, optional | A time limit in milliseconds, a finite number greater than 0. Past it, the render rejects with `TIMEOUT`. It measures wall time: renders running at the same time share one thread, so each one's time limit also counts the turns the others take (see [limits.md](limits.md#time-limit-and-abort)). |
 | `signal` | `AbortSignal`, optional | Aborting it stops the render with `ABORTED`; an already aborted signal stops it before any work. |
 | `rememberFonts` | boolean, optional | Default `true`: the render may use fonts parsed by earlier renders in the same process and keep the fonts it parses for later ones. `false` parses every font from its bytes and keeps nothing. Anything but `true`, `false` or absent is `DOCUMENT_INVALID`. The result is the same bytes either way. See [Fonts kept across renders](#fonts-kept-across-renders). |
+| `rememberText` | boolean, optional | Default `false`: the render shapes all its text itself. `true`: the render may use texts shaped by earlier renders with `rememberText: true` in the same process, and keep the texts it shapes for later ones; this keeps the text of the documents in memory. Needs `rememberFonts` (the default). Anything but `true`, `false` or absent is `DOCUMENT_INVALID`. The result is the same bytes either way. |
+| `rememberPictures` | boolean, optional | Default `false`: the render reads, checks and compresses its PNG assets itself. `true`: the render may use PNG files read by earlier renders with `rememberPictures: true` in the same process, found by their bytes, and keep the ones it reads for later ones; this keeps the pictures of the documents in memory, at most 8 files and 32,000,000 bytes. Anything but `true`, `false` or absent is `DOCUMENT_INVALID`. The result is the same bytes either way. |
 
 The options, the fonts and the assets are read once, at the start of a render, and the bytes are copied; changing them afterwards has no effect on the render.
 
@@ -151,7 +153,7 @@ try {
 ## createTextChecker
 
 ```ts
-createTextChecker(options: Omit<RenderOptions, 'assets'>): Promise<TextChecker>
+createTextChecker(options: Omit<RenderOptions, 'assets' | 'rememberText' | 'rememberPictures'>): Promise<TextChecker>
 
 interface TextChecker {
   check(
@@ -161,7 +163,7 @@ interface TextChecker {
 }
 ```
 
-Tells whether `render` would refuse the text of one paragraph or heading, and with which error, without a document and without laying anything out: for example while a person types an answer into a form, to say at once that a character cannot be printed. Make a checker once from the fonts, then call `check` for every text. The fonts are read, hashed and parsed when the checker is made, with the same refusals as `render` for them (`fonts`, `fallbackFonts`, `limits` and `rememberFonts` are read as `render` reads them, and `signal` and `timeoutMs` bound the reading of the fonts; any other key, `assets` included, is refused). A call to `check` is a linear scan of the text with no shaping.
+Tells whether `render` would refuse the text of one paragraph or heading, and with which error, without a document and without laying anything out: for example while a person types an answer into a form, to say at once that a character cannot be printed. Make a checker once from the fonts, then call `check` for every text. The fonts are read, hashed and parsed when the checker is made, with the same refusals as `render` for them (`fonts`, `fallbackFonts`, `limits` and `rememberFonts` are read as `render` reads them, and `signal` and `timeoutMs` bound the reading of the fonts; any other key, `assets`, `rememberText` and `rememberPictures` included, is refused). A call to `check` is a linear scan of the text with no shaping.
 
 `check` is synchronous. It returns when the text is accepted and throws a `RenderError` when it is not, the one `render` throws for the same text. It reports the first refusal only, as `render` does.
 
@@ -237,10 +239,21 @@ try {
 }
 ```
 
+## clearMemory
+
+```ts
+clearMemory(options?: { fonts?: boolean }): void
+```
+
+Empties what renders keep across renders in this process: the parsed fonts (`rememberFonts`), the shaped texts (`rememberText`) and the pictures (`rememberPictures`). With `{ fonts: false }` the parsed fonts stay and everything else is emptied, for example after a run of documents for one client, before the documents of the next. Renders under way give the same bytes; what they read after the call is kept again for later renders, as their options allow. Each worker thread, and each copy of the package loaded in a process, has memories of its own, and `clearMemory` empties those of the thread that calls it.
+
+`options` must be absent or a plain object whose only key is `fonts`, `true`, `false` or absent (the default empties the fonts too); anything else throws `RenderError` with the code `DOCUMENT_INVALID` and the path `options` or `options.<key>`, and empties nothing.
+
 ## Other exports
 
 - `checkAsset(data, options)` checks a PNG or SVG file as `render` checks an asset (see above).
 - `createTextChecker(options)` makes a checker that tells whether `render` would refuse the text of a paragraph or heading (see above).
+- `clearMemory(options)` empties what renders keep across renders (see above).
 - `validateDocument(tree)` checks a document tree the way `render` does before layout, and returns it or throws `RenderError('DOCUMENT_INVALID', ...)` with the `path` of the first problem.
 - `version` is the version of the package, for example `'0.1.0'`.
 - `A4` and `mm(n)` are the A4 page size in points and a conversion from millimetres to points.
