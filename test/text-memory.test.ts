@@ -360,6 +360,20 @@ describe('the font objects after a kept text', () => {
     expect(textMemory.size).toBe(0);
   });
 
+  it('leaves the font objects of renders without the memory with no getGlyph of their own', { timeout: 60_000 }, async () => {
+    const made = new Set<unknown>();
+    const measure = FontBook.prototype.measure;
+    vi.spyOn(FontBook.prototype, 'measure').mockImplementation(function (this: FontBook, face, ...rest) {
+      made.add(face._font).add(face._draw);
+      return measure.call(this, face, ...rest);
+    });
+    for (const with_ of [options(), options({ rememberText: false }), kept({ rememberFonts: false })]) await render(letter(1), with_);
+    made.delete(undefined);
+    expect(made.size).toBeGreaterThan(4);
+    expect([...made].filter((font) => Object.hasOwn(font as object, 'getGlyph'))).toEqual([]);
+    await render(letter(1), kept());
+    expect([...made].some((font) => font !== undefined && Object.hasOwn(font as object, 'getGlyph'))).toBe(true);
+  });
 });
 
 describe('what is kept', () => {

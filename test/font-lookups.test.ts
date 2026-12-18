@@ -126,6 +126,35 @@ describe('fontLookups', () => {
     });
   }
 
+  it("answers 'shape' when a font object has fontkit's getter of its layout engine as its own, or the engine has one OpenType processor", async () => {
+    const { entry } = await fresh();
+    const font = fontkit.create(loadFont('Inter-Regular.ttf')) as unknown as { _layoutEngine: { engine: object } };
+    const fontClass = Object.getPrototypeOf(font) as Methods;
+    const engineClass = Object.getPrototypeOf(font._layoutEngine.engine) as Methods;
+    // fontkit's own getter, put on each font object as it is made (when its constructor sets `stream`).
+    const getter = Object.getOwnPropertyDescriptor(fontClass, '_layoutEngine')!;
+    Object.defineProperty(fontClass, 'stream', {
+      configurable: true,
+      set(this: object, value: unknown) {
+        Object.defineProperty(this, 'stream', { value, writable: true, enumerable: true, configurable: true });
+        Object.defineProperty(this, '_layoutEngine', { ...getter, configurable: true });
+      },
+    });
+    try {
+      expect(entry.fontLookups()).toStrictEqual({ fast: false, reason: 'shape' });
+    } finally {
+      delete fontClass.stream;
+    }
+    // A layout engine that keeps no GPOS processor, though the font has the table.
+    Object.defineProperty(engineClass, 'GPOSProcessor', { configurable: true, get: () => null, set: () => {} });
+    try {
+      expect(entry.fontLookups()).toStrictEqual({ fast: false, reason: 'shape' });
+    } finally {
+      delete engineClass.GPOSProcessor;
+    }
+    expect(entry.fontLookups()).toStrictEqual({ fast: true });
+  });
+
   it('answers anew each time: a change to fontkit after a first answer shows in the next', async () => {
     const { entry } = await fresh();
     expect(entry.fontLookups()).toStrictEqual({ fast: true });
