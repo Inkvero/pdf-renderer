@@ -13,7 +13,7 @@ import * as fontkit from 'fontkit';
 import type { Font, GlyphRun } from 'fontkit';
 import { GlyphInfo, OTProcessor } from 'fontkit/shapers/DefaultShaper';
 import { inflateSync } from 'node:zlib';
-import { FONTKIT_LOOKUP_CODE, FontBook, fasterLookups, fontMemory, withFasterLookups } from '../src/fonts.ts';
+import { FONTKIT_LOOKUP_CODE, FontBook, FontMemory, fasterLookups, fontMemory, withFasterLookups } from '../src/fonts.ts';
 import type { FontInput } from '../src/fonts.ts';
 import { RenderError, paragraph, render, text } from '../src/index.ts';
 import type { DocumentNode, RenderOptions } from '../src/index.ts';
@@ -25,8 +25,8 @@ import { loadFonts } from '../examples/files.ts';
 import { objectsOf } from './support/compression.ts';
 import { basicFixture, loadFont } from './support/fixtures.ts';
 import { random, WORDS } from './support/generated-text.ts';
-import { copiesOf, interWithGpos } from './support/lookup-fonts.ts';
-import type { LookupSpec } from './support/lookup-fonts.ts';
+import { copiesOf, interWithGpos, interWithGsub } from './support/lookup-fonts.ts';
+import type { PairClassSpec, SingleSpec } from './support/lookup-fonts.ts';
 
 type Inner = Record<string, unknown>;
 
@@ -259,7 +259,7 @@ describe('the bounds of the tables of one font file', () => {
 
   it('makes no filter past 1,048,576 range-width steps, and gives the same bytes', { timeout: 60_000 }, async () => {
     // 400 ranges as wide as every glyph: 400 times the 2,926 glyphs of Inter, past the bound within this one lookup.
-    const lookups: LookupSpec[] = [
+    const lookups: SingleSpec[] = [
       { coverage: { ranges: Array.from({ length: 400 }, () => [0, 65_535] as const) }, xAdvance: 7 },
       { coverage: { glyphs: [a, a + 1] }, xAdvance: 11 },
     ];
@@ -274,9 +274,50 @@ describe('the bounds of the tables of one font file', () => {
     expect(on.equals(off)).toBe(true);
   });
 
+  /** A pair adjustment by classes for every glyph, its first class definition of these ranges (class 1). */
+  const pairs = (classes: readonly (readonly [number, number])[]): PairClassSpec[] => [
+    { pair: { coverage: { ranges: [[0, 65_535]] }, classes: classes.map(([start, end]) => [start, end, 1] as const), xAdvance: [0, 50] } },
+  ];
+
+  it('makes no class table past 1,048,576 range-width steps, and gives the same bytes', { timeout: 60_000 }, async () => {
+    // 400 class ranges as wide as every glyph: 400 times the 2,926 glyphs of Inter, past the bound in this one table.
+    const data = interWithGpos([{ tag: 'kern', lookups: [0] }], pairs(Array.from({ length: 400 }, () => [0, 65_535] as const)));
+    const { book, account } = measured(data, [['an order of paper and ink', []]]);
+    try {
+      expect(account!.refused.classes).toBeGreaterThanOrEqual(1);
+      // The filter of the lookup was made, before the class definition was first looked in.
+      expect(account!.made.filter).toBeGreaterThan(0);
+      // Counting stopped at the range that passed the bound: at most one range's width over it.
+      expect(account!.steps).toBeGreaterThan(LOOKUP_TABLE_BOUNDS.fileSteps);
+      expect(account!.steps).toBeLessThanOrEqual(LOOKUP_TABLE_BOUNDS.fileSteps + 2926);
+    } finally {
+      book.release();
+    }
+    const { on, off } = await bothWays(shortLetter(5), { fonts: [{ family: 'Inter', weight: 400, style: 'normal', data }, interFonts()[1]!] });
+    expect(on.equals(off)).toBe(true);
+  });
+
+  it('counts a class table 2 bytes a glyph of its range, up to the glyphs of the font, and 512 bytes more', () => {
+    const made = (classes: readonly (readonly [number, number])[]): { bytes: number; classes: number } => {
+      const { book, account } = measured(interWithGpos([{ tag: 'kern', lookups: [0] }], pairs(classes)), [['an order of paper and ink', []]]);
+      book.release();
+      return { bytes: account!.bytes, classes: account!.made.classes };
+    };
+    // No range: no table. The fonts differ in nothing else, so their other tables cost the same.
+    const none = made([]);
+    const hundred = made([[0, 99]]);
+    const twoHundred = made([[0, 199]]);
+    const all = made([[0, 65_535]]);
+    expect(hundred.classes).toBe(none.classes + 1);
+    expect(hundred.bytes - none.bytes).toBe(2 * 100 + LOOKUP_TABLE_BOUNDS.tableBytes);
+    expect(twoHundred.bytes - hundred.bytes).toBe(2 * 100);
+    // As wide as every glyph number: as many entries as Inter has glyphs.
+    expect(all.bytes - none.bytes).toBe(2 * 2926 + LOOKUP_TABLE_BOUNDS.tableBytes);
+  });
+
   it('makes no table past 1 MB of tables, and gives the same bytes', { timeout: 60_000 }, async () => {
     // 1,300 lookups of one glyph each: 878 bytes a filter (366 for the glyphs and 512), 1.1 MB for all of them.
-    const lookups: LookupSpec[] = Array.from({ length: 1300 }, (_, i) => ({ coverage: { glyphs: [a + (i % 26)] }, xAdvance: 1 }));
+    const lookups: SingleSpec[] = Array.from({ length: 1300 }, (_, i) => ({ coverage: { glyphs: [a + (i % 26)] }, xAdvance: 1 }));
     const data = interWithGpos([{ tag: 'kern', lookups: lookups.map((_, i) => i) }], lookups);
     const { book, account } = measured(data, [['an order of paper and ink', []]]);
     expect(account!.made.filter).toBeGreaterThan(500);
@@ -291,7 +332,7 @@ describe('the bounds of the tables of one font file', () => {
   it('remembers at most 64 lookup lists, and gives the same bytes', { timeout: 60_000 }, async () => {
     // 40 features of one lookup each: 40 feature lists asked for, each a list of its own in GSUB and in GPOS.
     const tags = Array.from({ length: 40 }, (_, i) => `cv${String(i + 1).padStart(2, '0')}`);
-    const lookups: LookupSpec[] = tags.map((_, i) => ({ coverage: { glyphs: [a + (i % 26)] }, xAdvance: 3 }));
+    const lookups: SingleSpec[] = tags.map((_, i) => ({ coverage: { glyphs: [a + (i % 26)] }, xAdvance: 3 }));
     const data = interWithGpos(tags.map((tag, i) => ({ tag, lookups: [i] })), lookups);
     const { book, account } = measured(data, tags.map((tag) => ['paper and ink', [tag]] as const));
     expect(account!.lists).toBe(LOOKUP_TABLE_BOUNDS.fileLists);
@@ -315,6 +356,65 @@ const manyFiles = (count: number, offset = 0): { document: DocumentNode; fonts: 
   };
   return { document, fonts };
 };
+
+describe('a file the font memory forgets', () => {
+  it('gives back its tables when the memory drops it past its number of files', () => {
+    const start = lookupTableCounts();
+    const memory = new FontMemory(2);
+    const files = copiesOf('NotoSansHebrew-Regular.ttf', 3);
+    /** One book of the file, a text laid out in it, the book ended; the account of the file's parse. */
+    const use = (data: Uint8Array): NonNullable<ReturnType<typeof knownAccount>> => {
+      const book = new FontBook([{ family: 'Hebrew', weight: 400, style: 'normal', data }], { memory, lookupTables: true });
+      const face = book.face('Hebrew', 400, false);
+      book.measure(face, 'שָׁלוֹם עוֹלָם', 10);
+      book.release();
+      return knownAccount((face._font as Font).directory)!;
+    };
+    const first = use(files[0]!);
+    const second = use(files[1]!);
+    expect(first.bytes).toBeGreaterThan(0);
+    expect([first.kept, first.closed, second.kept]).toEqual([true, false, true]);
+    const before = lookupTableCounts();
+    // A third file: the memory keeps two, and forgets the one used least recently, the first.
+    const third = use(files[2]!);
+    expect(memory.size).toBe(2);
+    expect([first.kept, first.closed, second.closed, third.kept]).toEqual([false, true, false, true]);
+    expect(lookupTableCounts().bytes).toBe(before.bytes - first.bytes + third.bytes);
+    expect(lookupTableCounts().files).toBe(before.files);
+    memory.clear();
+    expect(lookupTableCounts().bytes).toBe(start.bytes);
+    expect(lookupTableCounts().files).toBe(start.files);
+  });
+});
+
+describe('an error of fontkit stays an error', () => {
+  it('a chaining context of format 3 with a missing backtrack coverage fails as without the faster lookups', { timeout: 60_000 }, async () => {
+    // Its input coverage holds only `q`, which the text does not have; fontkit looks at the backtrack coverage first,
+    // at every glyph after the first, and fails on the missing one.
+    const q = (fontkit.create(loadFont('Inter-Regular.ttf')) as Font).glyphForCodePoint(0x71).id;
+    const data = interWithGsub([{ tag: 'liga', lookups: [0] }], [{ chain: { backtrack: [null], input: [{ glyphs: [q] }] } }]);
+    expect(() => (fontkit.create(data) as Font).layout('paper and ink')).toThrow(TypeError);
+    const document: DocumentNode = { ...shortLetter(6), content: [paragraph(['paper and ink'])] };
+    const options: RenderOptions = { fonts: [{ family: 'Inter', weight: 400, style: 'normal', data }, interFonts()[1]!], rememberFonts: false };
+    const outcome = async (): Promise<unknown> => {
+      try {
+        await render(document, options);
+        return 'a page';
+      } catch (error) {
+        expect(error).toBeInstanceOf(RenderError);
+        const { code, message, details } = error as RenderError;
+        return { code, message, details };
+      }
+    };
+    const installed = fasterLookups.installed;
+    const on = await outcome();
+    expect(fasterLookups.installed).toBeGreaterThan(installed);
+    fasterLookups.expected = {};
+    const off = await outcome();
+    expect(off).toMatchObject({ code: 'INTERNAL' });
+    expect(on).toEqual(off);
+  });
+});
 
 describe('the bound of the tables of all font files', () => {
   it('holds no more than 8 MB with 64 files in one render, refuses the rest, and gives the same bytes', { timeout: 120_000 }, async () => {
