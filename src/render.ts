@@ -120,6 +120,7 @@ export interface RenderOptions {
    * takes it instead of shaping it again. The result is the same bytes either way. The texts are kept as they are,
    * so the memory holds the content of earlier documents: at most 4,000,000 bytes, in two generations, the least
    * recently used dropped first, until `clearMemory` empties it. Nothing is kept or used with `rememberFonts: false`.
+   * `createTextChecker` refuses it, as it refuses `assets`: a checker shapes no text.
    */
   rememberText?: boolean;
   /**
@@ -128,7 +129,8 @@ export interface RenderOptions {
    * bytes, and a later render with `rememberPictures: true` takes what was read and compressed from it before
    * instead of doing that work again. The result is the same bytes either way, and every limit counts as without it.
    * The memory holds the pixels of earlier documents' pictures: at most 8 files and 32,000,000 bytes, the oldest
-   * dropped first, until `clearMemory` empties it.
+   * dropped first, until `clearMemory` empties it. `createTextChecker` refuses it, as it refuses `assets`: a checker
+   * reads no picture.
    */
   rememberPictures?: boolean;
 }
