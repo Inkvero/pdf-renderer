@@ -5,9 +5,12 @@ import * as fontkit from 'fontkit';
 import type { Font, Glyph, GlyphRun } from 'fontkit';
 import { refuseCharacter, RenderError } from './errors.ts';
 import { fontKey } from './font-key.ts';
+import { sha256 } from './hash.ts';
 import { FontFeatures } from './text/features.ts';
 import type { NeutralScript } from './text/neutral-script.ts';
 import { shapeRun } from './text/shape.ts';
+import { accountOf, cmapLookup, holdFile, keepFile, processorMethods, releaseFile } from './vendor/fontkit-lookups/lookups.ts';
+import type { FileAccount, GlyphIterator } from './vendor/fontkit-lookups/lookups.ts';
 
 /**
  * How a piece of a paragraph with right-to-left text is shaped: always with an explicit direction, and with an
@@ -351,6 +354,216 @@ const copyOf = (kept: Kept): Font => {
 };
 
 /**
+ * The SHA-256 of the source text of each fontkit 3.0.0 function that the faster lookups (`src/vendor/fontkit-lookups`)
+ * replace or whose behaviour their results rest on. fontkit has no version it can be asked for at run time, so its
+ * code is what is checked: another release, a build that changed it (minified, bundled), or a function replaced in the
+ * process does not match, and fontkit then runs as it is. Each function is read and hashed once per process.
+ * @internal
+ */
+export const FONTKIT_LOOKUP_CODE: Readonly<Record<string, string>> = Object.freeze({
+  'TTFFont._layoutEngine': '2f4447cdb055a1a4c6f6879dfddd99b14f56e951ebfd3d03af869ce9dcc91daf',
+  'TTFFont._cmapProcessor': '2f4447cdb055a1a4c6f6879dfddd99b14f56e951ebfd3d03af869ce9dcc91daf',
+  'OTProcessor.applyLookups': '3d462e60e6afa73c259e82964c5db184603043f10ad90b1271521b34a1b9cd2c',
+  'OTProcessor.lookupsForFeatures': '734f868e40be5f5b6254ca65201925cc8a4c36f601fdce875f7f00efa882261f',
+  'OTProcessor.getClassID': '96c57e741d367df6440d55c364f67861f0ecd6f5a2d492e700818019b2e84b16',
+  'OTProcessor.applyFeatures': '08f24a87101ca6cd472a23493640123cff5431ca35bb4eb87b82ac952f07b952',
+  'OTProcessor.applyContext': 'e4e44002de04db0b21d8a5b9cdf69eacf36ead70880b1cfa1fc8bb69d281af93',
+  'OTProcessor.applyChainingContext': '5bb5fddd148724b09a0bc8f39b20f60505a1074151bdc47b15b2cfe4a425a71a',
+  'OTProcessor.coverageIndex': '68d53fc1f1b275cc912671a66732bb3a1975228dfc489e2b4fb8c703b426ec93',
+  'OTProcessor.match': '4b954621e30d10c2197eab2d2057977201a85b1b14c092ac7b9ced7a7367f80b',
+  'OTProcessor.coverageSequenceMatches': '7202bed7b6c3e6d2a323a818535a95ee66e801c20f58d787fb4558f1c12ba580',
+  'OTProcessor.getMarkFilteringSet': '02269cdbcd99a24373c9dce107d035611abe192196a94558f84efa62297550c5',
+  'OTProcessor.selectScript': '25246ce3561fb3ee5752cf038c6c175aa9b4c026fdea26d66a2b291817d554e3',
+  'OTProcessor.substituteFeatureForVariations': 'fa8615b8c5c77bd8a1667d7ccd0438587f50142abe61a52bf6b02d721d6e25d2',
+  'GSUB.applyLookup': '4c2d62aea332ca5d22fc4f9e73b37fe04c80b1031ac1f43b66b45856542f9cd4',
+  'GSUB.isReverseLookup': '8ce51c6c1cc609eaf88ac7f945684cfe3020b5cbe198618742ad8c7ef67a0a50',
+  'GPOS.applyLookup': '424a116b51c12f0a93fe4fca400c0f88c762f91c4991382c4358b1768c1a8ce8',
+  'GPOS.isReverseLookup': 'd479391d282d273d0547de751b946afb742c41659ddc22431d972bcb1450bd2b',
+  'GlyphIterator': '8059a00ee8394897e32cb054506da7b105e7a9192dbffbf647eee3242cc7af2b',
+  'CmapProcessor.lookup': 'd24aafede728475c7f81882a66f3710fe25b98f828e1298a5673969da6116453',
+  'CmapProcessor._lookupCode': '53aaa721ea60f5c18d5c16546c7f1e4870196ab314498e4ec9e8e382943c426d',
+});
+
+/** The names of the functions checked, as `FONTKIT_LOOKUP_CODE` keys them by: the font's, a processor's, the map's. */
+const FONT_CODE = ['_layoutEngine', '_cmapProcessor'] as const;
+const PROCESSOR_CODE = [
+  'applyLookups',
+  'lookupsForFeatures',
+  'getClassID',
+  'applyFeatures',
+  'applyContext',
+  'applyChainingContext',
+  'coverageIndex',
+  'match',
+  'coverageSequenceMatches',
+  'getMarkFilteringSet',
+  'selectScript',
+  'substituteFeatureForVariations',
+] as const;
+const OWN_PROCESSOR_CODE = ['applyLookup', 'isReverseLookup'] as const;
+const CMAP_CODE = ['lookup', '_lookupCode'] as const;
+
+/**
+ * What the faster lookups take fontkit's code to be (`FONTKIT_LOOKUP_CODE`), and how often they were put on the
+ * processors or the character map of a font object, or not because fontkit's code was not as expected. For tests.
+ * @internal
+ */
+export const fasterLookups: { expected: Readonly<Record<string, string>>; installed: number; declined: number } = {
+  expected: FONTKIT_LOOKUP_CODE,
+  installed: 0,
+  declined: 0,
+};
+
+/** The SHA-256 of each function's source text, once per function. */
+const codeHashes = new WeakMap<object, string>();
+const codeHash = (fn: object): string => {
+  let hash = codeHashes.get(fn);
+  if (hash === undefined) {
+    hash = sha256(new TextEncoder().encode(Function.prototype.toString.call(fn)));
+    codeHashes.set(fn, hash);
+  }
+  return hash;
+};
+
+/**
+ * The function `owner` has under `name` through its prototypes (a getter's `get`), or `undefined` when it has none, or
+ * has one of its own: fontkit puts its methods and getters on its classes, never on an object.
+ */
+const inherited = (owner: object, name: string): ((...args: never[]) => unknown) | undefined => {
+  if (Object.hasOwn(owner, name)) return undefined;
+  for (let at = Object.getPrototypeOf(owner) as object | null; at !== null; at = Object.getPrototypeOf(at) as object | null) {
+    const property = Object.getOwnPropertyDescriptor(at, name);
+    if (property === undefined) continue;
+    const fn: unknown = property.get ?? property.value;
+    return typeof fn === 'function' ? (fn as (...args: never[]) => unknown) : undefined;
+  }
+  return undefined;
+};
+
+/** Whether each of `names` on `owner` is the fontkit 3.0.0 function `FONTKIT_LOOKUP_CODE` has under `prefix.name`. */
+const isFontkitCode = (owner: object, prefix: string, names: readonly string[]): boolean =>
+  names.every((name) => {
+    const fn = inherited(owner, name);
+    return fn !== undefined && codeHash(fn) === fasterLookups.expected[`${prefix}.${name}`];
+  });
+
+/** fontkit's glyph iterator, as the checked `applyLookups` makes one: run on a stand-in, it reads nothing of a font. */
+const iterators = new WeakMap<object, new (glyphs: unknown[]) => GlyphIterator>();
+const iteratorOf = (applyLookups: (...args: never[]) => unknown): (new (glyphs: unknown[]) => GlyphIterator) | undefined => {
+  let Iterator = iterators.get(applyLookups);
+  if (Iterator === undefined) {
+    const stand: { glyphIterator?: { constructor?: unknown } } = {};
+    (applyLookups as unknown as (this: unknown, ...args: unknown[]) => void).call(stand, [], [], []);
+    const made = stand.glyphIterator?.constructor;
+    if (typeof made !== 'function' || codeHash(made) !== fasterLookups.expected.GlyphIterator) return undefined;
+    Iterator = made as new (glyphs: unknown[]) => GlyphIterator;
+    iterators.set(applyLookups, Iterator);
+  }
+  return Iterator;
+};
+
+const putMethod = (owner: object, name: string, value: unknown): void => {
+  Object.defineProperty(owner, name, { value, writable: true, enumerable: false, configurable: true });
+};
+
+/**
+ * Puts the faster methods on the GSUB and GPOS processors of a layout engine fontkit has just made for `font`, if each
+ * is fontkit 3.0.0's OpenType processor of that font with the code expected; else on neither.
+ */
+function installOnEngine(font: object, layoutEngine: unknown, account: FileAccount): void {
+  const engine = (layoutEngine as { engine?: unknown } | null | undefined)?.engine;
+  if (typeof engine !== 'object' || engine === null) return;
+  const { GSUBProcessor: gsub, GPOSProcessor: gpos } = engine as { GSUBProcessor?: unknown; GPOSProcessor?: unknown };
+  const processors: [object, boolean, new (glyphs: unknown[]) => GlyphIterator][] = [];
+  for (const [processor, isGpos] of [[gsub, false], [gpos, true]] as const) {
+    if (processor === null || processor === undefined) continue;
+    if (typeof processor !== 'object' || (processor as { font?: unknown }).font !== font) return void (fasterLookups.declined += 1);
+    if (!isFontkitCode(processor, 'OTProcessor', PROCESSOR_CODE) || !isFontkitCode(processor, isGpos ? 'GPOS' : 'GSUB', OWN_PROCESSOR_CODE)) {
+      return void (fasterLookups.declined += 1);
+    }
+    const Iterator = iteratorOf(inherited(processor, 'applyLookups')!);
+    if (Iterator === undefined) return void (fasterLookups.declined += 1);
+    processors.push([processor, isGpos, Iterator]);
+  }
+  for (const [processor, isGpos, Iterator] of processors) {
+    const methods = processorMethods(account, isGpos, Iterator, {
+      lookupsForFeatures: inherited(processor, 'lookupsForFeatures') as unknown as (this: unknown, userFeatures?: unknown[], exclude?: unknown[]) => unknown,
+      getClassID: inherited(processor, 'getClassID') as unknown as (this: unknown, glyph: number, classDef: unknown) => number,
+    });
+    putMethod(processor, 'applyLookups', methods.applyLookups);
+    putMethod(processor, 'lookupsForFeatures', methods.lookupsForFeatures);
+    putMethod(processor, 'getClassID', methods.getClassID);
+    fasterLookups.installed += 1;
+  }
+}
+
+/** Puts the faster `lookup` on a character map processor fontkit has just made, if its code is as expected. */
+function installOnCmap(processor: unknown, account: FileAccount): void {
+  if (typeof processor !== 'object' || processor === null) return;
+  if (!isFontkitCode(processor, 'CmapProcessor', CMAP_CODE)) return void (fasterLookups.declined += 1);
+  const original = inherited(processor, 'lookup') as unknown as (this: unknown, codePoint: number, variationSelector?: number) => unknown;
+  putMethod(processor, 'lookup', cmapLookup(account, original));
+  fasterLookups.installed += 1;
+}
+
+/**
+ * Makes fontkit's OpenType lookups and character map lookups of one font object the book made faster, with the same
+ * results (`src/vendor/fontkit-lookups/README.md`): installed on the object alone, never on fontkit's classes, so that
+ * every other font object, and every other user of fontkit in the process, is as it was. Nothing is read or made
+ * ahead: fontkit makes the object's layout engine and its character map processor once, when they are first used, and
+ * the faster methods are put on them then, as own properties, after the code they replace and the code they rely on
+ * was checked to be fontkit 3.0.0's (`FONTKIT_LOOKUP_CODE`); otherwise fontkit runs as it is. Until then the object
+ * has a getter of its own for each, which gives way to fontkit's own property as soon as fontkit has made it.
+ * `account` counts the tables of the object's parse.
+ */
+function installFasterLookups(font: Font, account: FileAccount): void {
+  const target = font as unknown as object;
+  if (!isFontkitCode(target, 'TTFFont', FONT_CODE)) return void (fasterLookups.declined += 1);
+  const on = (name: (typeof FONT_CODE)[number], install: (made: unknown) => void): void => {
+    const make = inherited(target, name) as unknown as (this: unknown) => unknown;
+    Object.defineProperty(target, name, {
+      configurable: true,
+      enumerable: false,
+      get(this: unknown): unknown {
+        // fontkit's getter makes the value and keeps it as the object's own property (configurable while this
+        // getter was there); it is then made exactly the property fontkit makes, and the methods go on the value.
+        const made = make.call(this);
+        if (this === target) {
+          Object.defineProperty(target, name, { value: made, writable: false, enumerable: false, configurable: false });
+          install(made);
+        }
+        return made;
+      },
+    });
+  };
+  on('_layoutEngine', (engine) => installOnEngine(target, engine, account));
+  on('_cmapProcessor', (processor) => installOnCmap(processor, account));
+}
+
+/**
+ * The account of the tables of the parse `font` is a copy of (or is), held by the caller until it calls `releaseFile`,
+ * with the faster lookups installed on `font` and on `draw`, a second copy of the same parse. For a font book, and for
+ * tests that compare a font object with them and one without. `undefined` for an object that is not a parse fontkit
+ * made (no `directory`).
+ * @internal
+ */
+export function withFasterLookups(font: Font, draw?: Font): FileAccount | undefined {
+  const file = (font as unknown as { directory?: unknown }).directory;
+  if (typeof file !== 'object' || file === null) return undefined;
+  const account = accountOf(file);
+  holdFile(account);
+  installFasterLookups(font, account);
+  if (draw !== undefined && (draw as unknown as { directory?: unknown }).directory === file) installFasterLookups(draw, account);
+  return account;
+}
+
+/**
+ * A kept file the memory forgets: the lookup tables of its parse are given back once no render holds it any longer
+ * (`withFasterLookups`).
+ */
+const dropped = (kept: Kept): void => keepFile(accountOf(kept.font.directory), false);
+
+/**
  * Font files parsed once and kept across renders, keyed by the SHA-256 of their bytes and their length,
  * never by family or by the array they came in: the same bytes in another array are found again, and two
  * different files of the same family, weight and style are never taken for each other. A font is kept once
@@ -399,10 +612,12 @@ export class FontMemory {
     if (kept.bytes <= this.maxBytes && this.maxFonts > 0) {
       this.#kept.set(key, kept);
       this.#bytes += kept.bytes;
+      keepFile(accountOf(kept.font.directory), true);
       for (const [oldest, gone] of this.#kept) {
         if (this.#kept.size <= this.maxFonts && this.#bytes <= this.maxBytes) break;
         this.#kept.delete(oldest);
         this.#bytes -= gone.bytes;
+        dropped(gone);
       }
     }
     return { font: copyOf(kept), draw: copyOf(kept) };
@@ -425,6 +640,7 @@ export class FontMemory {
 
   /** Forgets every font, and starts counting again. */
   clear(): void {
+    for (const kept of this.#kept.values()) dropped(kept);
     this.#kept.clear();
     this.#bytes = 0;
     this.hits = 0;
@@ -469,6 +685,13 @@ export interface FontBookOptions {
    * strings, none twice.
    */
   fallbackFonts?: readonly string[];
+  /**
+   * Whether the book makes fontkit's lookups faster on the font objects it makes (`withFasterLookups`), holding the
+   * tables of their parses until `release` is called. Set by `render`, which calls `release` when it ends, however it
+   * ends; off for every other book, which may live as long as its caller keeps it.
+   * @internal
+   */
+  lookupTables?: boolean;
 }
 
 /** The most fallback font families a render takes. */
@@ -522,6 +745,8 @@ export class FontBook {
   #heldGlyphs = 0;
   /** Set once a run did not fit under `#maxKept` (or it is 0): from then on nothing is kept or held. */
   #full: boolean;
+  /** The accounts of the lookup tables of the parses this book holds (`lookupTables`), until `release`. */
+  readonly #files = new Set<FileAccount>();
 
   constructor(fonts: FontInput[], options: FontBookOptions = {}) {
     this.features = new FontFeatures(options.checkpoint);
@@ -530,6 +755,27 @@ export class FontBook {
     this.#maxKept = options.maxKeptGlyphs ?? MAX_KEPT_GLYPHS;
     this.#full = !(this.#maxKept > 0);
     this.#beforeKeeping = options.beforeKeeping;
+    try {
+      this.#fallbacks = this.#register(fonts, options);
+    } catch (error) {
+      // A book that is not made holds nothing.
+      this.release();
+      throw error;
+    }
+  }
+
+  /**
+   * Gives back the lookup tables this book holds (`lookupTables`): those of a parse made for it go, those of a file
+   * the font memory keeps stay with the memory. Called once the render ends; the book makes no more of them after.
+   * @internal
+   */
+  release(): void {
+    for (const account of this.#files) releaseFile(account);
+    this.#files.clear();
+  }
+
+  /** Reads the fonts and the fallback families into the book (see the constructor); returns the families. */
+  #register(fonts: FontInput[], options: FontBookOptions): string[] {
     for (const input of fonts) {
       options.checkpoint?.();
       const key = keyOf(input.family, input.weight, input.style === 'italic');
@@ -540,6 +786,12 @@ export class FontBook {
         });
       }
       const { font, draw } = options.memory ? options.memory.open(input) : { font: parse(input), draw: undefined };
+      // Held at once, before the next file is opened, so that a file the memory drops meanwhile is still counted.
+      if (options.lookupTables) {
+        const account = withFasterLookups(font, draw);
+        if (account !== undefined && this.#files.has(account)) releaseFile(account);
+        else if (account !== undefined) this.#files.add(account);
+      }
       const upem = font.unitsPerEm;
       // Read when first asked for: only the line-distance model between lines needs it.
       let cap: number | undefined;
@@ -558,8 +810,8 @@ export class FontBook {
       this.#faces.set(key, face);
       this.#names.set(face, { family: input.family, weight: input.weight, italic: input.style === 'italic' });
     }
-    this.#fallbacks = [...(options.fallbackFonts ?? [])];
-    this.#fallbacks.forEach((family, index) => {
+    const fallbacks = [...(options.fallbackFonts ?? [])];
+    fallbacks.forEach((family, index) => {
       options.checkpoint?.();
       const path = `options.fallbackFonts[${index}]`;
       const refuse = (reason: string): RenderError =>
@@ -570,6 +822,7 @@ export class FontBook {
       // A line broken at a space ends with a space drawn in the face of its last run.
       for (const face of faces) if (!this.has(face, 0x20)) throw refuse(`has no space character in ${face.key}`);
     });
+    return fallbacks;
   }
 
   /**

@@ -10,3 +10,9 @@ declare module 'fontkit/shapers/ArabicShaper' {
     ): void;
   };
 }
+
+// fontkit's OpenType processor and glyph class, whose prototypes the tests of the faster lookups check are unchanged.
+declare module 'fontkit/shapers/DefaultShaper' {
+  export const OTProcessor: { prototype: object };
+  export const GlyphInfo: { prototype: object };
+}
