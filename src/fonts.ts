@@ -289,7 +289,15 @@ interface Kept {
   readonly font: Font;
   readonly properties: PropertyDescriptorMap;
   readonly bytes: number;
+  /** The file's number (`FontMemory.open`), once a memory keeps it. */
+  readonly file?: number;
 }
+
+/**
+ * The number the next font file a font memory keeps gets, for every font memory of the process: so that no number is
+ * ever given to two files, also after a memory forgot a file and read it again, or was emptied.
+ */
+let nextFile = 0;
 
 /** What fontkit keeps on a font object for the glyphs it has made: never shared between two copies. */
 const GLYPH_CACHES = ['_glyphs', '_glyphsByCharacters'];
@@ -382,22 +390,27 @@ export class FontMemory {
 
   /**
    * Two parsed fonts of the file, one to lay out with and one to draw with, from the memory or read now.
-   * The second is `undefined` for a file the memory cannot keep. Throws as `parse` does.
+   * The second is `undefined` for a file the memory cannot keep. Throws as `parse` does. `file` is the file's
+   * number while this memory keeps it, the key by which the text memory knows the file: given when the file is kept,
+   * the same each time it is found again, and never given to another file in the process, so a file forgotten and
+   * read again gets a new one. `undefined` for a file the memory does not keep.
    */
-  open(input: FontInput): { font: Font; draw: Font | undefined } {
+  open(input: FontInput): { font: Font; draw: Font | undefined; file: number | undefined } {
     const key = fontKey(input.data);
     let kept = this.#kept.get(key);
     if (kept) {
       this.hits += 1;
       this.#kept.delete(key);
       this.#kept.set(key, kept);
-      return { font: copyOf(kept), draw: copyOf(kept) };
+      return { font: copyOf(kept), draw: copyOf(kept), file: kept.file };
     }
     this.misses += 1;
     const font = parse(input);
     kept = keep(font, input.data.length);
-    if (!kept) return { font, draw: undefined };
+    if (!kept) return { font, draw: undefined, file: undefined };
     if (kept.bytes <= this.maxBytes && this.maxFonts > 0) {
+      kept = { ...kept, file: nextFile };
+      nextFile += 1;
       this.#kept.set(key, kept);
       this.#bytes += kept.bytes;
       for (const [oldest, gone] of this.#kept) {
@@ -406,7 +419,7 @@ export class FontMemory {
         this.#bytes -= gone.bytes;
       }
     }
-    return { font: copyOf(kept), draw: copyOf(kept) };
+    return { font: copyOf(kept), draw: copyOf(kept), file: kept.file };
   }
 
   /** Fonts kept. */
@@ -437,9 +450,208 @@ export class FontMemory {
 export const fontMemory: FontMemory = new FontMemory();
 registerMemory('fonts', () => fontMemory.clear());
 
+/** The most bytes the shaped texts kept across renders take, in all, counted as `TextMemory` counts them. */
+export const MAX_TEXT_MEMORY_BYTES = 4_000_000;
+/**
+ * What an entry of the text memory is counted for besides its key and its packed run: its place in the map, the
+ * objects that hold it and the key's own header. Measured at most 318 bytes on Node 26 (an entry of a text of one
+ * character in a map half full, the most an entry takes), so that the count is an upper bound of the memory held.
+ */
+const ENTRY_BYTES = 320;
+/** The multiplier that packs a glyph id or a code unit offset with a count of code points in one number of a `TextEntry`. */
+const PACKED = 8192;
+/** A recorded call of the shaper made for the space character, U+0020, which it looks up after every text. */
+const THE_SPACE = -1;
+/** The most numbers of recorded calls kept for one text: two a call, far more than the calls of a text of `MAX_SHAPED` units. */
+const MAX_CALL_NUMBERS = 8 * MAX_SHAPED + 64;
+
+/** Whether a number is a glyph id that a `TextEntry` holds: a whole number from 0 to 65,535. */
+const isGlyphId = (id: number): boolean => Number.isInteger(id) && id >= 0 && id <= 0xffff;
+
+/**
+ * Where the code points `characters` start a run of `text` at the code unit `from`: the code unit after them, or -1
+ * when they are not the code points there, one by one (an unpaired surrogate is a code point of its own, as fontkit
+ * reads it).
+ */
+const spellsFrom = (text: string, from: number, characters: readonly number[]): number => {
+  let at = from;
+  for (const codePoint of characters) {
+    if (at >= text.length || text.codePointAt(at) !== codePoint) return -1;
+    at += codePoint > 0xffff ? 2 : 1;
+  }
+  return at;
+};
+
+/** `count` code points of `text` from the code unit `from`, in a new array, as fontkit passes them to `getGlyph`. */
+const codePointsAt = (text: string, from: number, count: number): number[] => {
+  const codePoints: number[] = [];
+  let at = from;
+  for (let k = 0; k < count; k += 1) {
+    const codePoint = text.codePointAt(at)!;
+    codePoints.push(codePoint);
+    at += codePoint > 0xffff ? 2 : 1;
+  }
+  return codePoints;
+};
+
+/**
+ * A text shaped in an earlier render, as the text memory keeps it: the advance in font units, and in `data`, one
+ * `Int32Array` over memory outside the heap, for each glyph its id times `PACKED` plus the number of code points it
+ * covers, then four positions a glyph (as a kept run holds them), then two numbers for each call of `getGlyph` the
+ * shaper made, in order: the glyph id, and where in the text its code points start (in code units) times `PACKED`
+ * plus how many there are, or `THE_SPACE`. No code point is stored: on a hit they are read from the text in hand,
+ * which is the text of the key.
+ */
+class TextEntry {
+  readonly units: number;
+  readonly glyphs: number;
+  readonly data: Int32Array;
+
+  constructor(units: number, glyphs: number, data: Int32Array) {
+    this.units = units;
+    this.glyphs = glyphs;
+    this.data = data;
+  }
+}
+
+/**
+ * The entry for a run `measure` has just shaped from `text`, with the calls of `getGlyph` recorded while it was
+ * shaped; `undefined` when it cannot be kept: its glyphs do not spell `text` in order (`spellsText`), a glyph id is
+ * outside what an entry holds, or a position is not a whole number that an `Int32Array` holds (`isInt32`).
+ */
+const entryOf = (run: GlyphRun, text: string, units: number, calls: readonly number[]): TextEntry | undefined => {
+  const { glyphs, positions } = run;
+  const n = glyphs.length;
+  if (positions.length !== n || !spellsText(glyphs, text)) return undefined;
+  const data = new Int32Array(new ArrayBuffer((5 * n + calls.length) * 4));
+  for (let i = 0; i < n; i += 1) {
+    const glyph = glyphs[i]!;
+    const { xAdvance, yAdvance, xOffset, yOffset } = positions[i]!;
+    if (!isGlyphId(glyph.id) || !isInt32(xAdvance) || !isInt32(yAdvance) || !isInt32(xOffset) || !isInt32(yOffset)) return undefined;
+    data[i] = glyph.id * PACKED + glyph.codePoints.length;
+    data[n + 4 * i] = xAdvance;
+    data[n + 4 * i + 1] = yAdvance;
+    data[n + 4 * i + 2] = xOffset;
+    data[n + 4 * i + 3] = yOffset;
+  }
+  data.set(calls, 5 * n);
+  return new TextEntry(units, n, data);
+};
+
+/**
+ * Texts shaped by earlier renders that allow it (`rememberText`), kept across renders, so that a later render does
+ * not shape them again. Keyed by the number of the font file in the font memory (`FontMemory.open`), the features
+ * of the text that the font has, the script of a piece without one of its own, and the text itself as it is handed
+ * to the shaper, compared exactly; never by the size, from which the width is computed as for a text shaped. A
+ * text is kept only once its shaping has returned, and only when its glyphs spell it in order and its positions are
+ * whole numbers (`entryOf`). In two generations: new entries go into the recent one, which becomes the older one
+ * when it would pass half of `maxBytes`, the old older one forgotten; an entry found in the older generation moves
+ * into the recent one. So an entry not used lives until two generations have been filled after its last use, and
+ * the memory never counts more than `maxBytes`: 2 bytes a code unit of its key, its packed run and `ENTRY_BYTES`
+ * for each entry. Read only by `FontBook.measure`, for the text of its key; nothing else returns an entry, and
+ * nothing of an entry reaches an error.
+ * @internal
+ */
+export class TextMemory {
+  #recent = new Map<string, TextEntry>();
+  #older = new Map<string, TextEntry>();
+  #recentBytes = 0;
+  #olderBytes = 0;
+  /** Texts found and texts not found, for tests. */
+  hits = 0;
+  misses = 0;
+
+  readonly maxBytes: number;
+
+  constructor(maxBytes: number = MAX_TEXT_MEMORY_BYTES) {
+    this.maxBytes = maxBytes;
+  }
+
+  /** The entry of `key`, moved into the recent generation when it was in the older one. For `FontBook.measure` alone. */
+  get(key: string): TextEntry | undefined {
+    const recent = this.#recent.get(key);
+    if (recent !== undefined) {
+      this.hits += 1;
+      return recent;
+    }
+    const older = this.#older.get(key);
+    if (older === undefined) {
+      this.misses += 1;
+      return undefined;
+    }
+    this.hits += 1;
+    this.#older.delete(key);
+    this.#olderBytes -= costOf(key, older);
+    this.#put(key, older);
+    return older;
+  }
+
+  /** Keeps `entry` under `key`; one larger than half of `maxBytes` is not kept. For `FontBook.measure` alone. */
+  set(key: string, entry: TextEntry): void {
+    if (!this.#recent.has(key) && !this.#older.has(key)) this.#put(key, entry);
+  }
+
+  #put(key: string, entry: TextEntry): void {
+    const cost = costOf(key, entry);
+    if (cost * 2 > this.maxBytes) return;
+    if ((this.#recentBytes + cost) * 2 > this.maxBytes) {
+      this.#older = this.#recent;
+      this.#olderBytes = this.#recentBytes;
+      this.#recent = new Map();
+      this.#recentBytes = 0;
+    }
+    this.#recent.set(key, entry);
+    this.#recentBytes += cost;
+  }
+
+  /** Texts kept. */
+  get size(): number {
+    return this.#recent.size + this.#older.size;
+  }
+
+  /** Bytes of the texts kept, as counted. */
+  get bytes(): number {
+    return this.#recentBytes + this.#olderBytes;
+  }
+
+  /** Forgets every text, and starts counting again. */
+  clear(): void {
+    this.#recent = new Map();
+    this.#older = new Map();
+    this.#recentBytes = 0;
+    this.#olderBytes = 0;
+    this.hits = 0;
+    this.misses = 0;
+  }
+}
+
+/** What an entry is counted for (see `TextMemory`). */
+const costOf = (key: string, entry: TextEntry): number => key.length * 2 + entry.data.byteLength + ENTRY_BYTES;
+
+/**
+ * The number of the font file of each face whose texts the text memory keeps (`FontBook.#watch`), held by the face:
+ * only renders with the text memory add to it, and a face's entry goes with the face.
+ */
+const fileOfFace = new WeakMap<Face, number>();
+
+/**
+ * The calls of `getGlyph` the shaper makes while `FontBook.measure` shapes a text for the text memory, two numbers a
+ * call (see `TextEntry`). Shaping is synchronous, so one array serves every render of the thread.
+ */
+const recordedCalls: number[] = [];
+
+/** The text memory that renders with `rememberText: true` share. @internal */
+export const textMemory: TextMemory = new TextMemory();
+registerMemory('text', () => textMemory.clear());
+
 export interface FontBookOptions {
   /** Parsed fonts kept across renders; without it, every font is read from its bytes. */
   memory?: FontMemory;
+  /**
+   * Shaped texts kept across renders (`rememberText`), for the faces whose files `memory` keeps; without it, every
+   * text is shaped, and the font objects are left as fontkit makes them.
+   */
+  textMemory?: TextMemory;
   /** Called before each font is read and while the features of a text are looked up (`ownFeatures`); may throw to stop. */
   checkpoint?: () => void;
   /**
@@ -462,7 +674,8 @@ export interface FontBookOptions {
    * Called with the positions of each run `measure` shaped and may keep for the writer (`keepForDrawing`), the
    * shaper's own objects, and the text they were shaped from, once its width is read and before the positions are
    * packed: the run is held, and kept, with the values they have when it returns. For tests, to plant a value the
-   * shaper gives with none of their fonts, such as one that is not a whole number; it changes no width.
+   * shaper gives with none of their fonts, such as one that is not a whole number; it changes no width. Not called
+   * for a run found in the text memory, which keeps the shaper's values.
    * @internal
    */
   beforeKeeping?: (positions: GlyphRun['positions'], text: string) => void;
@@ -480,7 +693,8 @@ export const MAX_FALLBACK_FONTS = 8;
  * Registered faces, with measuring and glyph checks. Remembers the widths it has measured, so the same
  * text in the same style is shaped once; that memory is bounded and changes no result. Keeps the glyphs it
  * shaped for the texts that are drawn, for the writer (`keepForDrawing`), within a bound of its own. Made once
- * per render, so renders share nothing but the parsed fonts of a `FontMemory`, which hold nothing of a render.
+ * per render, so renders share nothing but the parsed fonts of a `FontMemory`, which hold nothing of a render,
+ * and, where a render allows it, the shaped texts of a `TextMemory`, which give exactly what shaping gives.
  */
 export class FontBook {
   readonly #faces = new Map<string, Face>();
@@ -524,9 +738,19 @@ export class FontBook {
   #heldGlyphs = 0;
   /** Set once a run did not fit under `#maxKept` (or it is 0): from then on nothing is kept or held. */
   #full: boolean;
+  /** The shaped texts kept across renders, when the render allows it. */
+  readonly #textMemory: TextMemory | undefined;
+  /**
+   * While `measure` shapes a text for the text memory, that text; where in the text the last recorded call's code
+   * points ended; and whether every call so far could be recorded (`#record`, into `recordedCalls`).
+   */
+  #recording: string | undefined;
+  #cursor = 0;
+  #recordable = false;
 
   constructor(fonts: FontInput[], options: FontBookOptions = {}) {
     this.features = new FontFeatures(options.checkpoint);
+    this.#textMemory = options.memory ? options.textMemory : undefined;
     this.#maxRemembered = options.remember ?? MAX_REMEMBERED;
     this.#maxShaped = options.maxShapedCharacters ?? Infinity;
     this.#maxKept = options.maxKeptGlyphs ?? MAX_KEPT_GLYPHS;
@@ -541,7 +765,7 @@ export class FontBook {
           reason: 'duplicate face',
         });
       }
-      const { font, draw } = options.memory ? options.memory.open(input) : { font: parse(input), draw: undefined };
+      const { font, draw, file } = options.memory ? options.memory.open(input) : { font: parse(input), draw: undefined, file: undefined };
       const upem = font.unitsPerEm;
       // Read when first asked for: only the line-distance model between lines needs it.
       let cap: number | undefined;
@@ -559,6 +783,7 @@ export class FontBook {
       };
       this.#faces.set(key, face);
       this.#names.set(face, { family: input.family, weight: input.weight, italic: input.style === 'italic' });
+      if (this.#textMemory !== undefined && file !== undefined && this.#watch(font)) fileOfFace.set(face, file);
     }
     this.#fallbacks = [...(options.fallbackFonts ?? [])];
     this.#fallbacks.forEach((family, index) => {
@@ -662,6 +887,10 @@ export class FontBook {
     this.#shaped += visible.length;
     if (this.#shaped > this.#maxShaped) throw this.#tooMuchShaped();
     const font = face._font as Font;
+    if (shaping === undefined && this.#textMemory !== undefined) {
+      const file = fileOfFace.get(face);
+      if (file !== undefined) return this.#measureKept(this.#textMemory, file, font, key, visible, own, size, script);
+    }
     let run: ShapedRun;
     let laid: GlyphRun | undefined;
     if (shaping) run = shapeRun(font, visible, own, shaping);
@@ -678,6 +907,101 @@ export class FontBook {
     if (laid !== undefined && !this.#full) this.#hold(key, visible, laid);
     this.#remember(key, width);
     return width;
+  }
+
+  /**
+   * `measure` for a text without a shaping in a face whose texts the text memory keeps, once the text is charged to
+   * `maxShapedCharacters` as if it were shaped. Found there (by the file, the features the font has, the script and
+   * the text), the shaper's calls of `getGlyph` recorded with it are made again in order, so that the font object
+   * holds exactly the glyphs, with the same code points, that shaping would have left in it, and its width and run
+   * are the shaper's. Otherwise the text is shaped as `measure` shapes it, with the calls recorded (`#record`), and
+   * kept once the shaper has returned, if it can be (`entryOf`).
+   */
+  #measureKept(memory: TextMemory, file: number, font: Font, key: string, text: string, own: string[], size: number, script: NeutralScript | undefined): number {
+    const memoryKey = `${file}\0${JSON.stringify(own)}\0${script ?? ''}\0${text}`;
+    const known = memory.get(memoryKey);
+    if (known !== undefined) {
+      const data = known.data;
+      for (let i = 5 * known.glyphs; i < data.length; i += 2) {
+        const where = data[i + 1]!;
+        font.getGlyph(data[i]!, where === THE_SPACE ? [0x20] : codePointsAt(text, Math.floor(where / PACKED), where % PACKED));
+      }
+      const width = (known.units / font.unitsPerEm) * size;
+      if (!this.#full) this.#holdKnown(key, text, known, font);
+      this.#remember(key, width);
+      return width;
+    }
+    recordedCalls.length = 0;
+    this.#cursor = 0;
+    this.#recordable = true;
+    this.#recording = text;
+    let laid: GlyphRun;
+    try {
+      laid = script ? font.layout(text, own.length > 0 ? own : undefined, script) : font.layout(text, own.length > 0 ? own : undefined);
+    } finally {
+      this.#recording = undefined;
+    }
+    let units = 0;
+    for (const position of laid.positions) units += position.xAdvance;
+    const width = (units / font.unitsPerEm) * size;
+    // Packed before the run is held, from the positions as the shaper gave them.
+    const entry = this.#recordable ? entryOf(laid, text, units, recordedCalls) : undefined;
+    if (entry !== undefined) memory.set(memoryKey, entry);
+    if (!this.#full) this.#hold(key, text, laid);
+    this.#remember(key, width);
+    return width;
+  }
+
+  /**
+   * Has the font object of a face record, for the text memory, the calls of `getGlyph` the shaper makes while
+   * `measure` shapes a text (`#recording`), by an own `getGlyph` that records each call and then makes it as
+   * fontkit does. Fontkit makes, and finds again, every glyph through `getGlyph`, and a call with code points gives a
+   * glyph with exactly those code points whatever the font object made before; so a text whose calls all have code
+   * points shapes alike whatever was shaped before, and making the same calls again leaves the font object as shaping
+   * leaves it. `false`, and nothing installed, for a font with Apple's layout table (`morx`), which fontkit shapes in
+   * another way, and for a font object that has an own `getGlyph` already.
+   */
+  #watch(font: Font): boolean {
+    const getGlyph = font.getGlyph;
+    if (typeof getGlyph !== 'function' || Object.hasOwn(font, 'getGlyph') || Object.hasOwn(font.directory.tables, 'morx')) return false;
+    const record = (glyph: number, characters: readonly number[] | undefined): void => {
+      if (this.#recording !== undefined) this.#record(this.#recording, glyph, characters);
+    };
+    Object.defineProperty(font, 'getGlyph', {
+      configurable: true,
+      writable: true,
+      value: function (this: Font, glyph: number, characters?: number[]): Glyph {
+        record(glyph, characters);
+        return getGlyph.call(this, glyph, characters);
+      },
+    });
+    return true;
+  }
+
+  /**
+   * Records a call of `getGlyph` the shaper makes while shaping `text` for the text memory: the glyph id, and where
+   * its code points start in `text`, looked for where the last call's ended and else at the start of the text (the
+   * shaper makes its glyphs in the order of the text, in one pass for the characters and one for the glyphs it
+   * gives), or the space character, which it looks up after every text. A call without code points, whose glyph
+   * depends on what the font object made before, or with code points found neither way, and the text is not kept.
+   */
+  #record(text: string, glyph: number, characters: readonly number[] | undefined): void {
+    if (!this.#recordable) return;
+    if (characters === undefined || characters.length === 0 || !isGlyphId(glyph) || recordedCalls.length >= MAX_CALL_NUMBERS) {
+      this.#recordable = false;
+      return;
+    }
+    let from = this.#cursor;
+    let end = spellsFrom(text, from, characters);
+    if (end < 0 && from !== 0) {
+      from = 0;
+      end = spellsFrom(text, 0, characters);
+    }
+    if (end >= 0) {
+      recordedCalls.push(glyph, from * PACKED + characters.length);
+      this.#cursor = end;
+    } else if (characters.length === 1 && characters[0] === 0x20) recordedCalls.push(glyph, THE_SPACE);
+    else this.#recordable = false;
   }
 
   /**
@@ -717,6 +1041,39 @@ export class FontBook {
     if (positions === undefined) return;
     this.#held.set(key, { glyphs: run.glyphs, positions, text });
     this.#heldGlyphs += glyphs;
+    this.#letGo();
+  }
+
+  /**
+   * `#hold` for a text found in the text memory, once the shaper's calls are made again: the glyphs of its run, the
+   * ones those calls made, each found again with the code points it covers in `text`, and its positions in an array
+   * of the run's own, as `#hold` packs them.
+   */
+  #holdKnown(key: string, text: string, known: TextEntry, font: Font): void {
+    const n = known.glyphs;
+    if (n > MAX_HELD_GLYPHS || this.#kept.has(key)) return;
+    const held = this.#held.get(key);
+    if (held !== undefined) {
+      this.#held.delete(key);
+      this.#heldGlyphs -= held.glyphs.length;
+    }
+    const data = known.data;
+    const glyphs: Glyph[] = [];
+    let at = 0;
+    for (let i = 0; i < n; i += 1) {
+      const codePoints = codePointsAt(text, at, data[i]! % PACKED);
+      for (const codePoint of codePoints) at += codePoint > 0xffff ? 2 : 1;
+      glyphs.push(font.getGlyph(Math.floor(data[i]! / PACKED), codePoints));
+    }
+    const positions = new Int32Array(new ArrayBuffer(n * 16));
+    positions.set(data.subarray(n, 5 * n));
+    this.#held.set(key, { glyphs, positions, text });
+    this.#heldGlyphs += n;
+    this.#letGo();
+  }
+
+  /** Lets go of the runs held longest until at most `MAX_HELD_GLYPHS` glyphs are held. */
+  #letGo(): void {
     for (const [oldest, gone] of this.#held) {
       if (this.#heldGlyphs <= MAX_HELD_GLYPHS) break;
       this.#held.delete(oldest);

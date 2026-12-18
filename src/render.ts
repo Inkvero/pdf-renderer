@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { RenderError } from './errors.ts';
-import { FontBook, fontMemory } from './fonts.ts';
+import { FontBook, fontMemory, textMemory } from './fonts.ts';
 import type { FontInput } from './fonts.ts';
 import { createGuard, drive } from './guard.ts';
 import type { Guard } from './guard.ts';
@@ -120,7 +120,8 @@ export interface RenderOptions {
    * and a later render with `rememberText: true` that sets the same text in the same file with the same features
    * takes it instead of shaping it again. The result is the same bytes either way. The texts are kept as they are,
    * so the memory holds the content of earlier documents: at most 4,000,000 bytes, in two generations, the least
-   * recently used dropped first, until `clearMemory` empties it. Nothing is kept with `rememberFonts: false`.
+   * recently used dropped first, until `clearMemory` empties it. Nothing is kept or used with `rememberFonts: false`.
+   * `createTextChecker` refuses it, as it refuses `assets`: a checker shapes no text.
    */
   rememberText?: boolean;
   /**
@@ -129,8 +130,9 @@ export interface RenderOptions {
    * bytes, and a later render with `rememberPictures: true` takes what was read and compressed from it before
    * instead of doing that work again. The result is the same bytes either way, and every limit counts as without it.
    * The memory holds the pixels of earlier documents' pictures: at most 8 files and 32,000,000 bytes (a picture that
-   * would take more than 16,000,000 bytes is not kept), the one used longest ago dropped first, until `clearMemory` empties it. A file is
-   * kept once a render has read and embedded it whole; a render stopped half way keeps nothing of it.
+   * would take more than 16,000,000 bytes is not kept), the one used longest ago dropped first, until `clearMemory`
+   * empties it. A file is kept once a render has read and embedded it whole; a render stopped half way keeps nothing
+   * of it. `createTextChecker` refuses it, as it refuses `assets`: a checker reads no picture.
    */
   rememberPictures?: boolean;
 }
@@ -260,7 +262,7 @@ export async function render(document: DocumentNode, options: RenderOptions): Pr
 async function renderDocument(document: unknown, options: RenderOptions): Promise<RenderResult> {
   const started = performance.now();
   // The caller's objects are read here, once; everything after works on this copy (except `signal.aborted`).
-  const { signal, timeoutMs, limits, fonts, fallbackFonts, assets: assetInput, rememberFonts, rememberPictures, inputBytes } = readOptions(options);
+  const { signal, timeoutMs, limits, fonts, fallbackFonts, assets: assetInput, rememberFonts, rememberText, rememberPictures, inputBytes } = readOptions(options);
   const guard = createGuard({ signal, timeoutMs, started });
 
   // The size check bounds everything after it, so it runs before the tree is validated or anything is read.
@@ -270,7 +272,8 @@ async function renderDocument(document: unknown, options: RenderOptions): Promis
     checkpoint: guard.checkpoint,
     maxShapedCharacters: limits.maxShapedCharacters,
     fallbackFonts,
-    ...(rememberFonts ? { memory: fontMemory } : {}),
+    // The kept texts are known by their font files in the font memory: without it, nothing is kept.
+    ...(rememberFonts ? { memory: fontMemory, ...(rememberText ? { textMemory } : {}) } : {}),
   });
   const pictures = rememberPictures ? new PictureSession() : undefined;
   const assets = await resolveAssets(assetInput, guard, limits, pictures);
