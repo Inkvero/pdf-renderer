@@ -724,6 +724,23 @@ describe('the bound of the text memory', () => {
     expect(memory.size).toBeGreaterThan(keptTexts);
   });
 
+  it('is counted again from each text a book finds, so that a book that finds texts goes on keeping and looking up', () => {
+    const memory = new TextMemory(40_000);
+    const [found, ...texts] = textsOf(21, 32);
+    // An earlier book keeps one text.
+    measureIn(memory, found!);
+    const first = memory.bytes;
+    // Less than half the bound kept, then that text found, then as much again: more than half in all, less since.
+    const book = new FontBook(inter(), { memory: fontMemory, textMemory: memory });
+    const face = book.face('Inter', 400, false);
+    for (const t of texts.slice(0, 10)) book.measure(face, t, 10);
+    book.measure(face, found!, 10);
+    for (const t of texts.slice(10)) book.measure(face, t, 10);
+    expect((memory.bytes - first) * 2).toBeGreaterThan(memory.maxBytes);
+    // Every text was looked up, and every new one kept.
+    expect([memory.hits, memory.misses, memory.size]).toEqual([1, 1 + texts.length, 1 + texts.length]);
+  });
+
   it('gives the bytes of shaping every text to a document with more text than it holds, render after render', { timeout: 120_000 }, async () => {
     const next = random(31);
     const letters = 'abcdefghijklmnopqrstuvwxyz';
@@ -845,13 +862,18 @@ describe('nothing of a kept text can be read', () => {
     // The memory filled to its bound, in both generations, with texts in every face of those renders, each with a
     // mark of its own (`MARK` and a number), and filled again every 300 renders.
     const MARK = 'Vexkolq';
-    const faces = [...sets.values()].flatMap((inputs) => {
-      const book = new FontBook(inputs, { memory: fontMemory, textMemory });
-      return inputs.map((input) => ({ book, face: book.face(input.family, input.weight, input.style === 'italic') }));
-    });
+    // Books of their own for each filling: a book that has kept half the bound without finding a text keeps no more,
+    // and every mark is new. A filling that has not reached the bound after `MAX_MARKS` marks stops, and fails below.
+    const booksOf = (): { book: FontBook; face: Face }[] =>
+      [...sets.values()].flatMap((inputs) => {
+        const book = new FontBook(inputs, { memory: fontMemory, textMemory });
+        return inputs.map((input) => ({ book, face: book.face(input.family, input.weight, input.style === 'italic') }));
+      });
+    const MAX_MARKS = 20_000;
     let marked = 0;
     const fill = (): void => {
-      while (textMemory.bytes <= MAX_TEXT_MEMORY_BYTES - 20_000) {
+      const faces = booksOf();
+      for (let k = 0; k < MAX_MARKS && textMemory.bytes <= MAX_TEXT_MEMORY_BYTES - 20_000; k += 1) {
         const { book, face } = faces[marked % faces.length]!;
         marked += 1;
         book.measure(face, `${MARK}${marked.toString(36)} Dear Ms Rivera, thank you for your order`, 10);
