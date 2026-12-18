@@ -16,6 +16,7 @@ import * as entry from '../src/index.ts';
 import { A4, RenderError, clearMemory, heading, paragraph, render, table, text } from '../src/index.ts';
 import type { Block, DocumentNode, RenderOptions } from '../src/index.ts';
 import { loadFont } from './support/fixtures.ts';
+import { withScriptList, withScriptsRenamed, withTablesRenamed } from './support/font-tables.ts';
 import { formDocument, formOptions } from './support/form.ts';
 import { random } from './support/generated-text.ts';
 import { pinnedHash } from './support/pinned.ts';
@@ -468,6 +469,130 @@ describe('what is kept', () => {
     expect(await passes(low, true)).toBe(true);
     expect(await passes(low - 1, true)).toBe(false);
     expect(await passes(low, true)).toBe(true);
+  });
+});
+
+describe('a font whose layout tables list scripts but none of the default ones', () => {
+  // fontkit lays a text out with the script a layout table lists for it, else with DFLT, dflt or latn; a table that
+  // lists scripts but none of those keeps the script of the text laid out before. A text found in the memory is not
+  // laid out, so the texts of such a font are not kept.
+  const REGULAR = DATA.get('Inter-Regular.ttf')!;
+  // Inter Regular lists DFLT and latn in GSUB, and DFLT, cyrl, grek and latn in GPOS.
+  const NO_DEFAULT = withScriptsRenamed(REGULAR, { DFLT: 'zz00', latn: 'zz01' });
+  /** Fonts whose texts are not kept: neither table lists a default script, or GSUB alone (it lists cyrl), or GPOS alone. */
+  const REFUSED: [string, Uint8Array][] = [
+    ['neither table', NO_DEFAULT],
+    ['GSUB', withScriptsRenamed(REGULAR, { DFLT: 'cyrl', latn: 'zz01' }, ['GSUB'])],
+    ['GPOS', withScriptsRenamed(REGULAR, { DFLT: 'zz00', latn: 'zz03' }, ['GPOS'])],
+  ];
+  /** Fonts whose texts are kept: as it is, with DFLT or latn alone, without layout tables, without script lists, with empty ones. */
+  const KEPT: [string, Uint8Array][] = [
+    ['Inter', new Uint8Array(REGULAR)],
+    ['DFLT alone', withScriptsRenamed(REGULAR, { latn: 'zz01' })],
+    ['latn alone', withScriptsRenamed(REGULAR, { DFLT: 'zz00' })],
+    ['no layout tables', withTablesRenamed(REGULAR, ['GSUB', 'GPOS'])],
+    ['no script lists', withScriptList(REGULAR, 'absent')],
+    ['empty script lists', withScriptList(REGULAR, 'empty')],
+  ];
+  const GREEK = 'Αθήνα';
+  const LATIN = 'AVATAR WAVE To';
+  const CYRILLIC = 'Москва';
+  /** With a ligature of Inter's GSUB, the arrow. */
+  const ARROW = 'office -> affiliate';
+  /** Each a text, then one laid out with the script of the text before it where a table lists neither. */
+  const PAIRS = [[GREEK, LATIN], [CYRILLIC, ARROW]];
+  const doc = (texts: string[]): DocumentNode => ({ ...letter(1), content: texts.map((t) => paragraph([t])) });
+  const set = (data: Uint8Array, rememberText = false): RenderOptions => ({ fonts: [{ family: 'Inter', weight: 400, style: 'normal', data: new Uint8Array(data) }], rememberText });
+  /** Whether a render found texts in the memory, as it must for a font whose texts are kept, and must not otherwise. */
+  const expectFound = async (kept: boolean, run: () => Promise<void>): Promise<void> => {
+    const hits = textMemory.hits;
+    await run();
+    expect(textMemory.hits > hits, 'texts found').toBe(kept);
+  };
+
+  it('gives the bytes it gives without the memory after a render of its first text, which is then found first', { timeout: 60_000 }, async () => {
+    for (const [name, data, kept] of [...REFUSED.map(([n, d]) => [n, d, false] as const), ...KEPT.map(([n, d]) => [n, d, true] as const)]) {
+      for (const texts of PAIRS) {
+        textMemory.clear();
+        const off = await sha(doc(texts), set(data));
+        await render(doc(texts.slice(0, 1)), set(data, true));
+        await expectFound(kept, async () => expect(await sha(doc(texts), set(data, true)), name).toBe(off));
+      }
+    }
+  });
+
+  it('gives the bytes it gives without the memory after a render of its last text', { timeout: 60_000 }, async () => {
+    for (const [name, data, kept] of [...REFUSED.map(([n, d]) => [n, d, false] as const), ...KEPT.map(([n, d]) => [n, d, true] as const)]) {
+      for (const texts of PAIRS) {
+        textMemory.clear();
+        const off = await sha(doc(texts), set(data));
+        await render(doc(texts.slice(1)), set(data, true));
+        await expectFound(kept, async () => expect(await sha(doc(texts), set(data, true)), name).toBe(off));
+      }
+    }
+  });
+
+  it('gives the bytes it gives without the memory in renders of its texts in alternating orders', { timeout: 120_000 }, async () => {
+    const orders = [[GREEK, LATIN], [LATIN, GREEK], [GREEK, CYRILLIC, ARROW, LATIN], [ARROW, LATIN, CYRILLIC, GREEK, ARROW], [CYRILLIC, ARROW, GREEK]];
+    for (const [name, data] of [...REFUSED, ...KEPT]) {
+      textMemory.clear();
+      const off: string[] = [];
+      for (const texts of orders) off.push(await sha(doc(texts), set(data)));
+      expect(new Set(off).size).toBe(orders.length);
+      for (let round = 0; round < 2; round += 1) {
+        for (const [i, texts] of orders.entries()) expect(await sha(doc(texts), set(data, true)), `${name}, ${round} ${i}`).toBe(off[i]);
+      }
+    }
+  });
+
+  it('keeps none of its texts, also when only one of its tables lists no default', { timeout: 60_000 }, async () => {
+    for (const [name, data] of REFUSED) {
+      for (const texts of [[GREEK, LATIN], [CYRILLIC, ARROW], [LATIN, GREEK, ARROW]]) await render(doc(texts), set(data, true));
+      expect([textMemory.size, textMemory.hits], name).toEqual([0, 0]);
+    }
+  });
+
+  it('still keeps the texts of a font that lists DFLT or latn, has no layout tables, or lists no script', { timeout: 60_000 }, async () => {
+    for (const [name, data] of KEPT) {
+      textMemory.clear();
+      await render(doc([GREEK, ARROW]), set(data, true));
+      expect(textMemory.size, name).toBeGreaterThan(0);
+      await expectFound(true, async () => void (await render(doc([ARROW, GREEK]), set(data, true))));
+    }
+  });
+
+  it('keeps nothing of a face whose layout engine is not as fontkit 3.0.0 leaves it', () => {
+    type Engine = { engine?: { GSUBProcessor?: { table?: object } | null; GPOSProcessor?: { table?: object } | null } };
+    const changes: ((engine: Engine) => void)[] = [
+      (engine) => {
+        engine.engine!.GPOSProcessor!.table = { ...engine.engine!.GPOSProcessor!.table, scriptList: {} };
+      },
+      (engine) => {
+        delete engine.engine!.GPOSProcessor!.table;
+      },
+      (engine) => {
+        delete engine.engine!.GSUBProcessor;
+      },
+      (engine) => {
+        delete engine.engine;
+      },
+    ];
+    for (const change of [...changes, undefined]) {
+      const memory = new TextMemory();
+      const book = new FontBook([{ family: 'Inter', weight: 400, style: 'normal', data: new Uint8Array(REGULAR) }], { memory: fontMemory, textMemory: memory });
+      const face = book.face('Inter', 400, false);
+      const font = face._font as Font & { _layoutEngine: Engine };
+      // Without a change, laid out by another font object, so that this one has no layout engine.
+      const other = fontkit.create(REGULAR) as Font;
+      const layout = (change ? font.layout.bind(font) : other.layout.bind(other)) as (...args: unknown[]) => ReturnType<Font['layout']>;
+      vi.spyOn(font, 'layout').mockImplementation(((...args: unknown[]) => {
+        const run = layout(...args);
+        change?.(font._layoutEngine);
+        return run;
+      }) as Font['layout']);
+      book.measure(face, 'invoice', 10);
+      expect(memory.size).toBe(0);
+    }
   });
 });
 
