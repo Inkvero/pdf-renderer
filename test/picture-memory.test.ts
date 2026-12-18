@@ -199,6 +199,46 @@ describe('the picture memory', () => {
   });
 });
 
+describe('a PNG found in the memory', () => {
+  it('is looked up at a checkpoint, so an abort just before it stops the render as without the memory', async () => {
+    // Two files of 960 pixels each: with maxDocumentImagePixels 1000 the second is past the limit, but an abort seen
+    // just before it is looked up stops the render first, kept or not.
+    const assets = { first: PICTURES.rgb!(), second: PICTURES.rgba!() };
+    const names = ['first', 'second'];
+    const limits = { maxDocumentImagePixels: 1_000 };
+    /** The reads of the signal made when the second file is looked up in the memory. */
+    const readsAtLookup = async (warm: boolean): Promise<number> => {
+      clearMemory();
+      if (warm) await run(names, assets, { rememberPictures: true });
+      const counter = countingSignal(Infinity);
+      const seen: number[] = [];
+      const find = pictureMemory.find.bind(pictureMemory);
+      const spy = vi.spyOn(pictureMemory, 'find').mockImplementation((key: string) => {
+        seen.push(counter.reads());
+        return find(key);
+      });
+      await run(names, assets, { signal: counter.signal, rememberPictures: true });
+      spy.mockRestore();
+      expect(seen).toHaveLength(2);
+      return seen[1]!;
+    };
+    const outcome = async (warm: boolean, at: number) => {
+      clearMemory();
+      if (warm) await run(names, assets, { rememberPictures: true });
+      const error = await run(names, assets, { signal: countingSignal(at + 1).signal, limits, rememberPictures: true }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(RenderError);
+      const { code, message, details } = error as RenderError;
+      return { code, message, details };
+    };
+    const cold = await outcome(false, await readsAtLookup(false));
+    const warm = await outcome(true, await readsAtLookup(true));
+    expect(cold.code).toBe('ABORTED');
+    expect(warm).toEqual(cold);
+    // Both files were found in the memory in the warm render: the abort came after the second was looked up.
+    expect(pictureMemory.hits).toBe(2);
+  });
+});
+
 describe('a render stopped while it embeds a PNG', () => {
   /**
    * A clock for the time limit that moves one millisecond each time it is read, so that a limit is a number of
