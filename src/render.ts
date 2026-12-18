@@ -119,7 +119,9 @@ export interface RenderOptions {
    * and a later render with `rememberText: true` that sets the same text in the same file with the same features
    * takes it instead of shaping it again. The result is the same bytes either way. The texts are kept as they are,
    * so the memory holds the content of earlier documents: at most 4,000,000 bytes, in two generations, the least
-   * recently used dropped first, until `clearMemory` empties it. Nothing is kept or used with `rememberFonts: false`.
+   * recently used dropped first, until `clearMemory` empties it. Nothing is kept or used with `rememberFonts: false`,
+   * nor with a font library (fontkit) other than the version this package depends on exactly as it is published
+   * (another version, or a copy rewritten by a bundler or a minifier).
    * `createTextChecker` refuses it, as it refuses `assets`: a checker shapes no text.
    */
   rememberText?: boolean;
