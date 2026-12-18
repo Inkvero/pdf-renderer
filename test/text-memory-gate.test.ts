@@ -4,14 +4,18 @@
 // The text memory (`rememberText`) keeps and finds texts only when fontkit's layout code is the code of the version
 // this package depends on, exactly as it is published: each fingerprint `FONTKIT_LAYOUT_CODE` lists is that of
 // fontkit 3.0.0's source text; any listed function, or any the faster lookups check, with other code or not where
-// that version has it shuts the memory for the process, and renders with `rememberText: true` then keep nothing,
-// find nothing, put nothing on the font objects and give the bytes of `rememberText: false`; the answer is read once
-// per process, on the first render that asks for the memory, and never without one.
+// that version has it, or a shaper chosen for a script other than the one that version chooses, shuts the memory for
+// the process, and renders with `rememberText: true` then keep nothing, find nothing, put nothing on the font objects
+// and give the bytes of `rememberText: false`; the scripts and shapers the package takes for that version's are read
+// again from the installed fontkit; the answer is read once per process, on the first render that asks for the
+// memory, and never without one.
 
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as fontkit from 'fontkit';
-import { FONTKIT_LAYOUT_CODE, FONTKIT_LOOKUP_CODE, fasterLookups, textMemoryGate, textMemoryOpen } from '../src/fonts.ts';
+import { DefaultShaper, choose, forCodePoints, fromOpenType } from 'fontkit/shapers/DefaultShaper';
+import type { ShaperClass } from 'fontkit/shapers/DefaultShaper';
+import { FONTKIT_LAYOUT_CODE, FONTKIT_LOOKUP_CODE, FONTKIT_SCRIPTS, SHAPER_SCRIPTS, fasterLookups, textMemoryGate, textMemoryOpen } from '../src/fonts.ts';
 import { loadFonts } from '../examples/files.ts';
 import { letter } from '../examples/letter.ts';
 import { loadFont } from './support/fixtures.ts';
@@ -37,10 +41,42 @@ const fontOf = (data: Uint8Array): Inner => fontkit.create(data) as unknown as I
 const classOf = (value: unknown): Made => (value as { constructor: Made }).constructor;
 const glyphOf = (font: Inner): unknown => (font.getGlyph as (id: number, codePoints: number[]) => unknown).call(font, 1, [0x41]);
 
+/** fontkit's `registerShaper`, which gives a script another shaper for every later layout in the process. */
+const registerShaper = (fontkit as unknown as { registerShaper(shaper: unknown, scripts?: string[]): void }).registerShaper;
+
+/** The shapers fontkit 3.0.0 registers, each found by a script it is registered for. */
+const SHAPER_TAGS: Readonly<Record<string, string>> = {
+  DefaultShaper: 'latn',
+  UniversalShaper: 'bali',
+  ArabicShaper: 'arab',
+  IndicShaper: 'deva',
+  HangulShaper: 'hang',
+  HebrewShaper: 'hebr',
+  MyanmarShaper: 'mym2',
+  ThaiShaper: 'thai',
+};
+
+/** The plan and the first glyph fontkit's default shaper is handed while Inter lays out a word. */
+const shaping = ((): { plan: object; glyph: object } => {
+  const plan = DefaultShaper.plan;
+  let seen: { plan: object; glyph: object } | undefined;
+  (DefaultShaper as { plan: ShaperClass['plan'] }).plan = function (this: unknown, ...args: Parameters<ShaperClass['plan']>) {
+    seen ??= { plan: args[0], glyph: args[1][0]! };
+    return plan.apply(this, args);
+  };
+  try {
+    (fontOf(INTER).layout as (text: string) => unknown)('office');
+  } finally {
+    (DefaultShaper as { plan: ShaperClass['plan'] }).plan = plan;
+  }
+  return seen!;
+})();
+
 /**
  * fontkit's classes, reached from font objects of the test's own fonts, not from the small fonts the package checks
  * with: a TrueType font, the same with an `sbix` table, with `COLR` and `CPAL` tables, and with a `CFF ` table in
- * place of its `glyf` table, so that `getGlyph` makes a glyph of each class.
+ * place of its `glyf` table, so that `getGlyph` makes a glyph of each class; the shapers as fontkit chooses them; and
+ * the plan and the glyph a layout hands a shaper.
  */
 const trueType = fontOf(INTER);
 const layoutEngine = trueType._layoutEngine as Inner;
@@ -59,16 +95,34 @@ const CLASSES: Readonly<Record<string, Made>> = {
   SBIXGlyph: classOf(glyphOf(fontOf(withTable(INTER, 'sbix', EMPTY)))),
   COLRGlyph: classOf(glyphOf(fontOf(withTable(withTable(INTER, 'COLR', EMPTY), 'CPAL', EMPTY)))),
   CFFGlyph: classOf(glyphOf(fontOf(withTable(withTablesRenamed(INTER, ['glyf']), 'CFF ', EMPTY)))),
+  ...Object.fromEntries(Object.entries(SHAPER_TAGS).map(([name, tag]) => [name, choose(tag) as unknown as Made])),
+  ShapingPlan: classOf(shaping.plan),
+  GlyphInfo: classOf(shaping.glyph),
 };
 /** The classes of the processors' methods, by the prefixes the tables name them with. */
 const PREFIXES: Readonly<Record<string, string>> = { GSUB: 'GSUBProcessor', GPOS: 'GPOSProcessor' };
 
-/** The function a name of the table stands for: a class, or a method or getter its class has (`Class.name`). */
+/** The functions the shaper `name` adds to a plan for Inter as stages, by their names. */
+const stagesOf = (name: string): Map<string, unknown> => {
+  const plan = new (CLASSES.ShapingPlan as unknown as new (font: unknown, script: string, direction: string) => { stages: unknown[] })(trueType, SHAPER_TAGS[name]!, 'ltr');
+  (CLASSES[name] as unknown as { planFeatures(plan: object): void }).planFeatures(plan);
+  return new Map(plan.stages.filter((stage) => typeof stage === 'function').map((stage) => [(stage as { name: string }).name, stage]));
+};
+
+/**
+ * The function a name of the table stands for: a class, or a method or getter its class has (`Class.name`); for a
+ * shaper, which fontkit uses by its static methods, the static method, and a function its `planFeatures` adds to a
+ * plan as a stage (`Shaper:name`).
+ */
 const functionOf = (name: string): unknown => {
+  const colon = name.indexOf(':');
+  if (colon > 0) return stagesOf(name.slice(0, colon)).get(name.slice(colon + 1));
   const dot = name.indexOf('.');
   if (dot < 0) return CLASSES[name];
-  const owner = CLASSES[PREFIXES[name.slice(0, dot)] ?? name.slice(0, dot)];
-  const property = owner === undefined ? undefined : Object.getOwnPropertyDescriptor(owner.prototype, name.slice(dot + 1));
+  const ownerName = PREFIXES[name.slice(0, dot)] ?? name.slice(0, dot);
+  const owner = CLASSES[ownerName];
+  const members = ownerName in SHAPER_TAGS ? owner : owner?.prototype;
+  const property = members === undefined ? undefined : Object.getOwnPropertyDescriptor(members, name.slice(dot + 1));
   return property?.get ?? property?.value;
 };
 
@@ -147,6 +201,14 @@ describe('the fingerprints of the layout code the text memory needs', () => {
     for (const name of Object.keys(FONTKIT_LAYOUT_CODE)) expect(typeof functionOf(name), name).toBe('function');
     const found = Object.fromEntries(Object.keys(FONTKIT_LAYOUT_CODE).map((name) => [name, fingerprintOf(functionOf(name))]));
     expect(found).toEqual(FONTKIT_LAYOUT_CODE);
+    // Every static method of each shaper is listed, and nothing else of it; so is every stage it adds, in order.
+    for (const name of Object.keys(SHAPER_TAGS)) {
+      const own = Object.entries(Object.getOwnPropertyDescriptors(CLASSES[name]!)).filter(([, property]) => typeof property.value === 'function');
+      const listed = Object.keys(FONTKIT_LAYOUT_CODE).filter((key) => key.startsWith(`${name}.`));
+      expect(listed.map((key) => key.slice(name.length + 1)).sort()).toEqual(own.map(([key]) => key).sort());
+      const stages = Object.keys(FONTKIT_LAYOUT_CODE).filter((key) => key.startsWith(`${name}:`));
+      expect(stages.map((key) => key.slice(name.length + 1))).toEqual([...stagesOf(name).keys()]);
+    }
   });
 
   it('open the text memory with fontkit as it is published', () => {
@@ -175,6 +237,58 @@ describe('the fingerprints of the layout code the text memory needs', () => {
   });
 });
 
+describe('the scripts fontkit chooses a shaper for', () => {
+  it("are the values of fontkit 3.0.0's Unicode script map, in its order, read again from the installed source", () => {
+    const source = readFileSync(new URL('../node_modules/fontkit/dist/node/shapers/DefaultShaper.js', import.meta.url), 'utf8');
+    const start = source.indexOf('const UNICODE_SCRIPTS = {');
+    const map = source.slice(start, source.indexOf('\n};', start));
+    const values = [...map.matchAll(/^\t\w+: (\[[^\]\n]*\]|"[^"\n]*"),?$/gm)].map((match) => JSON.parse(match[1]!) as string | string[]);
+    expect(values.length).toBe(map.split('\n').length - 1);
+    expect(values).toEqual(FONTKIT_SCRIPTS);
+    for (const tag of FONTKIT_SCRIPTS.flat()) expect([tag, typeof fromOpenType(tag)]).toEqual([tag, 'string']);
+    // What the shaper takes from a text: the value of its first character with a script of its own, or none.
+    const given = new Set(FONTKIT_SCRIPTS.map((value) => JSON.stringify(value)));
+    const seen = new Set<string>();
+    for (let codePoint = 0; codePoint <= 0x10ffff; codePoint += 1) {
+      if (codePoint === 0xd800) codePoint = 0xe000;
+      const value = forCodePoints([codePoint]);
+      if (value !== undefined) seen.add(JSON.stringify(value));
+    }
+    expect([...seen].filter((value) => !given.has(value))).toEqual([]);
+    // The scripts the renderer hands fontkit itself.
+    for (const script of ['latn', 'grek', 'cyrl', 'hebr', 'arab']) expect(FONTKIT_SCRIPTS).toContain(script);
+  });
+
+  it('are given each shaper fontkit 3.0.0 registers as that version registers them', () => {
+    expect(Object.keys(SHAPER_SCRIPTS).sort()).toEqual(Object.keys(SHAPER_TAGS).sort());
+    for (const [name, tags] of Object.entries(SHAPER_SCRIPTS)) {
+      const shaper = CLASSES[name] as unknown as ShaperClass;
+      expect([name, shaper.name, [...shaper.scripts]]).toEqual([name, name, tags]);
+      for (const tag of tags) expect([tag, choose(tag).name]).toEqual([tag, name]);
+    }
+    // Any other tag gets the default shaper.
+    const registered = new Set(Object.values(SHAPER_SCRIPTS).flat());
+    for (const tag of [...FONTKIT_SCRIPTS.flat(), 'dflt']) if (!registered.has(tag)) expect([tag, choose(tag).name]).toEqual([tag, 'DefaultShaper']);
+  });
+
+  it('shut the text memory when a script gets another shaper than fontkit 3.0.0 gives it', { timeout: 60_000 }, async () => {
+    const indic = choose('deva');
+    const thai = choose('thai');
+    for (const [tag, shaper] of [['grek', indic], ['mymr', thai], ['deva', DefaultShaper], ['latn', thai]] as const) {
+      const before = choose(tag);
+      registerShaper(shaper, [tag]);
+      try {
+        const { fonts } = await fresh();
+        expect([tag, fonts.textMemoryOpen()]).toEqual([tag, false]);
+      } finally {
+        registerShaper(before, [tag]);
+      }
+    }
+    const { fonts } = await fresh();
+    expect(fonts.textMemoryOpen()).toBe(true);
+  });
+});
+
 const { document, assets } = letter();
 const options = { fonts: loadFonts(), assets };
 
@@ -195,6 +309,13 @@ const FAKES: { name: string; fake: () => () => void }[] = [
   { name: "a function is not where fontkit 3.0.0 has it (the layout engine's layout, on each engine)", fake: layoutOnTheEngine },
   { name: 'a function only the text memory checks has other code (getGlyph)', fake: () => changed(CLASSES.TTFFont!.prototype, 'getGlyph') },
   { name: "a getter only the text memory checks has other code (a glyph's advance)", fake: () => changedGetter(CLASSES.Glyph!.prototype, 'advanceWidth') },
+  {
+    name: "a shaper registered by the caller (a copy of fontkit's default shaper, for latn)",
+    fake: () => {
+      registerShaper(class extends (DefaultShaper as unknown as new () => object) {}, ['latn']);
+      return () => registerShaper(DefaultShaper, ['latn']);
+    },
+  },
 ];
 
 describe('renders with rememberText: true', () => {
