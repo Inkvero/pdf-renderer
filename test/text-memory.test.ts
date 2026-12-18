@@ -622,26 +622,32 @@ describe('a font whose layout tables list scripts but none of the default ones',
 });
 
 describe('the bound of the text memory', () => {
-  /** Shapes `count` distinct texts of about `length` characters into `memory`, from `seed`. */
-  const fill = (memory: TextMemory, count: number, seed: number, length = 24): string[] => {
-    const book = new FontBook([{ family: 'Inter', weight: 400, style: 'normal', data: new Uint8Array(DATA.get('Inter-Regular.ttf')!) }], { memory: fontMemory, textMemory: memory });
-    const face = book.face('Inter', 400, false);
+  const inter = (): FontInput[] => [{ family: 'Inter', weight: 400, style: 'normal', data: new Uint8Array(DATA.get('Inter-Regular.ttf')!) }];
+
+  /** `count` distinct texts of about `length` characters, from `seed`. */
+  const textsOf = (count: number, seed: number, length = 24): string[] => {
     const next = random(seed);
-    const texts: string[] = [];
-    for (let i = 0; i < count; i += 1) {
+    return Array.from({ length: count }, (_, i) => {
       let t = `${seed}-${i} `;
       while (t.length < length) t += WORDS[Math.floor(next() * WORDS.length)]!;
-      texts.push(t);
-      book.measure(face, t, 10);
-      expect(memory.bytes).toBeLessThanOrEqual(memory.maxBytes);
-    }
-    return texts;
+      return t;
+    });
   };
 
   /** Measures `t` in a new book with `memory`, so that no width the book remembers answers first. */
   const measureIn = (memory: TextMemory, t: string): void => {
-    const book = new FontBook([{ family: 'Inter', weight: 400, style: 'normal', data: new Uint8Array(DATA.get('Inter-Regular.ttf')!) }], { memory: fontMemory, textMemory: memory });
+    const book = new FontBook(inter(), { memory: fontMemory, textMemory: memory });
     book.measure(book.face('Inter', 400, false), t, 10);
+  };
+
+  /** Shapes `count` distinct texts of about `length` characters into `memory`, from `seed`, each in a book of its own. */
+  const fill = (memory: TextMemory, count: number, seed: number, length = 24): string[] => {
+    const texts = textsOf(count, seed, length);
+    for (const t of texts) {
+      measureIn(memory, t);
+      expect(memory.bytes).toBeLessThanOrEqual(memory.maxBytes);
+    }
+    return texts;
   };
 
   it('is 4,000,000 bytes, counted as 2 bytes a code unit of the key, the packed run and 320 bytes an entry', () => {
@@ -696,6 +702,50 @@ describe('the bound of the text memory', () => {
     expect(memory.size).toBe(0);
     fill(memory, 1, 1, 24);
     expect(memory.size).toBe(1);
+  });
+
+  it('is not used further by a book that kept half of it without finding a text, which measures as shaping does', () => {
+    const memory = new TextMemory(40_000);
+    const texts = textsOf(40, 30);
+    const book = new FontBook(inter(), { memory: fontMemory, textMemory: memory });
+    const plain = new FontBook(inter(), { memory: fontMemory });
+    for (const t of texts) expect(book.measure(book.face('Inter', 400, false), t, 10)).toBe(plain.measure(plain.face('Inter', 400, false), t, 10));
+    // The texts kept fill no more than half the bound; the first one past it is shaped and not kept, and the texts
+    // after it are not looked for.
+    const keptTexts = memory.size;
+    expect(keptTexts).toBeGreaterThan(10);
+    expect(keptTexts).toBeLessThan(texts.length);
+    expect(memory.bytes * 2).toBeLessThanOrEqual(memory.maxBytes);
+    expect([memory.hits, memory.misses]).toEqual([0, keptTexts + 1]);
+    // A later book finds the texts kept, and keeps those after them.
+    const later = new FontBook(inter(), { memory: fontMemory, textMemory: memory });
+    for (const t of texts) expect(later.measure(later.face('Inter', 400, false), t, 10)).toBe(plain.measure(plain.face('Inter', 400, false), t, 10));
+    expect(memory.hits).toBe(keptTexts);
+    expect(memory.size).toBeGreaterThan(keptTexts);
+  });
+
+  it('gives the bytes of shaping every text to a document with more text than it holds, render after render', { timeout: 120_000 }, async () => {
+    const next = random(31);
+    const letters = 'abcdefghijklmnopqrstuvwxyz';
+    const word = (): string => Array.from({ length: 2 + Math.floor(next() * 9) }, () => letters[Math.floor(next() * 26)]).join('');
+    const document: DocumentNode = {
+      meta: { title: 'Distinct words', author: 'Example Author', lang: 'en', creationDate: '2026-12-01' },
+      page: { ...A4, margins: { top: 50, right: 50, bottom: 50, left: 50 } },
+      style: { font: 'Inter', size: 10 },
+      content: Array.from({ length: 300 }, () => paragraph([Array.from({ length: 90 }, word).join(' ') + '.'])),
+    };
+    const shaped = await sha(document, options());
+    expect(await sha(document, kept())).toBe(shaped);
+    // The first render kept about half the bound and no more; the next one finds the texts it kept.
+    expect(textMemory.bytes * 2).toBeLessThanOrEqual(MAX_TEXT_MEMORY_BYTES);
+    expect(textMemory.bytes * 4).toBeGreaterThan(MAX_TEXT_MEMORY_BYTES);
+    const firstKept = textMemory.size;
+    expect(await sha(document, kept())).toBe(shaped);
+    expect(textMemory.hits).toBe(firstKept);
+    for (let round = 0; round < 3; round += 1) {
+      expect(await sha(document, kept())).toBe(shaped);
+      expect(textMemory.bytes).toBeLessThanOrEqual(MAX_TEXT_MEMORY_BYTES);
+    }
   });
 
   it('stays within its bound over many letters', { timeout: 180_000 }, async () => {

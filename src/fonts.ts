@@ -1639,6 +1639,12 @@ export class FontBook {
   /** The faces whose script selection was read for the text memory (`selectsScriptAlike`), after their first layout. */
   readonly #scriptsRead = new Set<Face>();
   /**
+   * Bytes of the texts this book kept in the text memory since it last found one there, as the memory counts them; and
+   * whether it has stopped using the memory (`#measureKept`).
+   */
+  #keptUnfound = 0;
+  #pastMemory = false;
+  /**
    * While `measure` shapes a text for the text memory, that text; where in the text the last recorded call's code
    * points ended; and whether every call so far could be recorded (`#record`, into `recordedCalls`).
    */
@@ -1816,7 +1822,7 @@ export class FontBook {
     this.#shaped += visible.length;
     if (this.#shaped > this.#maxShaped) throw this.#tooMuchShaped();
     const font = face._font as Font;
-    if (shaping === undefined && this.#textMemory !== undefined) {
+    if (shaping === undefined && this.#textMemory !== undefined && !this.#pastMemory) {
       const file = fileOfFace.get(face);
       if (file !== undefined) return this.#measureKept(this.#textMemory, file, face, key, visible, own, size, script);
     }
@@ -1846,12 +1852,17 @@ export class FontBook {
    * are the shaper's. Otherwise the text is shaped as `measure` shapes it, with the calls recorded (`#record`), and
    * kept once the shaper has returned, if it can be (`entryOf`). After the first text shaped in the face, a face
    * whose layout depends on the script of the text laid out before (`selectsScriptAlike`) keeps and finds no text.
+   * A book that has kept half the memory's bound of texts since it last found one keeps and looks up no more texts
+   * (`#pastMemory`): its texts are more than the memory holds, and keeping more would only push out those it kept
+   * first, which a later render of the same document looks for first. Its later texts are shaped as without the
+   * memory, so this changes no result.
    */
   #measureKept(memory: TextMemory, file: number, face: Face, key: string, text: string, own: string[], size: number, script: NeutralScript | undefined): number {
     const font = face._font as Font;
     const memoryKey = `${file}\0${JSON.stringify(own)}\0${script ?? ''}\0${text}`;
     const known = memory.get(memoryKey);
     if (known !== undefined) {
+      this.#keptUnfound = 0;
       const data = known.data;
       for (let i = 5 * known.glyphs; i < data.length; i += 2) {
         const where = data[i + 1]!;
@@ -1883,7 +1894,13 @@ export class FontBook {
     }
     // Packed before the run is held, from the positions as the shaper gave them.
     const entry = this.#recordable && fileOfFace.has(face) ? entryOf(laid, text, units, recordedCalls) : undefined;
-    if (entry !== undefined) memory.set(memoryKey, entry);
+    if (entry !== undefined) {
+      const cost = costOf(memoryKey, entry);
+      if ((this.#keptUnfound + cost) * 2 <= memory.maxBytes) {
+        memory.set(memoryKey, entry);
+        this.#keptUnfound += cost;
+      } else if (cost * 2 <= memory.maxBytes) this.#pastMemory = true;
+    }
     if (!this.#full) this.#hold(key, text, laid);
     this.#remember(key, width);
     return width;
