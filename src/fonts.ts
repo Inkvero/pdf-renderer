@@ -1896,6 +1896,9 @@ export class FontBook {
     const entry = this.#recordable && fileOfFace.has(face) ? entryOf(laid, text, units, recordedCalls) : undefined;
     if (entry !== undefined) {
       const cost = costOf(memoryKey, entry);
+      // A text larger than half the bound is not kept and does not end the book's use of the memory (the last branch).
+      // No test reaches that at the published bound: an entry is at most about 222 KB (`MAX_SHAPED` code points, as many
+      // glyphs and `MAX_CALL_NUMBERS` numbers of recorded calls), against half the bound, 2,000,000 bytes.
       if ((this.#keptUnfound + cost) * 2 <= memory.maxBytes) {
         memory.set(memoryKey, entry);
         this.#keptUnfound += cost;
