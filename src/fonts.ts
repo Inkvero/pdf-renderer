@@ -353,10 +353,11 @@ const copyOf = (kept: Kept): Font => {
 };
 
 /**
- * The hash (`textHash`) of the source text of each fontkit 3.0.0 function that the faster lookups
- * (`src/vendor/fontkit-lookups`) replace or whose behaviour their results rest on. fontkit has no version it can be asked for at run time, so its
- * code is what is checked: another release, a build that changed it (minified, bundled), or a function replaced in the
- * process does not match, and fontkit then runs as it is. Each function is read and hashed once per process.
+ * The fingerprint (`fingerprint`) of the source text of each fontkit 3.0.0 function that the faster lookups
+ * (`src/vendor/fontkit-lookups`) replace or whose behaviour their results rest on. fontkit has no version it can be
+ * asked for at run time, so its code is what is checked: the copied code is used only where the installed fontkit's
+ * code is the code it was copied from. Another release, a build that changed it (minified, bundled), or a function
+ * replaced in the process does not match, and fontkit then runs as it is. Each function is read once per process.
  * @internal
  */
 export const FONTKIT_LOOKUP_CODE: Readonly<Record<string, string>> = Object.freeze({
@@ -413,11 +414,8 @@ export const fasterLookups: { expected: Readonly<Record<string, string>>; instal
   declined: 0,
 };
 
-/**
- * A 53-bit hash of a text and its length: cyrb53 (public domain), as 14 hexadecimal digits, a colon and the length.
- * It tells one release's code from another's; nothing secret is at stake, so no cryptographic hash is needed.
- */
-const textHash = (text: string): string => {
+/** A short fingerprint of a text, and its length: enough to tell one release's code from another's. */
+const fingerprint = (text: string): string => {
   let h1 = 0xdeadbeef;
   let h2 = 0x41c6ce57;
   for (let i = 0; i < text.length; i += 1) {
@@ -432,15 +430,15 @@ const textHash = (text: string): string => {
   return `${(4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16).padStart(14, '0')}:${text.length}`;
 };
 
-/** The hash of each function's source text (`textHash`), once per function and process. */
-const codeHashes = new WeakMap<object, string>();
-const codeHash = (fn: object): string => {
-  let hash = codeHashes.get(fn);
-  if (hash === undefined) {
-    hash = textHash(Function.prototype.toString.call(fn));
-    codeHashes.set(fn, hash);
+/** The fingerprint of each function's source text, once per function and process. */
+const codes = new WeakMap<object, string>();
+const codeOf = (fn: object): string => {
+  let code = codes.get(fn);
+  if (code === undefined) {
+    code = fingerprint(Function.prototype.toString.call(fn));
+    codes.set(fn, code);
   }
-  return hash;
+  return code;
 };
 
 /**
@@ -462,7 +460,7 @@ const inherited = (owner: object, name: string): ((...args: never[]) => unknown)
 const isFontkitCode = (owner: object, prefix: string, names: readonly string[]): boolean =>
   names.every((name) => {
     const fn = inherited(owner, name);
-    return fn !== undefined && codeHash(fn) === fasterLookups.expected[`${prefix}.${name}`];
+    return fn !== undefined && codeOf(fn) === fasterLookups.expected[`${prefix}.${name}`];
   });
 
 /** fontkit's glyph iterator, as the checked `applyLookups` makes one: run on a stand-in, it reads nothing of a font. */
@@ -473,7 +471,7 @@ const iteratorOf = (applyLookups: (...args: never[]) => unknown): (new (glyphs: 
     const stand: { glyphIterator?: { constructor?: unknown } } = {};
     (applyLookups as unknown as (this: unknown, ...args: unknown[]) => void).call(stand, [], [], []);
     const made = stand.glyphIterator?.constructor;
-    if (typeof made !== 'function' || codeHash(made) !== fasterLookups.expected.GlyphIterator) return undefined;
+    if (typeof made !== 'function' || codeOf(made) !== fasterLookups.expected.GlyphIterator) return undefined;
     Iterator = made as new (glyphs: unknown[]) => GlyphIterator;
     iterators.set(applyLookups, Iterator);
   }

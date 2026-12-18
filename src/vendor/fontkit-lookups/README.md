@@ -76,17 +76,18 @@ keeps the checker, and a font book made directly, use fontkit as it is.
 
 ## When it stands aside
 
-fontkit has no version it can be asked for at run time, so its code is what is checked: before anything is
-installed, the source text of every fontkit function these methods replace or rely on (`FONTKIT_LOOKUP_CODE` in
-`src/fonts.ts`, a hash and the length of each) must be that of fontkit 3.0.0, and the functions must be found on fontkit's classes,
-not on the object. For any other version, a fontkit rewritten by a bundler or minifier, or a function replaced in the
-process, nothing is installed on that object and fontkit runs as it is. Each function is hashed once per process.
+fontkit has no version it can be asked for at run time, so its code is what is checked: the copied code is used only
+where the installed fontkit's code is the code it was copied from. Before anything is installed, every fontkit function
+these methods replace or rely on (listed in `FONTKIT_LOOKUP_CODE` in `src/fonts.ts`) must have the source text of
+fontkit 3.0.0, and must be found on fontkit's classes, not on the object. For any other version, a fontkit rewritten by
+a bundler or minifier, or a function replaced in the process, nothing is installed on that object and fontkit runs as
+it is. Each function is read once per process.
 
 ## Updating
 
 fontkit is pinned exactly. On a new release of fontkit: read the changes to the functions above and to
 `GSUBProcessor.applyLookup` and `GPOSProcessor.applyLookup` (the first check of every lookup type), apply them here,
-and replace the hashes in `FONTKIT_LOOKUP_CODE` with those of the new release (`textHash` in `src/fonts.ts` of each
-function's `Function.prototype.toString`). `test/lookup-tables.test.ts` compares
-the glyphs, code points and positions of every test font with and without these methods, and checks the bounds.
-Once a released fontkit filters lookups by their first glyph itself, this copy can be removed.
+and replace the entries of `FONTKIT_LOOKUP_CODE` with those of the new release's functions (`fingerprint` in
+`src/fonts.ts`, of each function's source text). `test/lookup-tables.test.ts` compares the glyphs, code points and
+positions of every test font with and without these methods, and checks the bounds. Once a released fontkit filters
+lookups by their first glyph itself, this copy can be removed.
