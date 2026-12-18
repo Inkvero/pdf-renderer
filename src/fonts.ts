@@ -5,7 +5,6 @@ import * as fontkit from 'fontkit';
 import type { Font, Glyph, GlyphRun } from 'fontkit';
 import { refuseCharacter, RenderError } from './errors.ts';
 import { fontKey } from './font-key.ts';
-import { sha256 } from './hash.ts';
 import { FontFeatures } from './text/features.ts';
 import type { NeutralScript } from './text/neutral-script.ts';
 import { shapeRun } from './text/shape.ts';
@@ -354,34 +353,34 @@ const copyOf = (kept: Kept): Font => {
 };
 
 /**
- * The SHA-256 of the source text of each fontkit 3.0.0 function that the faster lookups (`src/vendor/fontkit-lookups`)
- * replace or whose behaviour their results rest on. fontkit has no version it can be asked for at run time, so its
+ * The hash (`textHash`) of the source text of each fontkit 3.0.0 function that the faster lookups
+ * (`src/vendor/fontkit-lookups`) replace or whose behaviour their results rest on. fontkit has no version it can be asked for at run time, so its
  * code is what is checked: another release, a build that changed it (minified, bundled), or a function replaced in the
  * process does not match, and fontkit then runs as it is. Each function is read and hashed once per process.
  * @internal
  */
 export const FONTKIT_LOOKUP_CODE: Readonly<Record<string, string>> = Object.freeze({
-  'TTFFont._layoutEngine': '2f4447cdb055a1a4c6f6879dfddd99b14f56e951ebfd3d03af869ce9dcc91daf',
-  'TTFFont._cmapProcessor': '2f4447cdb055a1a4c6f6879dfddd99b14f56e951ebfd3d03af869ce9dcc91daf',
-  'OTProcessor.applyLookups': '3d462e60e6afa73c259e82964c5db184603043f10ad90b1271521b34a1b9cd2c',
-  'OTProcessor.lookupsForFeatures': '734f868e40be5f5b6254ca65201925cc8a4c36f601fdce875f7f00efa882261f',
-  'OTProcessor.getClassID': '96c57e741d367df6440d55c364f67861f0ecd6f5a2d492e700818019b2e84b16',
-  'OTProcessor.applyFeatures': '08f24a87101ca6cd472a23493640123cff5431ca35bb4eb87b82ac952f07b952',
-  'OTProcessor.applyContext': 'e4e44002de04db0b21d8a5b9cdf69eacf36ead70880b1cfa1fc8bb69d281af93',
-  'OTProcessor.applyChainingContext': '5bb5fddd148724b09a0bc8f39b20f60505a1074151bdc47b15b2cfe4a425a71a',
-  'OTProcessor.coverageIndex': '68d53fc1f1b275cc912671a66732bb3a1975228dfc489e2b4fb8c703b426ec93',
-  'OTProcessor.match': '4b954621e30d10c2197eab2d2057977201a85b1b14c092ac7b9ced7a7367f80b',
-  'OTProcessor.coverageSequenceMatches': '7202bed7b6c3e6d2a323a818535a95ee66e801c20f58d787fb4558f1c12ba580',
-  'OTProcessor.getMarkFilteringSet': '02269cdbcd99a24373c9dce107d035611abe192196a94558f84efa62297550c5',
-  'OTProcessor.selectScript': '25246ce3561fb3ee5752cf038c6c175aa9b4c026fdea26d66a2b291817d554e3',
-  'OTProcessor.substituteFeatureForVariations': 'fa8615b8c5c77bd8a1667d7ccd0438587f50142abe61a52bf6b02d721d6e25d2',
-  'GSUB.applyLookup': '4c2d62aea332ca5d22fc4f9e73b37fe04c80b1031ac1f43b66b45856542f9cd4',
-  'GSUB.isReverseLookup': '8ce51c6c1cc609eaf88ac7f945684cfe3020b5cbe198618742ad8c7ef67a0a50',
-  'GPOS.applyLookup': '424a116b51c12f0a93fe4fca400c0f88c762f91c4991382c4358b1768c1a8ce8',
-  'GPOS.isReverseLookup': 'd479391d282d273d0547de751b946afb742c41659ddc22431d972bcb1450bd2b',
-  'GlyphIterator': '8059a00ee8394897e32cb054506da7b105e7a9192dbffbf647eee3242cc7af2b',
-  'CmapProcessor.lookup': 'd24aafede728475c7f81882a66f3710fe25b98f828e1298a5673969da6116453',
-  'CmapProcessor._lookupCode': '53aaa721ea60f5c18d5c16546c7f1e4870196ab314498e4ec9e8e382943c426d',
+  'TTFFont._layoutEngine': '0ad09859db8db1:116',
+  'TTFFont._cmapProcessor': '0ad09859db8db1:116',
+  'OTProcessor.applyLookups': '1039ac6be051a1:729',
+  'OTProcessor.lookupsForFeatures': '1c1f022d4b9d84:486',
+  'OTProcessor.getClassID': '0eb0a5afedc7d6:356',
+  'OTProcessor.applyFeatures': '1fbc41661bc708:201',
+  'OTProcessor.applyContext': '1acadc55498788:878',
+  'OTProcessor.applyChainingContext': '06ad2466bc118e:1448',
+  'OTProcessor.coverageIndex': '05830bed423764:343',
+  'OTProcessor.match': '10856a0dd8f436:442',
+  'OTProcessor.coverageSequenceMatches': '1d732db7996ca7:165',
+  'OTProcessor.getMarkFilteringSet': '03200c3eb7141c:613',
+  'OTProcessor.selectScript': '12ec4cad27e919:1316',
+  'OTProcessor.substituteFeatureForVariations': '083bd66cc3c06a:382',
+  'GSUB.applyLookup': '077710467ebf6e:4592',
+  'GSUB.isReverseLookup': '1a641783085f61:62',
+  'GPOS.applyLookup': '0dae0d175ded53:5333',
+  'GPOS.isReverseLookup': '1c06f8a18ac82f:44',
+  'GlyphIterator': '0865c64895fa60:1515',
+  'CmapProcessor.lookup': '087bdd7cc1f8d1:342',
+  'CmapProcessor._lookupCode': '1687cba321a7d8:1504',
 });
 
 /** The names of the functions checked, as `FONTKIT_LOOKUP_CODE` keys them by: the font's, a processor's, the map's. */
@@ -414,12 +413,31 @@ export const fasterLookups: { expected: Readonly<Record<string, string>>; instal
   declined: 0,
 };
 
-/** The SHA-256 of each function's source text, once per function. */
+/**
+ * A 53-bit hash of a text and its length: cyrb53 (public domain), as 14 hexadecimal digits, a colon and the length.
+ * It tells one release's code from another's; nothing secret is at stake, so no cryptographic hash is needed.
+ */
+const textHash = (text: string): string => {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < text.length; i += 1) {
+    const unit = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ unit, 2654435761);
+    h2 = Math.imul(h2 ^ unit, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507);
+  h1 ^= Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507);
+  h2 ^= Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `${(4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16).padStart(14, '0')}:${text.length}`;
+};
+
+/** The hash of each function's source text (`textHash`), once per function and process. */
 const codeHashes = new WeakMap<object, string>();
 const codeHash = (fn: object): string => {
   let hash = codeHashes.get(fn);
   if (hash === undefined) {
-    hash = sha256(new TextEncoder().encode(Function.prototype.toString.call(fn)));
+    hash = textHash(Function.prototype.toString.call(fn));
     codeHashes.set(fn, hash);
   }
   return hash;
