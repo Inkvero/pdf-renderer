@@ -476,15 +476,15 @@ const reasonAmong = (asides: readonly (Aside | undefined)[]): Aside | undefined 
   asides.includes('version') ? 'version' : asides.includes('shape') ? 'shape' : undefined;
 
 /**
- * `undefined` when each of `names` on `owner` is the fontkit 3.0.0 function `FONTKIT_LOOKUP_CODE` has under
- * `prefix.name`, found through `owner`'s prototypes (`inherited`); else why not (`reasonAmong`).
+ * `undefined` when each of `names` on `owner` is the fontkit 3.0.0 function `expected` (`FONTKIT_LOOKUP_CODE` unless
+ * given) has under `prefix.name`, found through `owner`'s prototypes (`inherited`); else why not (`reasonAmong`).
  */
-const asideOf = (owner: object, prefix: string, names: readonly string[]): Aside | undefined =>
+const asideOf = (owner: object, prefix: string, names: readonly string[], expected: Readonly<Record<string, string>> = fasterLookups.expected): Aside | undefined =>
   reasonAmong(
     names.map((name) => {
       const fn = inherited(owner, name);
       if (fn === undefined) return 'shape';
-      return codeOf(fn) === fasterLookups.expected[`${prefix}.${name}`] ? undefined : 'version';
+      return codeOf(fn) === expected[`${prefix}.${name}`] ? undefined : 'version';
     }),
   );
 
@@ -666,6 +666,478 @@ export function fontLookups(): { fast: boolean; reason?: 'version' | 'shape' } {
   }
   const reason = reasonAmong(asides);
   return reason === undefined ? { fast: true } : { fast: false, reason };
+}
+
+/**
+ * The fingerprint (`fingerprint`) of the source text of each further fontkit 3.0.0 function the text memory
+ * (`rememberText`) rests on. A text found in the memory is not laid out: the calls of `getGlyph` its layout made are
+ * made again instead (`FontBook.#measureKept`). That this leaves the font objects as the layout would, so that every
+ * later layout gives what it gives without the memory, was read from fontkit 3.0.0's code, field by field: each field
+ * a layout writes on an object that outlives it is written again before any read in each layout, or is the glyph
+ * cache, which only `getGlyph` writes during a layout, or is the script selection (`selectsScriptAlike`), or holds a
+ * value of the font file alone. That reading holds for that code only, so texts are kept and found only when these
+ * functions, and those the faster lookups check (`FONTKIT_LOOKUP_CODE`, through `fontLookups`), are that version's
+ * and sit where it has them (`textMemoryOpen`); otherwise renders with `rememberText: true` go on as without it.
+ *
+ * A name without a dot is a class: its source text holds its constructor and its methods as they were written, those
+ * behind fontkit's cache of getters too, whose getter on the class is the same short wrapper for each. `Class.name`
+ * is the method or getter the class has under that name, with `FONTKIT_LOOKUP_CODE`'s prefixes for the processors. A
+ * class is checked on an object fontkit makes of it, with every class between it and `Object.prototype`, and a method
+ * where an object of that class finds it, as the faster lookups check theirs. A shaper is a class fontkit uses by its
+ * static methods and never makes objects of: `Shaper.name` is a static method, and its own static methods are exactly
+ * those listed; `Shaper:name` is a function its `planFeatures` adds to a plan as a stage. The shapers are read from
+ * the OpenType engine's `setup` on stand-in runs, one for each script fontkit can choose a shaper for
+ * (`FONTKIT_SCRIPTS`), and each must be the one fontkit 3.0.0 chooses for that script (`SHAPER_SCRIPTS`), so that a
+ * shaper registered in the process (fontkit's `registerShaper`) shuts the memory too. Not reached, and so not
+ * checked: the functions fontkit keeps in its modules and calls by name, such as `needsCodePoints`, `composeGlyphs`,
+ * the helpers of the shapers and their stages, and the choice of the shaper itself, whose every answer is checked;
+ * the data fields of the shapers, `scripts`, read only when a shaper is registered, and `zeroMarkWidths`, a setting
+ * of the positions of one run; and restructure, the package that decodes the tables, which fontkit takes at any 3.x
+ * version. Why each one is listed is said beside it.
+ * @internal
+ */
+export const FONTKIT_LAYOUT_CODE: Readonly<Record<string, string>> = Object.freeze({
+  // Starts each font object's glyph caches empty; behind the cache of `_layoutEngine`, makes the font's LayoutEngine.
+  TTFFont: '0d1d552b061fc3:12633',
+  // The layout entry: hands the text, features and script to the font object's layout engine.
+  'TTFFont.layout': '16ce17e092cfba:149',
+  // The first glyphs of every layout, one `getGlyph` call per character, with its code points, in text order.
+  'TTFFont.glyphsForString': '0cc6bac7533dce:843',
+  // `getGlyph` with the one code point, as the shapers and the end of every layout (the space) call it.
+  'TTFFont.glyphForCodePoint': '1e01b1a138244a:109',
+  // The call the memory records and makes again: a glyph with exactly the call's code points, whatever was made before.
+  'TTFFont.getGlyph': '0215dc6586c061:625',
+  // Writes the glyph cache for `getGlyph`.
+  'TTFFont._getBaseGlyph': '1e489039e78b9e:344',
+  // Writes the second glyph cache, by id and code points, for `getGlyph`.
+  'TTFFont._getGlyphForCharacters': '0986216d30d313:254',
+  // Sets the position of the stream the copies of a file share before a table is read.
+  'TTFFont._getTableStream': '0478e8340e94b4:159',
+  // Reads a table from that position and sets the position back.
+  'TTFFont._decodeTable': '08884c7392e872:212',
+  // Gives a font with GSUB or GPOS, and no `morx`, the OpenType engine; besides it keeps only fallback and `kern` ones.
+  LayoutEngine: '11e99c83652340:3999',
+  // Sets the OpenType engine up for every text with glyphs before it substitutes and positions, and cleans it up after.
+  'LayoutEngine.layout': '1240886f3ddd6b:962',
+  // Hands the run to the OpenType engine to substitute.
+  'LayoutEngine.substitute': '10adccbd0c926c:104',
+  // Positions the run from the glyphs' advances, by the OpenType engine, or by fontkit's fallback and `kern`.
+  'LayoutEngine.position': '0a22a2e6088a76:928',
+  // Calls `getGlyph` for the space after every text, and for each character that may be hidden.
+  'LayoutEngine.hideDefaultIgnorables': '1ef2eaef04efbd:399',
+  // Tells which characters those are.
+  'LayoutEngine.isDefaultIgnorable': '15160377a287b7:696',
+  // Makes the GSUB and GPOS processors, with no glyphs and no plan yet.
+  OTLayoutEngine: '0cee318e327eac:2554',
+  // Writes the glyphs, the shaper and the plan of each text first, after the script selection in GPOS, then GSUB.
+  'OTLayoutEngine.setup': '156ab536c5f9b4:766',
+  // Substitutes with GSUB, then calls `getGlyph` for each glyph of the run, with its code points.
+  'OTLayoutEngine.substitute': '1ebecadecd8f71:219',
+  // Positions with GPOS, then fixes the attachments.
+  'OTLayoutEngine.position': '0e7f24aa4b68b6:577',
+  // Lets go of the glyphs, the plan and the shaper of the text after each layout.
+  'OTLayoutEngine.cleanup': '092b9c78efd6c8:82',
+  // Selects the default script, language and features first, the state the script selection starts from.
+  OTProcessor: '1e3428b89d3bbb:10444',
+  // Finds the script in the table's list; `selectsScriptAlike` asks the same of the default scripts.
+  'OTProcessor.findScript': '004b44fe31cb2e:237',
+  // GSUB's processor: OTProcessor's constructor, and no field of its own.
+  GSUBProcessor: '15c565b73ea0a1:4687',
+  // GPOS's processor: OTProcessor's constructor, and no field of its own.
+  GPOSProcessor: '1bd227f1100299:8617',
+  // Writes the processor's glyphs and positions again before it reads them.
+  'GPOS.fixAttachments': '1c227e3ec50848:192',
+  // Fixes a glyph's id, code points, and whether it is a mark or a ligature, from the call's code points alone.
+  Glyph: '1f83d36f9eb6bc:3886',
+  // The glyph `getGlyph` makes for a TrueType font: Glyph's constructor, and its type.
+  TTFGlyph: '13d198e1a33716:8150',
+  // The glyph `getGlyph` makes for a CFF font: Glyph's constructor, and its type.
+  CFFGlyph: '1e923af0180f6f:12171',
+  // The glyph `getGlyph` makes for a font with `sbix`: TrueType's, and its type.
+  SBIXGlyph: '03097b570f4fe9:1032',
+  // The glyph `getGlyph` makes for a font with COLR and CPAL: Glyph's constructor, its type, its own box and layers.
+  COLRGlyph: '192bb371ebb32e:1478',
+  // Sets the position of the shared stream before a TrueType glyph's box is read.
+  'TTFGlyph._getCBox': '1cf3c445696de1:465',
+  // Sets the position of the shared stream before a TrueType glyph is read.
+  'TTFGlyph._decode': '118a200ff19891:451',
+  // Sets the position of the CFF table's stream before a CFF glyph is read.
+  'CFFGlyph._getPath': '1c5b8c94591639:11903',
+  // A COLR glyph's box, which a layout reads: from `_getCBox`, not from the layers, which skip `getGlyph`.
+  'Glyph.cbox': '0ad09859db8db1:116',
+  // A COLR glyph's path, behind its box: from `_getPath`.
+  'Glyph.path': '0ad09859db8db1:116',
+  // A COLR glyph's advance, which a layout reads: from `_getMetrics`.
+  'Glyph.advanceWidth': '0ad09859db8db1:116',
+  // A glyph's advance from `hmtx`, and its height from the box when the font has no `vmtx`.
+  'Glyph._getMetrics': '18d8c60f7fc748:734',
+  // A COLR glyph's box: that of its path.
+  'Glyph._getCBox': '05b3d0dd7c588c:40',
+  // A COLR glyph's path: an empty one.
+  'Glyph._getPath': '0f39f694ef0828:36',
+  // The plan of a text's features and stages, which `setup` makes for every text.
+  ShapingPlan: '062525a0a923d7:2312',
+  // Applies the plan's stages, the only caller of the processors' `applyFeatures` besides the Indic shaper.
+  'ShapingPlan.process': '04c896156fc8f3:262',
+  // A glyph of the run being shaped: `setup` gives it a copy of the glyph's code points, which `substitute` hands on.
+  GlyphInfo: '159a04a5635fc6:1373',
+  // The shaper of Latin and of every script no other is chosen for; the class every other shaper extends.
+  DefaultShaper: '12682e25adaa41:1332',
+  // Plans the features and stages of a text, then assigns the features to its glyphs.
+  'DefaultShaper.plan': '05b9d4644395b5:209',
+  // Adds the features every text starts with.
+  'DefaultShaper.planPreprocessing': '0f7f40b44497a1:154',
+  // Adds the default shaper's own features: none.
+  'DefaultShaper.planFeatures': '0611d623025f4e:21',
+  // Adds the features every text ends with, and the caller's.
+  'DefaultShaper.planPostprocessing': '0f8760a74e4da0:143',
+  // Reorders marks as the default shaper does: not at all.
+  'DefaultShaper.reorderMarks': '1c53c1fb9e150b:39',
+  // Composes characters through `glyphForCodePoint`, and marks fractions.
+  'DefaultShaper.assignFeatures': '01569bd496dd4e:628',
+  // The Universal Shaping Engine, for the scripts fontkit gives it.
+  UniversalShaper: '15f4f26411bbe1:1435',
+  // Adds its stages and features.
+  'UniversalShaper.planFeatures': '15a0011e931a36:550',
+  // Decomposes characters through `glyphForCodePoint`.
+  'UniversalShaper.assignFeatures': '1b4adc01cbe2f1:393',
+  // Its stages: syllables, flags, reph and pre-base forms, and the reordering, which looks up the dotted circle.
+  'UniversalShaper:setupSyllables': '0a41e7c3895ecd:785',
+  'UniversalShaper:clearSubstitutionFlags': '0484169cd34c55:103',
+  'UniversalShaper:recordRphf': '1c67a10dfc6b6a:143',
+  'UniversalShaper:recordPref': '0af52ebc20e4ff:123',
+  'UniversalShaper:reorder': '12853a6a2324a6:1452',
+  // The Arabic shaper, for the scripts fontkit gives it.
+  ArabicShaper: '003f3f7cee729e:1690',
+  // Adds the joining features in their stages.
+  'ArabicShaper.planFeatures': '122813d3862f0c:192',
+  // Reorders marks as Arabic needs.
+  'ArabicShaper.reorderMarks': '19dd17c7e7bd21:624',
+  // Assigns the joining forms.
+  'ArabicShaper.assignFeatures': '11f859b781daf0:713',
+  // The Indic shaper, for the scripts fontkit gives it.
+  IndicShaper: '02016839751bf8:1640',
+  // Adds its stages and features.
+  'IndicShaper.planFeatures': '18924116911487:917',
+  // Decomposes characters through `glyphForCodePoint`.
+  'IndicShaper.assignFeatures': '12be23556abef3:418',
+  // Its stages: syllables, and the reorderings, the first of which looks up the dotted circle and the virama.
+  'IndicShaper:setupSyllables': '00a1fb5ab3d2b1:708',
+  'IndicShaper:initialReordering': '0709e15aec44a2:6657',
+  'IndicShaper:finalReordering': '0b47405278ee24:5638',
+  // The Hangul shaper.
+  HangulShaper: '16f025a1544c81:779',
+  // Adds the jamo features.
+  'HangulShaper.planFeatures': '100725b35ceb6b:81',
+  // Composes and decomposes syllables through `glyphForCodePoint`.
+  'HangulShaper.assignFeatures': '02597cdd88f0b9:588',
+  // The Hebrew shaper.
+  HebrewShaper: '1022b260115da8:234',
+  // Composes presentation forms through `glyphForCodePoint`, and reorders marks.
+  'HebrewShaper.assignFeatures': '171303a512b7ea:166',
+  // The Myanmar shaper.
+  MyanmarShaper: '108ab8870101d0:395',
+  // Adds its stages and features.
+  'MyanmarShaper.planFeatures': '0ef6907258f9d0:287',
+  // Its stages: syllables, and the reordering, which looks up the dotted circle.
+  'MyanmarShaper:setupSyllables': '0043b79b10fe9c:667',
+  'MyanmarShaper:reorderMyanmar': '1b4f171e0dc8b5:461',
+  // The Thai and Lao shaper.
+  ThaiShaper: '1a1b297a7f7209:281',
+  // Decomposes and moves marks through `glyphForCodePoint`.
+  'ThaiShaper.assignFeatures': '1b1c9db2a31468:205',
+});
+
+/**
+ * The script fontkit 3.0.0 lays a text out with when it is not given one: the value of its map of Unicode scripts
+ * (`layout/Script.js`) for the first character of the text with a script of its own, in the order of that map, one
+ * OpenType tag or two (the newer first). With the default scripts (`DFLT`, `dflt`, and `latn` among these), the tags
+ * of these are what a layout table's script selection can give, and these, those tags and `undefined` (for a script
+ * the map lacks) what fontkit chooses the shaper of a text for.
+ * @internal
+ */
+export const FONTKIT_SCRIPTS: readonly (string | readonly string[])[] = Object.freeze(
+  [
+    'aghb', 'arab', 'armi', 'armn', 'avst', 'bali', 'bamu', 'bass', 'batk', ['bng2', 'beng'], 'bopo', 'brah', 'brai', 'bugi', 'buhd',
+    'cakm', 'cans', 'cari', 'cham', 'cher', 'copt', 'cprt', 'cyrl', ['dev2', 'deva'], 'dsrt', 'dupl', 'egyp', 'elba', 'ethi', 'geor',
+    'glag', 'goth', 'gran', 'grek', ['gjr2', 'gujr'], ['gur2', 'guru'], 'hang', 'hani', 'hano', 'hebr', 'hira', 'hmng', 'hrkt', 'ital',
+    'java', 'kali', 'kana', 'khar', 'khmr', 'khoj', ['knd2', 'knda'], 'kthi', 'lana', 'lao ', 'latn', 'lepc', 'limb', 'lina', 'linb',
+    'lisu', 'lyci', 'lydi', 'mahj', 'mand', 'mani', 'mend', 'merc', 'mero', ['mlm2', 'mlym'], 'modi', 'mong', 'mroo', 'mtei',
+    ['mym2', 'mymr'], 'narb', 'nbat', 'nko ', 'ogam', 'olck', 'orkh', ['ory2', 'orya'], 'osma', 'palm', 'pauc', 'perm', 'phag', 'phli',
+    'phlp', 'phnx', 'plrd', 'prti', 'rjng', 'runr', 'samr', 'sarb', 'saur', 'shaw', 'shrd', 'sidd', 'sind', 'sinh', 'sora', 'sund',
+    'sylo', 'syrc', 'tagb', 'takr', 'tale', 'talu', ['tml2', 'taml'], 'tavt', ['tel2', 'telu'], 'tfng', 'tglg', 'thaa', 'thai', 'tibt',
+    'tirh', 'ugar', 'vai ', 'wara', 'xpeo', 'xsux', 'yi  ', 'zinh', 'zyyy', 'zzzz',
+  ].map((value) => (Array.isArray(value) ? Object.freeze(value) : value)),
+);
+
+/**
+ * The scripts fontkit 3.0.0 registers each of its shapers for, as it registers them; any other script gets
+ * `DefaultShaper`. fontkit chooses the shaper of the first tag of a script that has one.
+ * @internal
+ */
+export const SHAPER_SCRIPTS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  DefaultShaper: ['latn', 'DFLT'],
+  UniversalShaper: [
+    'bali', 'batk', 'brah', 'bugi', 'buhd', 'cakm', 'cham', 'dupl', 'egyp', 'gran', 'hano', 'java', 'kthi', 'kali', 'khar', 'khoj', 'sind',
+    'lepc', 'limb', 'mahj', 'mtei', 'modi', 'hmng', 'rjng', 'saur', 'shrd', 'sidd', 'sund', 'sylo', 'tglg', 'tagb', 'tale', 'lana', 'tavt',
+    'takr', 'tibt', 'tfng', 'tirh',
+  ],
+  ArabicShaper: ['arab', 'mong', 'syrc', 'nko ', 'phag', 'mand', 'mani', 'phlp'],
+  IndicShaper: ['bng2', 'beng', 'dev2', 'deva', 'gjr2', 'gujr', 'guru', 'gur2', 'knda', 'knd2', 'mlm2', 'mlym', 'ory2', 'orya', 'taml', 'tml2', 'telu', 'tel2', 'khmr', 'sinh'],
+  HangulShaper: ['hang'],
+  HebrewShaper: ['hebr'],
+  MyanmarShaper: ['mym2'],
+  ThaiShaper: ['thai', 'lao '],
+});
+
+/** The scripts the renderer hands fontkit itself (`Shaping`, `NeutralScript`); each is in `FONTKIT_SCRIPTS` too. */
+const RENDERER_SCRIPTS = Object.keys({ hebr: true, arab: true, latn: true, grek: true, cyrl: true } satisfies Record<NonNullable<Shaping['script']>, true>);
+
+/** Every value fontkit can choose a shaper for (see `FONTKIT_SCRIPTS`), once each. */
+const CHOSEN_FOR: readonly (string | readonly string[] | undefined)[] = [
+  ...new Set<string | readonly string[] | undefined>([...FONTKIT_SCRIPTS, ...FONTKIT_SCRIPTS.flat(), 'DFLT', 'dflt', ...RENDERER_SCRIPTS, undefined]),
+];
+
+/** The shaper fontkit 3.0.0 chooses for `script` (`SHAPER_SCRIPTS`): that of its first tag with one, else the default. */
+const SHAPER_OF_TAG = new Map(Object.entries(SHAPER_SCRIPTS).flatMap(([name, tags]) => tags.map((tag) => [tag, name] as const)));
+const shaperFor = (script: string | readonly string[] | undefined): string => {
+  for (const tag of typeof script === 'string' || script === undefined ? [script] : script) {
+    const name = tag === undefined ? undefined : SHAPER_OF_TAG.get(tag);
+    if (name !== undefined) return name;
+  }
+  return 'DefaultShaper';
+};
+
+/** The methods `FONTKIT_LAYOUT_CODE` checks of a font object, its layout engine, its OpenType engine and a COLR glyph. */
+const FONT_LAYOUT_METHODS = ['layout', 'glyphsForString', 'glyphForCodePoint', 'getGlyph', '_getBaseGlyph', '_getGlyphForCharacters', '_getTableStream', '_decodeTable'] as const;
+const LAYOUT_ENGINE_METHODS = ['layout', 'substitute', 'position', 'hideDefaultIgnorables', 'isDefaultIgnorable'] as const;
+const OPENTYPE_ENGINE_METHODS = ['setup', 'substitute', 'position', 'cleanup'] as const;
+const GLYPH_MEMBERS = ['cbox', 'path', 'advanceWidth', '_getMetrics', '_getCBox', '_getPath'] as const;
+
+/**
+ * Whether the text memory may keep and find texts in this thread (`textMemoryOpen`), once asked; `undefined` before.
+ * `expected`: what fontkit's layout code is taken to be (`FONTKIT_LAYOUT_CODE`). For tests, which set `open` back to
+ * `undefined` to have it asked again.
+ * @internal
+ */
+export const textMemoryGate: { expected: Readonly<Record<string, string>>; open: boolean | undefined } = {
+  expected: FONTKIT_LAYOUT_CODE,
+  open: undefined,
+};
+
+/**
+ * `undefined` when the prototypes of `instance` are, in order, those of the classes `names`, each with the source text
+ * `textMemoryGate.expected` has under its name, and then `Object.prototype`: made of exactly those classes. Else why
+ * not (`Aside`).
+ */
+const classesAside = (instance: unknown, names: readonly string[]): Aside | undefined => {
+  if (typeof instance !== 'object' || instance === null) return 'shape';
+  let at = Object.getPrototypeOf(instance) as object | null;
+  for (const name of names) {
+    const made: unknown = at === null ? undefined : Object.getOwnPropertyDescriptor(at, 'constructor')?.value;
+    if (typeof made !== 'function' || (made as { prototype?: unknown }).prototype !== at) return 'shape';
+    if (codeOf(made) !== textMemoryGate.expected[name]) return 'version';
+    at = Object.getPrototypeOf(at) as object | null;
+  }
+  return at === Object.prototype ? undefined : 'shape';
+};
+
+/**
+ * `undefined` when `shaper` is fontkit 3.0.0's shaper `name`: its source text; as its own functions exactly the static
+ * methods `textMemoryGate.expected` lists for it (`name.method`), each with its text; extending `base`, the default
+ * shaper, or for the default shaper itself, no class. Else why not (`Aside`).
+ */
+const shaperAside = (name: string, shaper: unknown, base: unknown): Aside | undefined => {
+  const expected = textMemoryGate.expected;
+  if (typeof shaper !== 'function') return 'shape';
+  if (codeOf(shaper) !== expected[name]) return 'version';
+  if (Object.getPrototypeOf(shaper) !== (name === 'DefaultShaper' ? Function.prototype : base)) return 'shape';
+  const listed = Object.keys(expected).filter((key) => key.startsWith(`${name}.`));
+  const own = Object.entries(Object.getOwnPropertyDescriptors(shaper)).filter(([, property]) => property.get !== undefined || property.set !== undefined || typeof property.value === 'function');
+  if (own.length !== listed.length) return 'shape';
+  return reasonAmong(
+    own.map(([key, property]) => {
+      if (!listed.includes(`${name}.${key}`) || typeof property.value !== 'function') return 'shape';
+      return codeOf(property.value as object) === expected[`${name}.${key}`] ? undefined : 'version';
+    }),
+  );
+};
+
+/**
+ * `undefined` when the functions `planFeatures` of fontkit's shaper `name` adds to `plan` as stages are, in the order
+ * first added, those `textMemoryGate.expected` lists for it (`name:function`), each with its text. Else why not.
+ */
+const stagesAside = (name: string, plan: unknown): Aside | undefined => {
+  const expected = textMemoryGate.expected;
+  const stages: unknown = ownValue(plan, 'stages');
+  if (!Array.isArray(stages)) return 'shape';
+  const made = [...new Set(stages.filter((stage) => typeof stage === 'function'))] as ((...args: never[]) => unknown)[];
+  const listed = Object.keys(expected).filter((key) => key.startsWith(`${name}:`));
+  if (made.length !== listed.length) return 'shape';
+  return reasonAmong(made.map((stage, i) => (codeOf(stage) === expected[listed[i]!] ? undefined : 'version')));
+};
+
+/** The own data property `name` of `owner`, as fontkit's constructors set them; `undefined` for anything else. */
+const ownValue = (owner: unknown, name: string): unknown =>
+  typeof owner === 'object' && owner !== null ? Object.getOwnPropertyDescriptor(owner, name)?.value : undefined;
+
+/**
+ * Two font files of a table directory and little else, which fontkit makes font objects of without reading a glyph: a
+ * TrueType one with the GSUB and GPOS tables of `PROBE_FONT` and empty `glyf` and `sbix` tables, whose `getGlyph`
+ * makes `sbix` glyphs and whose base glyphs are TrueType's; and an OpenType one with empty `CFF `, `COLR` and `CPAL`
+ * tables, whose `getGlyph` makes COLR glyphs and whose base glyphs are CFF's. Big-endian; fontkit does not read the
+ * checksums.
+ */
+const LAYOUT_PROBES = [
+  [
+    '00010000 0004 0040 0002 0000', // TrueType, 4 tables
+    '47504f53 00000000 0000004c 00000010', // GPOS at 76, 16 bytes
+    '47535542 00000000 0000005c 00000010', // GSUB at 92, 16 bytes
+    '676c7966 00000000 0000006c 00000000', // glyf at 108, empty
+    '73626978 00000000 0000006c 00000000', // sbix at 108, empty
+    '00010000 000a 000c 000e 0000 0000 0000', // GPOS 1.0: empty lists of scripts, features and lookups
+    '00010000 000a 000c 000e 0000 0000 0000', // GSUB 1.0: the same
+  ],
+  [
+    '4f54544f 0003 0020 0001 0010', // OpenType with CFF, 3 tables
+    '43464620 00000000 0000003c 00000000', // CFF at 60, empty
+    '434f4c52 00000000 0000003c 00000000', // COLR at 60, empty
+    '4350414c 00000000 0000003c 00000000', // CPAL at 60, empty
+  ],
+].map((parts) => parts.join('').replaceAll(' ', ''));
+
+interface ProbeFont {
+  _layoutEngine: unknown;
+  getGlyph(id: number, codePoints: number[]): unknown;
+  _getBaseGlyph(id: number, codePoints: number[]): unknown;
+}
+
+/** A glyph run as fontkit's OpenType engine reads it in `setup`. */
+interface StandInRun {
+  glyphs: { id: number; codePoints: number[] }[];
+  script: string | readonly string[] | undefined;
+  language: undefined;
+  direction: 'ltr';
+  features: Record<string, boolean>;
+}
+interface OpenTypeEngine {
+  setup(run: StandInRun): void;
+}
+
+/**
+ * Whether the shapers fontkit's OpenType engine chooses, for every script it can choose one for (`CHOSEN_FOR`), are
+ * fontkit 3.0.0's for that script (`shaperFor`), with their static methods and the stages they add, and the plan and
+ * the glyphs `setup` makes are its `ShapingPlan` and `GlyphInfo`. Read from the probe's `engine`, whose `setup` is
+ * checked: its tables list no script, so the shaper is chosen for the stand-in run's own script; a stand-in takes the
+ * shaper's place for the rest of `setup`, so that no shaper runs, and keeps the plan and the glyph handed to it.
+ */
+function shapersArePublished(font: ProbeFont, engine: OpenTypeEngine): boolean {
+  let chosen: unknown;
+  let made: { plan: unknown; glyph: unknown } | undefined;
+  const standIn = { plan: (plan: unknown, glyphs: readonly unknown[]): void => void (made ??= { plan, glyph: glyphs[0] }) };
+  const shapers = new Map<string, unknown>();
+  Object.defineProperty(engine, 'shaper', {
+    configurable: true,
+    get: () => standIn,
+    set(shaper: unknown) {
+      chosen = shaper;
+    },
+  });
+  try {
+    const run = (script: StandInRun['script'], glyphs: StandInRun['glyphs'] = []): void =>
+      engine.setup({ glyphs, script, language: undefined, direction: 'ltr', features: {} });
+    run('latn', [{ id: 0, codePoints: [] }]);
+    for (const script of CHOSEN_FOR) {
+      chosen = undefined;
+      run(script);
+      const name = shaperFor(script);
+      if (shapers.has(name) && shapers.get(name) !== chosen) return false;
+      shapers.set(name, chosen);
+    }
+  } finally {
+    delete (engine as { shaper?: unknown }).shaper;
+  }
+  const base = shapers.get('DefaultShaper');
+  const names = Object.keys(SHAPER_SCRIPTS);
+  if (
+    shapers.size !== names.length ||
+    !names.every((name) => shaperAside(name, shapers.get(name), base) === undefined) ||
+    classesAside(made?.plan, ['ShapingPlan']) !== undefined ||
+    asideOf(made!.plan as object, 'ShapingPlan', ['process'], textMemoryGate.expected) !== undefined ||
+    classesAside(made?.glyph, ['GlyphInfo']) !== undefined
+  ) {
+    return false;
+  }
+  // The stages each shaper adds, on a plan of its own, by its checked `planFeatures`.
+  const Plan = (made!.plan as { constructor: new (font: unknown, script: string, direction: string) => object }).constructor;
+  return names.every((name) => {
+    const plan = new Plan(font, SHAPER_SCRIPTS[name]![0]!, 'ltr');
+    (shapers.get(name) as { planFeatures(plan: object): void }).planFeatures(plan);
+    return stagesAside(name, plan) === undefined;
+  });
+}
+
+/**
+ * Whether fontkit's layout code is the code of the version this package depends on, as published, as far as the text
+ * memory rests on it: the faster lookups' checks (`fontLookups`), then `FONTKIT_LAYOUT_CODE`'s, on objects fontkit
+ * makes of `LAYOUT_PROBES`, each method checked before it is called and each class on an object it made. Anything not
+ * as expected, an error included, answers `false`.
+ */
+function layoutCodeIsPublished(): boolean {
+  if (!fontLookups().fast) return false;
+  const expected = textMemoryGate.expected;
+  const none = (...asides: (Aside | undefined)[]): boolean => asides.every((aside) => aside === undefined);
+  try {
+    const [trueType, other] = LAYOUT_PROBES.map((hex) => fontkit.create(Buffer.from(hex, 'hex')) as unknown as ProbeFont) as [ProbeFont, ProbeFont];
+    for (const font of [trueType, other]) {
+      if (!none(classesAside(font, ['TTFFont']), asideOf(font, 'TTFFont', FONT_CODE), asideOf(font, 'TTFFont', FONT_LAYOUT_METHODS, expected))) return false;
+    }
+    const layoutEngine = trueType._layoutEngine;
+    if (!none(classesAside(layoutEngine, ['LayoutEngine']), asideOf(layoutEngine as object, 'LayoutEngine', LAYOUT_ENGINE_METHODS, expected))) return false;
+    const engine = ownValue(layoutEngine, 'engine');
+    if (!none(classesAside(engine, ['OTLayoutEngine']), asideOf(engine as object, 'OTLayoutEngine', OPENTYPE_ENGINE_METHODS, expected))) return false;
+    const gsub = ownValue(engine, 'GSUBProcessor');
+    const gpos = ownValue(engine, 'GPOSProcessor');
+    if (
+      !none(
+        classesAside(gsub, ['GSUBProcessor', 'OTProcessor']),
+        classesAside(gpos, ['GPOSProcessor', 'OTProcessor']),
+        asideOf(gsub as object, 'OTProcessor', ['findScript'], expected),
+        asideOf(gpos as object, 'OTProcessor', ['findScript'], expected),
+        asideOf(gpos as object, 'GPOS', ['fixAttachments'], expected),
+      )
+    ) {
+      return false;
+    }
+    if (!shapersArePublished(trueType, engine as OpenTypeEngine)) return false;
+    const sbix = trueType.getGlyph(0, [0x61]);
+    const trueTypeGlyph = trueType._getBaseGlyph(1, [0x62]);
+    const colr = other.getGlyph(0, [0x61]);
+    const cff = other._getBaseGlyph(1, [0x62]);
+    return none(
+      classesAside(sbix, ['SBIXGlyph', 'TTFGlyph', 'Glyph']),
+      classesAside(trueTypeGlyph, ['TTFGlyph', 'Glyph']),
+      asideOf(trueTypeGlyph as object, 'TTFGlyph', ['_getCBox', '_decode'], expected),
+      classesAside(colr, ['COLRGlyph', 'Glyph']),
+      asideOf(colr as object, 'Glyph', GLYPH_MEMBERS, expected),
+      classesAside(cff, ['CFFGlyph', 'Glyph']),
+      asideOf(cff as object, 'CFFGlyph', ['_getPath'], expected),
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether renders with `rememberText: true` keep and find texts in this thread: only when fontkit's layout code is the
+ * published code of the version this package depends on (`FONTKIT_LAYOUT_CODE`). Asked on the first render that
+ * would use the memory, and kept for the thread; with the answer `false`, such renders keep and find nothing and leave
+ * the font objects as fontkit makes them, as with `rememberText: false`.
+ * @internal
+ */
+export function textMemoryOpen(): boolean {
+  textMemoryGate.open ??= layoutCodeIsPublished();
+  return textMemoryGate.open;
 }
 
 /**
@@ -996,8 +1468,9 @@ export interface FontBookOptions {
   /** Parsed fonts kept across renders; without it, every font is read from its bytes. */
   memory?: FontMemory;
   /**
-   * Shaped texts kept across renders (`rememberText`), for the faces whose files `memory` keeps; without it, every
-   * text is shaped, and the font objects are left as fontkit makes them.
+   * Shaped texts kept across renders (`rememberText`), for the faces whose files `memory` keeps, when fontkit's layout
+   * code is the published version's (`textMemoryOpen`); without it, or without that, every text is shaped, and the
+   * font objects are left as fontkit makes them.
    */
   textMemory?: TextMemory;
   /** Called before each font is read and while the features of a text are looked up (`ownFeatures`); may throw to stop. */
@@ -1109,7 +1582,8 @@ export class FontBook {
 
   constructor(fonts: FontInput[], options: FontBookOptions = {}) {
     this.features = new FontFeatures(options.checkpoint);
-    this.#textMemory = options.memory ? options.textMemory : undefined;
+    // Asked only of a book that would use the memory: with fontkit's layout code not as published, it goes without.
+    this.#textMemory = options.memory && options.textMemory !== undefined && textMemoryOpen() ? options.textMemory : undefined;
     this.#maxRemembered = options.remember ?? MAX_REMEMBERED;
     this.#maxShaped = options.maxShapedCharacters ?? Infinity;
     this.#maxKept = options.maxKeptGlyphs ?? MAX_KEPT_GLYPHS;
