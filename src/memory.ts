@@ -50,7 +50,8 @@ function readClearOptions(options: unknown): boolean {
  * Empties what renders keep across renders in this thread: the parsed fonts (`rememberFonts`), the shaped texts
  * (`rememberText`) and the pictures (`rememberPictures`). With `{ fonts: false }`, the parsed fonts stay and the rest
  * is emptied. Renders under way are not changed in their result; they keep for later renders what they read after
- * it. Each worker thread, and each copy of the package loaded in a process, has memories of its own.
+ * it, but pictures, which are kept again only by renders started after the call. Each worker thread, and each copy
+ * of the package loaded in a process, has memories of its own.
  *
  * `options` must be absent or a plain object with no other key than `fonts`, `true`, `false` or absent; anything
  * else throws `RenderError('DOCUMENT_INVALID', ..., { path })`, with the path `options` or `options.<key>`, and
