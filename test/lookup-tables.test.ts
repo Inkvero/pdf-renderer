@@ -359,6 +359,28 @@ describe('what a render holds, it gives back when it ends', () => {
     expect(lookupTableCounts().files).toBe(0);
   });
 
+  it('holds one file given for two faces once, in one array or two, and gives it back', { timeout: 60_000 }, async () => {
+    const data = loadFont('Inter-Regular.ttf');
+    for (const second of [data, new Uint8Array(data)]) {
+      const fonts: FontInput[] = [
+        { family: 'Inter', weight: 400, style: 'normal', data },
+        { family: 'Inter', weight: 700, style: 'normal', data: second },
+      ];
+      // With the font memory, both faces are copies of one kept parse: one account, kept once the render ends.
+      await render(shortLetter(4), { fonts });
+      expect(lookupTableCounts().files).toBe(1);
+      const account = knownAccount((fontMemory.kept()[0] as Font).directory)!;
+      expect(account.holders).toBe(0);
+      expect(account.kept).toBe(true);
+      fontMemory.clear();
+      expect(lookupTableCounts().bytes).toBe(0);
+      // Without it, each face has a parse of its own, and both are given back.
+      await render(shortLetter(4), { fonts, rememberFonts: false });
+      expect(lookupTableCounts().files).toBe(0);
+      expect(lookupTableCounts().bytes).toBe(0);
+    }
+  });
+
   it('counts a kept file the memory drops during two renders side by side until the second of them ends', { timeout: 120_000 }, async () => {
     const short = render(shortLetter(1), { fonts: interFonts() });
     let longDone = false;
