@@ -688,12 +688,16 @@ export function fontLookups(): { fast: boolean; reason?: 'version' | 'shape' } {
  * those listed; `Shaper:name` is a function its `planFeatures` adds to a plan as a stage. The shapers are read from
  * the OpenType engine's `setup` on stand-in runs, one for each script fontkit can choose a shaper for
  * (`FONTKIT_SCRIPTS`), and each must be the one fontkit 3.0.0 chooses for that script (`SHAPER_SCRIPTS`), so that a
- * shaper registered in the process (fontkit's `registerShaper`) shuts the memory too. Not reached, and so not
- * checked: the functions fontkit keeps in its modules and calls by name, such as `needsCodePoints`, `composeGlyphs`,
- * the helpers of the shapers and their stages, and the choice of the shaper itself, whose every answer is checked;
- * the data fields of the shapers, `scripts`, read only when a shaper is registered, and `zeroMarkWidths`, a setting
- * of the positions of one run; and restructure, the package that decodes the tables, which fontkit takes at any 3.x
- * version. Why each one is listed is said beside it.
+ * shaper registered in the process (fontkit's `registerShaper`) shuts the memory too. Two things the reading rests on
+ * are data and functions of fontkit's modules that no checked text holds, so they are checked by what they do, on
+ * objects of the probes: the scripts the script selection falls back to (its `DEFAULT_SCRIPTS`), which must be those
+ * `selectsScriptAlike` takes (`scriptSelectionIsPublished`), and how `getGlyph` compares the code points of a call with
+ * those of a cached glyph (its `needsCodePoints` and `hasCodePoints`, `glyphCacheIsPublished`). Not reached, and so not
+ * checked: the other functions fontkit keeps in its modules and calls by name, such as `composeGlyphs` and the helpers
+ * of the shapers and their stages, and the choice of the shaper itself, whose every answer is checked; the data
+ * fields of the shapers, `scripts`, read only when a shaper is registered, and `zeroMarkWidths`, a setting of the
+ * positions of one run; and restructure, the package that decodes the tables, which fontkit takes at any 3.x version.
+ * Why each one is listed is said beside it.
  * @internal
  */
 export const FONTKIT_LAYOUT_CODE: Readonly<Record<string, string>> = Object.freeze({
@@ -1077,6 +1081,63 @@ function shapersArePublished(font: ProbeFont, engine: OpenTypeEngine): boolean {
   });
 }
 
+/** An OpenType processor as its script selection leaves it. */
+interface ProbeProcessor {
+  selectScript(script: string, language?: string, direction?: string): unknown;
+  readonly script: unknown;
+  readonly language: unknown;
+  readonly features: unknown;
+  readonly direction: unknown;
+}
+
+/**
+ * Whether fontkit's script selection falls back as fontkit 3.0.0's does, which `selectsScriptAlike` relies on, on
+ * processors of the probe's class `Processor` (checked) with a stand-in table that lists one script: a script the
+ * table lacks selects the one listed when it is one of `DEFAULT_SCRIPTS`, and when it is another (`cyrl`), leaves the
+ * processor as it was, with the script, language, features and direction selected before; a script listed is
+ * selected. The scripts it falls back to are data of fontkit's module, which no checked text holds.
+ */
+function scriptSelectionIsPublished(font: unknown, Processor: new (font: unknown, table: unknown) => ProbeProcessor): boolean {
+  const listing = (tag: string) => ({ scriptList: [{ tag, script: { defaultLangSys: { featureIndexes: [] }, langSysRecords: [] } }], featureList: [] });
+  const stateOf = (processor: ProbeProcessor): unknown[] => [processor.script, processor.language, processor.features, processor.direction];
+  // A default listed alone: selected for a script the table lacks, and for itself.
+  for (const tag of DEFAULT_SCRIPTS as readonly string[]) {
+    const table = listing(tag);
+    const processor = new Processor(font, table);
+    if (processor.selectScript('zzzz', undefined, 'rtl') !== tag || processor.script !== table.scriptList[0]!.script || processor.direction !== 'rtl') return false;
+    if (processor.selectScript(tag) !== tag) return false;
+  }
+  // Another script listed alone: selected for itself; for a script the table lacks, everything stays.
+  const table = listing('cyrl');
+  const processor = new Processor(font, table);
+  if (processor.selectScript('cyrl') !== 'cyrl' || processor.script !== table.scriptList[0]!.script) return false;
+  const before = stateOf(processor);
+  return processor.selectScript('zzzz', undefined, 'rtl') === 'cyrl' && stateOf(processor).every((value, i) => value === before[i]);
+}
+
+/**
+ * Whether the glyph caches of the probe's font object behave as fontkit 3.0.0's, as the text memory's replay relies
+ * on: `getGlyph` of an id gives a glyph of that id with exactly the code points of the call, none for a call without;
+ * the same object again for the same code points in a new array, whatever was asked between; and a call made again
+ * writes nothing. How a call's code points are compared with a cached glyph's is decided by functions of fontkit's
+ * module, which no checked text holds.
+ */
+function glyphCacheIsPublished(font: ProbeFont): boolean {
+  const id = 7;
+  const calls = [[], [0x61], [0x62], [0x61, 0x62], [0x61, 0x63]];
+  const glyphs = calls.map((codePoints) => font.getGlyph(id, [...codePoints]) as { id?: unknown; codePoints?: unknown } | null);
+  const cachesOf = (): unknown[] => ['_glyphs', '_glyphsByCharacters'].flatMap((name) => Object.entries(ownValue(font, name) as object).flat());
+  const caches = cachesOf();
+  for (const [i, glyph] of glyphs.entries()) {
+    const codePoints = glyph?.codePoints;
+    if (glyph?.id !== id || !Array.isArray(codePoints) || codePoints.length !== calls[i]!.length || calls[i]!.some((codePoint, k) => codePoints[k] !== codePoint)) return false;
+    if (glyphs.indexOf(glyph) !== i) return false;
+  }
+  if (!calls.slice(1).every((codePoints, i) => font.getGlyph(id, [...codePoints]) === glyphs[i + 1])) return false;
+  const after = cachesOf();
+  return after.length === caches.length && after.every((value, i) => value === caches[i]);
+}
+
 /**
  * Whether fontkit's layout code is the code of the version this package depends on, as published, as far as the text
  * memory rests on it: the faster lookups' checks (`fontLookups`), then `FONTKIT_LAYOUT_CODE`'s, on objects fontkit
@@ -1114,15 +1175,22 @@ function layoutCodeIsPublished(): boolean {
     const trueTypeGlyph = trueType._getBaseGlyph(1, [0x62]);
     const colr = other.getGlyph(0, [0x61]);
     const cff = other._getBaseGlyph(1, [0x62]);
-    return none(
-      classesAside(sbix, ['SBIXGlyph', 'TTFGlyph', 'Glyph']),
-      classesAside(trueTypeGlyph, ['TTFGlyph', 'Glyph']),
-      asideOf(trueTypeGlyph as object, 'TTFGlyph', ['_getCBox', '_decode'], expected),
-      classesAside(colr, ['COLRGlyph', 'Glyph']),
-      asideOf(colr as object, 'Glyph', GLYPH_MEMBERS, expected),
-      classesAside(cff, ['CFFGlyph', 'Glyph']),
-      asideOf(cff as object, 'CFFGlyph', ['_getPath'], expected),
-    );
+    if (
+      !none(
+        classesAside(sbix, ['SBIXGlyph', 'TTFGlyph', 'Glyph']),
+        classesAside(trueTypeGlyph, ['TTFGlyph', 'Glyph']),
+        asideOf(trueTypeGlyph as object, 'TTFGlyph', ['_getCBox', '_decode'], expected),
+        classesAside(colr, ['COLRGlyph', 'Glyph']),
+        asideOf(colr as object, 'Glyph', GLYPH_MEMBERS, expected),
+        classesAside(cff, ['CFFGlyph', 'Glyph']),
+        asideOf(cff as object, 'CFFGlyph', ['_getPath'], expected),
+      )
+    ) {
+      return false;
+    }
+    // What no checked text holds, by what it does.
+    const Processor = (gsub as { constructor: new (font: unknown, table: unknown) => ProbeProcessor }).constructor;
+    return scriptSelectionIsPublished(trueType, Processor) && glyphCacheIsPublished(trueType);
   } catch {
     return false;
   }
