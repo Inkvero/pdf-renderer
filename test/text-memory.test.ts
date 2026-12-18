@@ -16,9 +16,14 @@ import * as entry from '../src/index.ts';
 import { A4, RenderError, clearMemory, heading, paragraph, render, table, text } from '../src/index.ts';
 import type { Block, DocumentNode, RenderOptions } from '../src/index.ts';
 import { loadFont } from './support/fixtures.ts';
+import { withScriptList, withScriptsRenamed, withTablesRenamed } from './support/font-tables.ts';
 import { formDocument, formOptions } from './support/form.ts';
 import { random } from './support/generated-text.ts';
 import { pinnedHash } from './support/pinned.ts';
+import { generateItems } from './support/text-check-documents.ts';
+
+/** The seed of the documents of the text checks' tests (`check-text.test.ts`). */
+const TEXT_CHECK_SEED = 20_261_216;
 
 /** The one-page form as pinned (see the font memory's test). */
 const ONE_PAGE = '64032d2bb134f02f09318c07ebe5f266d2746d44db9f33951a3cf9ce6fc11cda';
@@ -354,6 +359,21 @@ describe('the font objects after a kept text', () => {
     expect(Object.hasOwn(face._font as object, 'getGlyph')).toBe(false);
     expect(textMemory.size).toBe(0);
   });
+
+  it('leaves the font objects of renders without the memory with no getGlyph of their own', { timeout: 60_000 }, async () => {
+    const made = new Set<unknown>();
+    const measure = FontBook.prototype.measure;
+    vi.spyOn(FontBook.prototype, 'measure').mockImplementation(function (this: FontBook, face, ...rest) {
+      made.add(face._font).add(face._draw);
+      return measure.call(this, face, ...rest);
+    });
+    for (const with_ of [options(), options({ rememberText: false }), kept({ rememberFonts: false })]) await render(letter(1), with_);
+    made.delete(undefined);
+    expect(made.size).toBeGreaterThan(4);
+    expect([...made].filter((font) => Object.hasOwn(font as object, 'getGlyph'))).toEqual([]);
+    await render(letter(1), kept());
+    expect([...made].some((font) => font !== undefined && Object.hasOwn(font as object, 'getGlyph'))).toBe(true);
+  });
 });
 
 describe('what is kept', () => {
@@ -468,6 +488,130 @@ describe('what is kept', () => {
     expect(await passes(low, true)).toBe(true);
     expect(await passes(low - 1, true)).toBe(false);
     expect(await passes(low, true)).toBe(true);
+  });
+});
+
+describe('a font whose layout tables list scripts but none of the default ones', () => {
+  // fontkit lays a text out with the script a layout table lists for it, else with DFLT, dflt or latn; a table that
+  // lists scripts but none of those keeps the script of the text laid out before. A text found in the memory is not
+  // laid out, so the texts of such a font are not kept.
+  const REGULAR = DATA.get('Inter-Regular.ttf')!;
+  // Inter Regular lists DFLT and latn in GSUB, and DFLT, cyrl, grek and latn in GPOS.
+  const NO_DEFAULT = withScriptsRenamed(REGULAR, { DFLT: 'zz00', latn: 'zz01' });
+  /** Fonts whose texts are not kept: neither table lists a default script, or GSUB alone (it lists cyrl), or GPOS alone. */
+  const REFUSED: [string, Uint8Array][] = [
+    ['neither table', NO_DEFAULT],
+    ['GSUB', withScriptsRenamed(REGULAR, { DFLT: 'cyrl', latn: 'zz01' }, ['GSUB'])],
+    ['GPOS', withScriptsRenamed(REGULAR, { DFLT: 'zz00', latn: 'zz03' }, ['GPOS'])],
+  ];
+  /** Fonts whose texts are kept: as it is, with DFLT or latn alone, without layout tables, without script lists, with empty ones. */
+  const KEPT: [string, Uint8Array][] = [
+    ['Inter', new Uint8Array(REGULAR)],
+    ['DFLT alone', withScriptsRenamed(REGULAR, { latn: 'zz01' })],
+    ['latn alone', withScriptsRenamed(REGULAR, { DFLT: 'zz00' })],
+    ['no layout tables', withTablesRenamed(REGULAR, ['GSUB', 'GPOS'])],
+    ['no script lists', withScriptList(REGULAR, 'absent')],
+    ['empty script lists', withScriptList(REGULAR, 'empty')],
+  ];
+  const GREEK = 'Αθήνα';
+  const LATIN = 'AVATAR WAVE To';
+  const CYRILLIC = 'Москва';
+  /** With a ligature of Inter's GSUB, the arrow. */
+  const ARROW = 'office -> affiliate';
+  /** Each a text, then one laid out with the script of the text before it where a table lists neither. */
+  const PAIRS = [[GREEK, LATIN], [CYRILLIC, ARROW]];
+  const doc = (texts: string[]): DocumentNode => ({ ...letter(1), content: texts.map((t) => paragraph([t])) });
+  const set = (data: Uint8Array, rememberText = false): RenderOptions => ({ fonts: [{ family: 'Inter', weight: 400, style: 'normal', data: new Uint8Array(data) }], rememberText });
+  /** Whether a render found texts in the memory, as it must for a font whose texts are kept, and must not otherwise. */
+  const expectFound = async (kept: boolean, run: () => Promise<void>): Promise<void> => {
+    const hits = textMemory.hits;
+    await run();
+    expect(textMemory.hits > hits, 'texts found').toBe(kept);
+  };
+
+  it('gives the bytes it gives without the memory after a render of its first text, which is then found first', { timeout: 60_000 }, async () => {
+    for (const [name, data, kept] of [...REFUSED.map(([n, d]) => [n, d, false] as const), ...KEPT.map(([n, d]) => [n, d, true] as const)]) {
+      for (const texts of PAIRS) {
+        textMemory.clear();
+        const off = await sha(doc(texts), set(data));
+        await render(doc(texts.slice(0, 1)), set(data, true));
+        await expectFound(kept, async () => expect(await sha(doc(texts), set(data, true)), name).toBe(off));
+      }
+    }
+  });
+
+  it('gives the bytes it gives without the memory after a render of its last text', { timeout: 60_000 }, async () => {
+    for (const [name, data, kept] of [...REFUSED.map(([n, d]) => [n, d, false] as const), ...KEPT.map(([n, d]) => [n, d, true] as const)]) {
+      for (const texts of PAIRS) {
+        textMemory.clear();
+        const off = await sha(doc(texts), set(data));
+        await render(doc(texts.slice(1)), set(data, true));
+        await expectFound(kept, async () => expect(await sha(doc(texts), set(data, true)), name).toBe(off));
+      }
+    }
+  });
+
+  it('gives the bytes it gives without the memory in renders of its texts in alternating orders', { timeout: 120_000 }, async () => {
+    const orders = [[GREEK, LATIN], [LATIN, GREEK], [GREEK, CYRILLIC, ARROW, LATIN], [ARROW, LATIN, CYRILLIC, GREEK, ARROW], [CYRILLIC, ARROW, GREEK]];
+    for (const [name, data] of [...REFUSED, ...KEPT]) {
+      textMemory.clear();
+      const off: string[] = [];
+      for (const texts of orders) off.push(await sha(doc(texts), set(data)));
+      expect(new Set(off).size).toBe(orders.length);
+      for (let round = 0; round < 2; round += 1) {
+        for (const [i, texts] of orders.entries()) expect(await sha(doc(texts), set(data, true)), `${name}, ${round} ${i}`).toBe(off[i]);
+      }
+    }
+  });
+
+  it('keeps none of its texts, also when only one of its tables lists no default', { timeout: 60_000 }, async () => {
+    for (const [name, data] of REFUSED) {
+      for (const texts of [[GREEK, LATIN], [CYRILLIC, ARROW], [LATIN, GREEK, ARROW]]) await render(doc(texts), set(data, true));
+      expect([textMemory.size, textMemory.hits], name).toEqual([0, 0]);
+    }
+  });
+
+  it('still keeps the texts of a font that lists DFLT or latn, has no layout tables, or lists no script', { timeout: 60_000 }, async () => {
+    for (const [name, data] of KEPT) {
+      textMemory.clear();
+      await render(doc([GREEK, ARROW]), set(data, true));
+      expect(textMemory.size, name).toBeGreaterThan(0);
+      await expectFound(true, async () => void (await render(doc([ARROW, GREEK]), set(data, true))));
+    }
+  });
+
+  it('keeps nothing of a face whose layout engine is not as fontkit 3.0.0 leaves it', () => {
+    type Engine = { engine?: { GSUBProcessor?: { table?: object } | null; GPOSProcessor?: { table?: object } | null } };
+    const changes: ((engine: Engine) => void)[] = [
+      (engine) => {
+        engine.engine!.GPOSProcessor!.table = { ...engine.engine!.GPOSProcessor!.table, scriptList: {} };
+      },
+      (engine) => {
+        delete engine.engine!.GPOSProcessor!.table;
+      },
+      (engine) => {
+        delete engine.engine!.GSUBProcessor;
+      },
+      (engine) => {
+        delete engine.engine;
+      },
+    ];
+    for (const change of [...changes, undefined]) {
+      const memory = new TextMemory();
+      const book = new FontBook([{ family: 'Inter', weight: 400, style: 'normal', data: new Uint8Array(REGULAR) }], { memory: fontMemory, textMemory: memory });
+      const face = book.face('Inter', 400, false);
+      const font = face._font as Font & { _layoutEngine: Engine };
+      // Without a change, laid out by another font object, so that this one has no layout engine.
+      const other = fontkit.create(REGULAR) as Font;
+      const layout = (change ? font.layout.bind(font) : other.layout.bind(other)) as (...args: unknown[]) => ReturnType<Font['layout']>;
+      vi.spyOn(font, 'layout').mockImplementation(((...args: unknown[]) => {
+        const run = layout(...args);
+        change?.(font._layoutEngine);
+        return run;
+      }) as Font['layout']);
+      book.measure(face, 'invoice', 10);
+      expect(memory.size).toBe(0);
+    }
   });
 });
 
@@ -626,27 +770,60 @@ describe('nothing of a kept text can be read', () => {
     expect(textMemory.size).toBeGreaterThan(0);
     const page = { ...A4, margins: { top: 56, right: 56, bottom: 56, left: 56 } };
     const meta = { title: 'Refused', author: 'Example Paper Goods', lang: 'en', creationDate: '2026-12-01' };
-    const refused: [DocumentNode, Partial<RenderOptions>][] = [
-      [{ meta, page, style: { font: 'Inter', size: 10 }, content: [paragraph(['Dear Mr office 中'])] }, {}],
-      [{ meta, page, style: { font: 'Inter', size: 10 }, content: [paragraph(['Dear Mr \u{e000}'])] }, {}],
-      [{ meta, page, style: { font: 'Inter', size: 10 }, content: [paragraph([text('Dear Mr', { weight: 300 as never })])] }, {}],
-      [{ meta, page, style: { font: 'Missing', size: 10 }, content: [paragraph(['Dear Mr'])] }, {}],
-      [secretLetter(1), { limits: { maxShapedCharacters: 20 } }],
-      [secretLetter(2), { limits: { maxItems: 3 } }],
-      [{ meta, page, style: { font: 'Inter', size: 10 }, content: [table({ columns: [{ width: 2_000 }], rows: [[paragraph(['Dear Mr'])]] })] }, {}],
-      [{ meta, page, style: { font: 'Inter', size: 10 }, content: [paragraph(['Dear Mr'])] }, { fonts: [] }],
+    // A few refusals of its own, then the documents of the text checks' tests (in their font sets), most refused.
+    const refused: [DocumentNode, RenderOptions][] = [
+      [{ meta, page, style: { font: 'Inter', size: 10 }, content: [paragraph(['Dear Mr office 中'])] }, options()],
+      [{ meta, page, style: { font: 'Inter', size: 10 }, content: [paragraph(['Dear Mr \u{e000}'])] }, options()],
+      [{ meta, page, style: { font: 'Inter', size: 10 }, content: [paragraph([text('Dear Mr', { weight: 300 as never })])] }, options()],
+      [{ meta, page, style: { font: 'Missing', size: 10 }, content: [paragraph(['Dear Mr'])] }, options()],
+      [secretLetter(1), options({ limits: { maxShapedCharacters: 20 } })],
+      [secretLetter(2), options({ limits: { maxItems: 3 } })],
+      [{ meta, page, style: { font: 'Inter', size: 10 }, content: [table({ columns: [{ width: 2_000 }], rows: [[paragraph(['Dear Mr'])]] })] }, options()],
+      [{ meta, page, style: { font: 'Inter', size: 10 }, content: [paragraph(['Dear Mr'])] }, options({ fonts: [] })],
     ];
+    const sets = new Map<string, FontInput[]>([['', fonts()]]);
+    for (const item of generateItems(TEXT_CHECK_SEED, 1_200)) {
+      refused.push([item.document, item.renderOptions]);
+      sets.set(item.variant, item.renderOptions.fonts);
+    }
+    // The memory filled to its bound, in both generations, with texts in every face of those renders, each with a
+    // mark of its own (`MARK` and a number), and filled again every 300 renders.
+    const MARK = 'Vexkolq';
+    const faces = [...sets.values()].flatMap((inputs) => {
+      const book = new FontBook(inputs, { memory: fontMemory, textMemory });
+      return inputs.map((input) => ({ book, face: book.face(input.family, input.weight, input.style === 'italic') }));
+    });
+    let marked = 0;
+    const fill = (): void => {
+      while (textMemory.bytes <= MAX_TEXT_MEMORY_BYTES - 20_000) {
+        const { book, face } = faces[marked % faces.length]!;
+        marked += 1;
+        book.measure(face, `${MARK}${marked.toString(36)} Dear Ms Rivera, thank you for your order`, 10);
+      }
+    };
     let errors = 0;
-    for (const [document, more] of refused) {
-      const error = await failure(document, kept(more));
+    for (const [i, [document, without]] of refused.entries()) {
+      if (i % 300 === 0) {
+        fill();
+        expect(textMemory.bytes).toBeGreaterThan(MAX_TEXT_MEMORY_BYTES - 20_000);
+      }
+      let error: { code: string; message: string; details: unknown } | undefined;
+      try {
+        await render(document, { ...without, rememberText: true });
+      } catch (thrown) {
+        expect(thrown).toBeInstanceOf(RenderError);
+        const { code, message, details } = thrown as RenderError;
+        error = { code, message, details };
+      }
+      if (error === undefined) continue;
       errors += 1;
       const said = `${error.message} ${JSON.stringify(error.details)}`;
-      for (const word of SECRET) expect(said).not.toContain(word);
+      for (const word of [...SECRET, MARK]) expect(said).not.toContain(word);
       // The same error without the memory.
-      const plain = { ...more };
-      expect(await failure(document, options(plain))).toEqual(error);
+      expect(await failure(document, without)).toEqual(error);
     }
-    expect(errors).toBe(refused.length);
+    expect(errors).toBeGreaterThan(700);
+    expect(marked).toBeGreaterThan(2_000);
   });
 
   it('is not exported, and no export returns it', () => {

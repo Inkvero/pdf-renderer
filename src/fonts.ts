@@ -952,6 +952,36 @@ const costOf = (key: string, entry: TextEntry): number => key.length * 2 + entry
  */
 const fileOfFace = new WeakMap<Face, number>();
 
+/** The scripts fontkit lays a text out with when a layout table does not list the script of the text. */
+const DEFAULT_SCRIPTS: readonly unknown[] = ['DFLT', 'dflt', 'latn'];
+
+/**
+ * Whether the texts of a font object may be kept in the text memory as far as the script they are laid out with goes,
+ * read from its layout engine once it has laid out a text. fontkit lays a text out, in GSUB and in GPOS, with the
+ * script the table lists for it, else with a default one (`DEFAULT_SCRIPTS`); a table that lists scripts but none of
+ * those keeps the script and features of the text laid out before, so a text found in the memory, which is not laid
+ * out, would change how the next text is laid out. `true` for a font with neither table, and for one whose tables
+ * each list no script or a default one; `false` for any other, and when the engine is not as fontkit 3.0.0 leaves it.
+ * Only what the layout has read is read: no table.
+ */
+const selectsScriptAlike = (font: Font): boolean => {
+  const layoutEngine: unknown = Object.getOwnPropertyDescriptor(font, '_layoutEngine')?.value;
+  if (typeof layoutEngine !== 'object' || layoutEngine === null) return false;
+  const engine = (layoutEngine as { engine?: unknown }).engine;
+  // Without an OpenType engine (neither table, and no `morx`), fontkit selects no script.
+  if (engine === undefined) return !['GSUB', 'GPOS', 'morx'].some((tag) => Object.hasOwn(font.directory.tables, tag));
+  if (typeof engine !== 'object' || engine === null || !Object.hasOwn(engine, 'GSUBProcessor') || !Object.hasOwn(engine, 'GPOSProcessor')) return false;
+  const { GSUBProcessor: gsub, GPOSProcessor: gpos } = engine as { GSUBProcessor: unknown; GPOSProcessor: unknown };
+  return [gsub, gpos].every((processor) => {
+    if (processor === null) return true;
+    const table: unknown = typeof processor === 'object' ? (processor as { table?: unknown }).table : undefined;
+    if (typeof table !== 'object' || table === null) return false;
+    const list = (table as { scriptList?: unknown }).scriptList;
+    if (list === null || list === undefined) return true;
+    return Array.isArray(list) && (list.length === 0 || list.some((record: unknown) => DEFAULT_SCRIPTS.includes((record as { tag?: unknown } | null)?.tag)));
+  });
+};
+
 /**
  * The calls of `getGlyph` the shaper makes while `FontBook.measure` shapes a text for the text memory, two numbers a
  * call (see `TextEntry`). Shaping is synchronous, so one array serves every render of the thread.
@@ -1065,6 +1095,8 @@ export class FontBook {
   #full: boolean;
   /** The shaped texts kept across renders, when the render allows it. */
   readonly #textMemory: TextMemory | undefined;
+  /** The faces whose script selection was read for the text memory (`selectsScriptAlike`), after their first layout. */
+  readonly #scriptsRead = new Set<Face>();
   /**
    * While `measure` shapes a text for the text memory, that text; where in the text the last recorded call's code
    * points ended; and whether every call so far could be recorded (`#record`, into `recordedCalls`).
@@ -1244,7 +1276,7 @@ export class FontBook {
     const font = face._font as Font;
     if (shaping === undefined && this.#textMemory !== undefined) {
       const file = fileOfFace.get(face);
-      if (file !== undefined) return this.#measureKept(this.#textMemory, file, font, key, visible, own, size, script);
+      if (file !== undefined) return this.#measureKept(this.#textMemory, file, face, key, visible, own, size, script);
     }
     let run: ShapedRun;
     let laid: GlyphRun | undefined;
@@ -1270,9 +1302,11 @@ export class FontBook {
    * the text), the shaper's calls of `getGlyph` recorded with it are made again in order, so that the font object
    * holds exactly the glyphs, with the same code points, that shaping would have left in it, and its width and run
    * are the shaper's. Otherwise the text is shaped as `measure` shapes it, with the calls recorded (`#record`), and
-   * kept once the shaper has returned, if it can be (`entryOf`).
+   * kept once the shaper has returned, if it can be (`entryOf`). After the first text shaped in the face, a face
+   * whose layout depends on the script of the text laid out before (`selectsScriptAlike`) keeps and finds no text.
    */
-  #measureKept(memory: TextMemory, file: number, font: Font, key: string, text: string, own: string[], size: number, script: NeutralScript | undefined): number {
+  #measureKept(memory: TextMemory, file: number, face: Face, key: string, text: string, own: string[], size: number, script: NeutralScript | undefined): number {
+    const font = face._font as Font;
     const memoryKey = `${file}\0${JSON.stringify(own)}\0${script ?? ''}\0${text}`;
     const known = memory.get(memoryKey);
     if (known !== undefined) {
@@ -1299,8 +1333,14 @@ export class FontBook {
     let units = 0;
     for (const position of laid.positions) units += position.xAdvance;
     const width = (units / font.unitsPerEm) * size;
+    // Read once, from what this layout made: fontkit keeps the script of the text before for a table that lists none
+    // of the default scripts, so such a face goes on as without the memory.
+    if (!this.#scriptsRead.has(face)) {
+      this.#scriptsRead.add(face);
+      if (!selectsScriptAlike(font)) fileOfFace.delete(face);
+    }
     // Packed before the run is held, from the positions as the shaper gave them.
-    const entry = this.#recordable ? entryOf(laid, text, units, recordedCalls) : undefined;
+    const entry = this.#recordable && fileOfFace.has(face) ? entryOf(laid, text, units, recordedCalls) : undefined;
     if (entry !== undefined) memory.set(memoryKey, entry);
     if (!this.#full) this.#hold(key, text, laid);
     this.#remember(key, width);
