@@ -7,9 +7,10 @@
 // that version has it, or a shaper chosen for a script other than the one that version chooses, shuts the memory for
 // the process, and renders with `rememberText: true` then keep nothing, find nothing, put nothing on the font objects
 // and give the bytes of `rememberText: false`; so does fontkit's script selection or glyph cache behaving otherwise
-// than that version's (its default scripts changed, a cached glyph given for other code points), and any error while
-// the code is checked; the scripts and shapers the package takes for that version's are read again from the installed
-// fontkit; the answer is read once per process, on the first render that asks for the memory, and never without one.
+// than that version's (its default scripts changed, a cached glyph given for other code points, a call of `getGlyph`
+// made again giving a new glyph or writing to a glyph cache), and any error while the code is checked; the scripts and
+// shapers the package takes for that version's are read again from the installed fontkit; the answer is read once per
+// process, on the first render that asks for the memory, and never without one.
 
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -240,6 +241,59 @@ const glyphCacheByIdAlone = (): (() => void) => {
   };
 };
 
+/**
+ * fontkit whose second glyph cache is what `make` makes of the plain one, for each font object fontkit makes; no text
+ * of its functions changes. A font object the font memory copies gets a plain cache, as it always does.
+ */
+const withGlyphCache = (make: (cache: Record<string, unknown>) => object): (() => void) => {
+  const prototype = CLASSES.TTFFont!.prototype;
+  Object.defineProperty(prototype, '_glyphsByCharacters', {
+    configurable: true,
+    set(this: object, cache: Record<string, unknown>) {
+      Object.defineProperty(this, '_glyphsByCharacters', { value: make(cache), writable: true, enumerable: true, configurable: true });
+    },
+  });
+  return () => {
+    delete prototype._glyphsByCharacters;
+  };
+};
+
+/**
+ * fontkit whose second glyph cache gives each glyph it keeps once, then forgets it: a call of `getGlyph` made again
+ * for code points other than those of the id's glyph makes a new glyph of the same id and code points, and the caches
+ * hold after it what they held before, none of those glyphs.
+ */
+const glyphCacheGivingEachOnce = (): (() => void) =>
+  withGlyphCache(
+    (cache) =>
+      new Proxy(cache, {
+        get: (target, key) => {
+          const glyph: unknown = Reflect.get(target, key);
+          if (typeof key === 'string') delete target[key];
+          return glyph;
+        },
+      }),
+  );
+
+/**
+ * fontkit whose second glyph cache counts, in an entry of its own, each read that gives the glyph the read before it
+ * gave: fontkit reads a glyph it finds kept twice in a row, to see that it has one and to give it, and a glyph it has
+ * just made once, after writing it. A call of `getGlyph` made again then gives the glyph it gave the first time, and
+ * writes to the cache.
+ */
+const glyphCacheCountingRepeats = (): (() => void) =>
+  withGlyphCache((cache) => {
+    let last: unknown;
+    return new Proxy(cache, {
+      get: (target, key) => {
+        const value: unknown = Reflect.get(target, key);
+        if (value !== undefined && value === last) target.repeats = ((target.repeats as number | undefined) ?? 0) + 1;
+        last = value;
+        return value;
+      },
+    });
+  });
+
 afterEach(() => {
   textMemoryGate.expected = FONTKIT_LAYOUT_CODE;
   textMemoryGate.open = undefined;
@@ -362,6 +416,39 @@ describe('what fontkit does where no checked text holds it', () => {
     try {
       const { entry, fonts } = await fresh();
       expect([entry.fontLookups().fast, fonts.textMemoryOpen()]).toEqual([true, false]);
+    } finally {
+      undo();
+    }
+  });
+
+  it('shut it when a call of getGlyph made again gives a new glyph of the same id and code points', { timeout: 60_000 }, async () => {
+    // Each glyph a first call gives is fontkit 3.0.0's, and the caches are the same before and after the calls made
+    // again: only the glyph a call made again gives is not the one it gave before.
+    const undo = glyphCacheGivingEachOnce();
+    try {
+      const { entry, fonts } = await fresh();
+      expect([entry.fontLookups().fast, fonts.textMemoryOpen()]).toEqual([true, false]);
+      const off = await entry.render(document, options);
+      const cold = await entry.render(document, { ...options, rememberText: true });
+      const warm = await entry.render(document, { ...options, rememberText: true });
+      expect([fonts.textMemory.size, fonts.textMemory.hits, fonts.textMemory.misses]).toEqual([0, 0, 0]);
+      expect([cold.sha256, warm.sha256]).toEqual([off.sha256, off.sha256]);
+    } finally {
+      undo();
+    }
+  });
+
+  it('shut it when a call of getGlyph made again gives the glyph it gave but writes to a glyph cache', { timeout: 60_000 }, async () => {
+    // Each glyph a call gives, first or again, is fontkit 3.0.0's: only the entry the calls made again write differs.
+    const undo = glyphCacheCountingRepeats();
+    try {
+      const { entry, fonts } = await fresh();
+      expect([entry.fontLookups().fast, fonts.textMemoryOpen()]).toEqual([true, false]);
+      const off = await entry.render(document, options);
+      const cold = await entry.render(document, { ...options, rememberText: true });
+      const warm = await entry.render(document, { ...options, rememberText: true });
+      expect([fonts.textMemory.size, fonts.textMemory.hits, fonts.textMemory.misses]).toEqual([0, 0, 0]);
+      expect([cold.sha256, warm.sha256]).toEqual([off.sha256, off.sha256]);
     } finally {
       undo();
     }
