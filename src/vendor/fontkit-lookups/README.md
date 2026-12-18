@@ -80,8 +80,11 @@ fontkit has no version it can be asked for at run time, so its code is what is c
 where the installed fontkit's code is the code it was copied from. Before anything is installed, every fontkit function
 these methods replace or rely on (listed in `FONTKIT_LOOKUP_CODE` in `src/fonts.ts`) must have the source text of
 fontkit 3.0.0, and must be found on fontkit's classes, not on the object. For any other version, a fontkit rewritten by
-a bundler or minifier, or a function replaced in the process, nothing is installed on that object and fontkit runs as
-it is. Each function is read once per process.
+a bundler or minifier, or a function replaced in the process, that part is not installed and fontkit runs as it is.
+Each part is checked on its own: the GSUB and GPOS processors of a font object's layout engine together, and its
+character map processor. A fontkit whose GPOS code is not the expected one, but whose character map code is, keeps
+the faster character map and runs its OpenType lookups as they are (`test/lookup-tables.test.ts` shows this with a
+replaced method). Each function is read once per process.
 
 ## Updating
 
