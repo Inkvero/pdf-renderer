@@ -416,6 +416,50 @@ describe('an error of fontkit stays an error', () => {
   });
 });
 
+describe('a lookup that cannot be read', () => {
+  // fontkit reads every lookup of every feature of a stage, with all its subtables and their coverages, when it lists
+  // the lookups of the stage, before it looks at any glyph: frac, which acts only around a fraction slash, as well. A
+  // subtable that cannot be read fails there, also for a text that does not use it, and the filters, made later from
+  // what was read, change nothing of that.
+  const fonts = (data: Uint8Array): RenderOptions => ({ fonts: [{ family: 'Inter', weight: 400, style: 'normal', data }], rememberFonts: false });
+  const damaged: [string, Uint8Array][] = [
+    ['frac, with a coverage outside the table', interWithGsub([{ tag: 'frac', lookups: [0] }], [{ subst: [{ coverage: { offset: 0xfff0 }, delta: 1 }] }])],
+    ['frac, with a coverage of a format that does not exist', interWithGsub([{ tag: 'frac', lookups: [0] }], [{ subst: [{ coverage: { format: 7 }, delta: 1 }] }])],
+    [
+      'liga, a second subtable with a coverage outside the table after one that applies to every glyph',
+      interWithGsub([{ tag: 'liga', lookups: [0] }], [{ subst: [{ coverage: { ranges: [[0, 65_535]] }, delta: 0 }, { coverage: { offset: 0xfff0 }, delta: 1 }] }]),
+    ],
+    [
+      'liga, a second subtable with a coverage of a format that does not exist after one that applies to every glyph',
+      interWithGsub([{ tag: 'liga', lookups: [0] }], [{ subst: [{ coverage: { ranges: [[0, 65_535]] }, delta: 0 }, { coverage: { format: 7 }, delta: 1 }] }]),
+    ],
+  ];
+
+  for (const [name, data] of damaged) {
+    it(`fails as without the faster lookups: ${name}`, { timeout: 60_000 }, async () => {
+      const outcome = async (value: string): Promise<unknown> => {
+        try {
+          await render({ ...shortLetter(7), content: [paragraph([value])] }, fonts(data));
+          return 'a page';
+        } catch (error) {
+          expect(error).toBeInstanceOf(RenderError);
+          const { code, message, details } = error as RenderError;
+          return { code, message, details };
+        }
+      };
+      // Text without a fraction, and with one.
+      const texts = ['Hello', '1\u20442'];
+      const installed = fasterLookups.installed;
+      const on = await Promise.all(texts.map(outcome));
+      expect(fasterLookups.installed).toBeGreaterThan(installed);
+      fasterLookups.expected = {};
+      const off = await Promise.all(texts.map(outcome));
+      for (const one of off) expect(one).toMatchObject({ code: 'INTERNAL' });
+      expect(on).toEqual(off);
+    });
+  }
+});
+
 describe('the bound of the tables of all font files', () => {
   it('holds no more than 8 MB with 64 files in one render, refuses the rest, and gives the same bytes', { timeout: 120_000 }, async () => {
     const before = lookupTableCounts();

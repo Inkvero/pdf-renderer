@@ -35,7 +35,16 @@ export interface ChainSpec {
   chain: { backtrack: readonly (CoverageSpec | null)[]; input: readonly CoverageSpec[] };
 }
 
-export type LookupSpec = SingleSpec | PairClassSpec | ChainSpec;
+/**
+ * Single substitutions (GSUB lookup type 1, format 1), one subtable each, in order: the glyph `delta` further for every
+ * glyph of its coverage. A coverage may also be damaged: `{ offset }` points where the test says (outside the table,
+ * say), `{ format }` is a coverage of a format that does not exist.
+ */
+export interface SubstSpec {
+  subst: readonly { coverage: CoverageSpec | { offset: number } | { format: number }; delta: number }[];
+}
+
+export type LookupSpec = SingleSpec | PairClassSpec | ChainSpec | SubstSpec;
 
 class Writer {
   readonly bytes: number[] = [];
@@ -93,9 +102,30 @@ class Writer {
 /** The lookup type of a spec in its table. */
 const typeOf = (lookup: LookupSpec): number => ('pair' in lookup ? 2 : 'chain' in lookup ? 6 : 1);
 
+/** The subtables of a lookup: one for each substitution of `subst`, else the lookup itself. */
+const subtablesOf = (lookup: LookupSpec): LookupSpec[] =>
+  'subst' in lookup ? lookup.subst.map((one) => ({ subst: [one] })) : [lookup];
+
 /** One subtable: written here, its offsets from its own start. */
 function subtable(w: Writer, lookup: LookupSpec): void {
   const start = w.at;
+  if ('subst' in lookup) {
+    const { coverage, delta } = lookup.subst[0]!;
+    w.u16(1);
+    if ('offset' in coverage) {
+      w.u16(coverage.offset);
+      w.u16(delta & 0xffff);
+      return;
+    }
+    const coverageOffset = w.later();
+    w.u16(delta & 0xffff);
+    w.point(coverageOffset, start);
+    if ('format' in coverage) {
+      w.u16(coverage.format);
+      w.u16(0);
+    } else w.coverage(coverage);
+    return;
+  }
   if ('chain' in lookup) {
     const { backtrack, input } = lookup.chain;
     w.u16(3);
@@ -197,12 +227,15 @@ export function layoutTable(features: readonly { tag: string; lookups: readonly 
   lookups.forEach((lookup, i) => {
     w.point(lookupRecords[i]!, lookupStart);
     const start = w.at;
+    const subtables = subtablesOf(lookup);
     w.u16(typeOf(lookup));
     w.u16(0);
-    w.u16(1);
-    const subtableOffset = w.later();
-    w.point(subtableOffset, start);
-    subtable(w, lookup);
+    w.u16(subtables.length);
+    const subtableOffsets = subtables.map(() => w.later());
+    subtables.forEach((one, k) => {
+      w.point(subtableOffsets[k]!, start);
+      subtable(w, one);
+    });
   });
   return new Uint8Array(w.bytes);
 }
@@ -216,7 +249,7 @@ export const interWithGpos = (features: readonly { tag: string; lookups: readonl
   withTable(loadFont('Inter-Regular.ttf'), 'GPOS', gposTable(features, lookups));
 
 /** Inter Regular with the GSUB table given in place of its own (and so without its own ligatures and alternates). */
-export const interWithGsub = (features: readonly { tag: string; lookups: readonly number[] }[], lookups: readonly ChainSpec[]): Uint8Array =>
+export const interWithGsub = (features: readonly { tag: string; lookups: readonly number[] }[], lookups: readonly (ChainSpec | SubstSpec)[]): Uint8Array =>
   withTable(loadFont('Inter-Regular.ttf'), 'GSUB', layoutTable(features, lookups));
 
 /**
