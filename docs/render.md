@@ -25,7 +25,7 @@ const result = await render(document, { fonts });
 | `signal` | `AbortSignal`, optional | Aborting it stops the render with `ABORTED`; an already aborted signal stops it before any work. |
 | `rememberFonts` | boolean, optional | Default `true`: the render may use fonts parsed by earlier renders in the same process and keep the fonts it parses for later ones. `false` parses every font from its bytes and keeps nothing. Anything but `true`, `false` or absent is `DOCUMENT_INVALID`. The result is the same bytes either way. See [Fonts kept across renders](#fonts-kept-across-renders). |
 | `rememberText` | boolean, optional | Default `false`: the render shapes all its text itself. `true`: the render may use texts shaped by earlier renders with `rememberText: true` in the same process, and keep the texts it shapes for later ones; this keeps the text of the documents in memory. Needs `rememberFonts` (the default). Anything but `true`, `false` or absent is `DOCUMENT_INVALID`. The result is the same bytes either way. |
-| `rememberPictures` | boolean, optional | Default `false`: the render reads, checks and compresses its PNG assets itself. `true`: the render may use PNG files read by earlier renders with `rememberPictures: true` in the same process, found by their bytes, and keep the ones it reads for later ones; this keeps the pictures of the documents in memory, at most 8 files and 32,000,000 bytes. Anything but `true`, `false` or absent is `DOCUMENT_INVALID`. The result is the same bytes either way. |
+| `rememberPictures` | boolean, optional | Default `false`: the render reads, checks and compresses its PNG assets itself. `true`: the render may use PNG files read by earlier renders with `rememberPictures: true` in the same process, found by their bytes, and keep the ones it reads for later ones; this keeps the pictures of the documents in memory, at most 8 files and 32,000,000 bytes. Anything but `true`, `false` or absent is `DOCUMENT_INVALID`. The result is the same bytes either way. See [Pictures kept across renders](#pictures-kept-across-renders). |
 
 The options, the fonts and the assets are read once, at the start of a render, and the bytes are copied; changing them afterwards has no effect on the render.
 
@@ -42,6 +42,18 @@ Reading a font file costs more than setting a short document in it: on a one-pag
 - Pass `rememberFonts: false` to parse the fonts of that render alone and keep nothing; renders with and without it can run side by side.
 
 What a caller can notice: memory that stays after the render, within the bound above; and the time of a render, which is shorter when the same font files were used recently in the same process. So the time of a render shows whether a font file was used recently; a server that renders for several tenants and treats that as sensitive can pass `rememberFonts: false`. For the same reason a time limit (`timeoutMs`) can be met or missed depending on earlier renders. Each worker thread, and each copy of the package loaded in a process, has a memory of its own.
+
+## Pictures kept across renders
+
+A PNG costs a render most when it is embedded with transparency: the writer decodes its pixels and compresses its colour and alpha again, every time. With `rememberPictures: true`, a render keeps what it read and compressed of each PNG asset, and a later render with `rememberPictures: true` in the same process that is given the same file takes that instead of reading, decoding and compressing it again. Off by default.
+
+- A PNG is found again by its bytes: the SHA-256 of the file as the render read it, never its asset name or the array it came in. A caller who changes the bytes of an array after a render gets the new picture in the next one.
+- What is kept of a file: the file to embed (the file itself, or its plain 8-bit rewrite when the writer would draw the original wrongly, see [limits.md](limits.md#png)) with its size in pixels, and the colour and alpha of its pixels as compressed for the PDF. The bound counts all three: at most 8 files and 32,000,000 bytes in all; a picture that would take more than 16 MB (16,000,000 bytes) in memory is not kept; past either bound, the file used longest ago is forgotten.
+- A file is kept once a render has read it and embedded it whole. An asset that is passed but drawn by no `image` block is read and checked as without the memory, and not kept. A render that fails, times out or is aborted while it reads or embeds a PNG keeps nothing of that file; what it embedded whole before that stays kept.
+- Limits and errors are as without the memory: a file found in it is checked against `maxImagePixels` with the same error, and counted against `maxDocumentImagePixels` at the same point. Only the checkpoints of reading the file are skipped, so a time limit may be met where it was missed without the memory.
+- The result is the same bytes, whatever was rendered before, and renders with and without `rememberPictures` can run side by side. `clearMemory()` empties it.
+
+What a caller can notice: memory that stays after the render, within the bound above, holding the pictures of earlier documents; and the time of a render, which is shorter when the same PNG was used recently in the same process. Each worker thread, and each copy of the package loaded in a process, has a memory of its own.
 
 ## Fallback fonts
 

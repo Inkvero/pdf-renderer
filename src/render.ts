@@ -14,7 +14,8 @@ import type { AssetInput } from './options.ts';
 import { createLayoutContext } from './layout/blocks.ts';
 import type { ResolvedAssets } from './layout/items.ts';
 import { paginateSteps } from './layout/paginate.ts';
-import { readPng } from './png.ts';
+import { checkPixels, readPng } from './png.ts';
+import { PictureSession } from './picture-memory.ts';
 import { readSvg } from './svg.ts';
 import { checkTree } from './validate.ts';
 import { renderer } from './version.ts';
@@ -127,8 +128,9 @@ export interface RenderOptions {
    * every render reads, checks and compresses its PNG assets itself. With `true`, a PNG file is found again by its
    * bytes, and a later render with `rememberPictures: true` takes what was read and compressed from it before
    * instead of doing that work again. The result is the same bytes either way, and every limit counts as without it.
-   * The memory holds the pixels of earlier documents' pictures: at most 8 files and 32,000,000 bytes, the oldest
-   * dropped first, until `clearMemory` empties it.
+   * The memory holds the pixels of earlier documents' pictures: at most 8 files and 32,000,000 bytes (a picture that
+   * would take more than 16,000,000 bytes is not kept), the one used longest ago dropped first, until `clearMemory` empties it. A file is
+   * kept once a render has read and embedded it whole; a render stopped half way keeps nothing of it.
    */
   rememberPictures?: boolean;
 }
@@ -149,12 +151,15 @@ export interface RenderResult {
  * Throws `RenderError('ASSET_INVALID', ..., { asset, reason })` naming the first asset that fails, and
  * `LIMIT_EXCEEDED` past `maxDocumentImagePixels`; a PNG with more than `maxImagePixels` pixels is
  * `ASSET_INVALID`. A PNG whose bytes were already read is not read again. `guard` is checked while each
- * asset is read and may pause between assets.
+ * asset is read and may pause between assets. With `pictures`, a PNG kept by an earlier render is taken from
+ * the memory instead of being read: its size is checked against `maxImagePixels` and counted against
+ * `maxDocumentImagePixels` at the same point, with the same errors.
  */
 export async function resolveAssets(
   assets: Record<string, AssetInput> | undefined,
   guard?: Guard,
   limits: Pick<Limits, 'maxImagePixels' | 'maxDocumentImagePixels'> = DEFAULT_LIMITS,
+  pictures?: PictureSession,
 ): Promise<ResolvedAssets> {
   const resolved: ResolvedAssets = Object.create(null) as ResolvedAssets;
   if (assets === undefined) return resolved;
@@ -176,7 +181,17 @@ export async function resolveAssets(
       const key = sha256(asset.data);
       let png = pngs.get(key);
       if (!png) {
-        png = await readPng(asset.data, name, checkpoint, { maxPixels: limits.maxImagePixels, reserve, pause: () => guard?.pause() });
+        const kept = pictures?.find(key);
+        if (kept) {
+          // Read before, so every check of the file passed but those of the limits, made here as reading it would.
+          checkpoint();
+          checkPixels(kept.width, kept.height, name, limits.maxImagePixels);
+          reserve(kept.width * kept.height);
+          png = kept;
+        } else {
+          png = await readPng(asset.data, name, checkpoint, { maxPixels: limits.maxImagePixels, reserve, pause: () => guard?.pause() });
+          pictures?.read(key, png);
+        }
         pngs.set(key, png);
       }
       // The file as given, or its plain 8-bit rewrite when the writer would draw the original wrongly.
@@ -245,7 +260,7 @@ export async function render(document: DocumentNode, options: RenderOptions): Pr
 async function renderDocument(document: unknown, options: RenderOptions): Promise<RenderResult> {
   const started = performance.now();
   // The caller's objects are read here, once; everything after works on this copy (except `signal.aborted`).
-  const { signal, timeoutMs, limits, fonts, fallbackFonts, assets: assetInput, rememberFonts, inputBytes } = readOptions(options);
+  const { signal, timeoutMs, limits, fonts, fallbackFonts, assets: assetInput, rememberFonts, rememberPictures, inputBytes } = readOptions(options);
   const guard = createGuard({ signal, timeoutMs, started });
 
   // The size check bounds everything after it, so it runs before the tree is validated or anything is read.
@@ -257,7 +272,8 @@ async function renderDocument(document: unknown, options: RenderOptions): Promis
     fallbackFonts,
     ...(rememberFonts ? { memory: fontMemory } : {}),
   });
-  const assets = await resolveAssets(assetInput, guard, limits);
+  const pictures = rememberPictures ? new PictureSession() : undefined;
+  const assets = await resolveAssets(assetInput, guard, limits, pictures);
   // Glyphs are checked as text is laid out, on exactly the text that is drawn.
   const ctx = createLayoutContext(doc, book, {
     assets,
@@ -273,6 +289,7 @@ async function renderDocument(document: unknown, options: RenderOptions): Promis
     // The runs the layout shaped for the texts drawn: drawn as they are, not shaped again.
     runs: book,
     features: book.features,
+    ...(pictures ? { pictures } : {}),
   });
   const pdf = await writer.write(laidOut, {
     title: doc.meta.title,

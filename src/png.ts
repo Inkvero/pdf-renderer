@@ -107,6 +107,14 @@ async function checkImageData(chunks: Uint8Array[], header: PngHeader, checkpoin
   return total === expected;
 }
 
+/** Refuses a PNG of more than `maxPixels` pixels (width times height) with `ASSET_INVALID` naming `asset`. */
+export function checkPixels(width: number, height: number, asset: string, maxPixels: number): void {
+  if (width * height > maxPixels) {
+    const reason = `more than ${maxPixels} pixels (maxImagePixels)`;
+    throw new RenderError('ASSET_INVALID', `asset "${asset}": ${reason}`, { asset, reason });
+  }
+}
+
 export interface PngOptions {
   /** More pixels (width times height) than this is `ASSET_INVALID`, found in the header. */
   maxPixels?: number;
@@ -177,7 +185,7 @@ export async function readPng(
         if (width > MAX_SIDE || height > MAX_SIDE) refuse('larger than 4096 pixels on a side');
         if (!COLOUR_TYPES[colourType!]?.depths.includes(depth!)) refuse('invalid bit depth or colour type');
         if (compression !== 0 || filter !== 0 || interlace! > 1) refuse('invalid IHDR');
-        if (width * height > maxPixels) refuse(`more than ${maxPixels} pixels (maxImagePixels)`);
+        checkPixels(width, height, asset, maxPixels);
         header = { width, height, depth: depth!, colourType: colourType!, interlace: interlace as 0 | 1 };
         break;
       }
