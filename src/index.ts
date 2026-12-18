@@ -6,6 +6,7 @@ export { render } from './render.ts';
 export { checkAsset } from './check.ts';
 export { createTextChecker } from './check-text.ts';
 export { clearMemory } from './memory.ts';
+export { fontLookups } from './fonts.ts';
 export type { TextChecker } from './check-text.ts';
 export type { Limits, RenderOptions, RenderResult } from './render.ts';
 export { RenderError } from './errors.ts';

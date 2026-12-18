@@ -38,7 +38,7 @@ Reading a font file costs more than setting a short document in it: on a one-pag
 - What is kept is the font file (the render's own copy of the bytes) and the tables parsed from it. Nothing of a document is kept: each render gets its own font objects on top of the shared tables, with the glyphs and layouts it makes for itself, so a result never depends on what was rendered before or at the same time.
 - The bound is on the font files: at most 64 files and 16,000,000 bytes of them, the fonts of two renders at the default `maxInputBytes`; past either bound, the font used least recently is forgotten, and a single file larger than the bound is not kept. The parsed tables come on top of the files. For ordinary text fonts they are small: five fonts of 2.3 MB of files held about 2 MB in all after a document of over 100 pages. Fonts with large layout tables hold more: 32 such fonts of 7.8 MB of files held about 32 MB in all, about three times the files in tables. So in the worst case measured the memory holds up to about 16 MB of files and about 50 MB of tables.
 - Only static TrueType and OpenType files are kept; other formats (WOFF, WOFF2) are parsed in every render.
-- With each file the render also keeps the tables that make laying out text in it faster, within the bounds listed in [limits.md](limits.md#limits); without the memory they last as long as the render. They need the font library this package depends on (fontkit) exactly as it is published: a copy of it rewritten by a bundler or a minifier, or of another version, is used as it is, without these tables, more slowly and with the same output.
+- With each file the render also keeps the tables that make laying out text in it faster, within the bounds listed in [limits.md](limits.md#limits); without the memory they last as long as the render. They need the font library this package depends on (fontkit) exactly as it is published: a copy of it rewritten by a bundler or a minifier, or of another version, is used as it is, without these tables, more slowly and with the same output. [`fontLookups()`](#fontlookups) tells whether they are used.
 - A font is kept once it is accepted for a render. A file refused when it is read (not a font, a collection, a variable font) is read and refused again in every render with the same error. A file that is broken deeper, in a table that is read only when it is first used, is kept, and fails in every render exactly where it fails without the memory: a table that cannot be read is not kept. Limits count as without the memory: `maxShapedCharacters` counts the same characters in a later render as in the first.
 - A render that fails, times out or is aborted leaves the kept fonts as they were.
 - Pass `rememberFonts: false` to parse the fonts of that render alone and keep nothing; renders with and without it can run side by side.
@@ -274,11 +274,40 @@ Empties what renders keep across renders in this process: the parsed fonts (`rem
 
 `options` must be absent or a plain object whose only key is `fonts`, `true`, `false` or absent (the default empties the fonts too); anything else throws `RenderError` with the code `DOCUMENT_INVALID` and the path `options` or `options.<key>`, and empties nothing.
 
+## fontLookups
+
+```ts
+fontLookups(): { fast: boolean; reason?: 'version' | 'shape' }
+```
+
+Tells whether `render` lays text out with the tables that make it faster (see [Fonts kept across renders](#fonts-kept-across-renders)), in this thread. They need the font library this package depends on (fontkit) exactly as it is published; with any other copy of it, `render` lays text out with fontkit as it is, more slowly, with the same output, and nothing in its result and no warning shows it. `fontLookups()` makes the checks a render makes before it uses the tables, on a small font of its own, and answers:
+
+- `{ fast: true }`: fontkit is the version this package depends on, as published, and renders use the tables.
+- `{ fast: false, reason: 'version' }`: fontkit's code is not that version's: another version, a copy rewritten by a bundler or a minifier, or a function of it replaced in the process.
+- `{ fast: false, reason: 'shape' }`: fontkit's code is that version's, but a function is not where that version has it: missing from fontkit's classes, or set on its objects themselves.
+
+When both hold, the reason is `'version'`. Each call checks again and changes nothing a render does, so the answer is the same before any render as after renders; it changes only when fontkit's code changes in the process. Each copy of the package loaded in a process answers for the fontkit it loads.
+
+An application that counts on the speed can assert it in its own tests, run as the application is installed and built (bundled, if it bundles its server), for example with Node's test runner:
+
+```ts
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { fontLookups } from '@inkvero/pdf-renderer';
+
+test('text is laid out with the faster font tables', () => {
+  assert.deepEqual(fontLookups(), { fast: true });
+});
+```
+
+What it does not tell is how a given font file is laid out. `fast` is `true` although a single font file past the bounds of the tables ([limits.md](limits.md#limits)) is laid out as before, at fontkit's speed, for the tables it does not get; and a font with Apple's layout table (`morx`) gets the table of its character map only.
+
 ## Other exports
 
 - `checkAsset(data, options)` checks a PNG or SVG file as `render` checks an asset (see above).
 - `createTextChecker(options)` makes a checker that tells whether `render` would refuse the text of a paragraph or heading (see above).
 - `clearMemory(options)` empties what renders keep across renders (see above).
+- `fontLookups()` tells whether `render` lays text out with the tables that make it faster, or why not (see above).
 - `validateDocument(tree)` checks a document tree the way `render` does before layout, and returns it or throws `RenderError('DOCUMENT_INVALID', ...)` with the `path` of the first problem.
 - `version` is the version of the package, for example `'0.1.0'`.
 - `A4` and `mm(n)` are the A4 page size in points and a conversion from millimetres to points.

@@ -465,23 +465,45 @@ const inherited = (owner: object, name: string): ((...args: never[]) => unknown)
   return undefined;
 };
 
-/** Whether each of `names` on `owner` is the fontkit 3.0.0 function `FONTKIT_LOOKUP_CODE` has under `prefix.name`. */
-const isFontkitCode = (owner: object, prefix: string, names: readonly string[]): boolean =>
-  names.every((name) => {
-    const fn = inherited(owner, name);
-    return fn !== undefined && codeOf(fn) === fasterLookups.expected[`${prefix}.${name}`];
-  });
+/**
+ * Why the faster lookups stand aside for a part of fontkit (`fontLookups`): `'version'`, a function they check has
+ * other code than fontkit 3.0.0's; `'shape'`, one is not where fontkit 3.0.0 has it.
+ */
+type Aside = 'version' | 'shape';
 
-/** fontkit's glyph iterator, as the checked `applyLookups` makes one: run on a stand-in, it reads nothing of a font. */
-const iterators = new WeakMap<object, new (glyphs: unknown[]) => GlyphIterator>();
-const iteratorOf = (applyLookups: (...args: never[]) => unknown): (new (glyphs: unknown[]) => GlyphIterator) | undefined => {
+/** The reason among `asides` that `fontLookups` gives: `'version'` before `'shape'`; `undefined` when there is none. */
+const reasonAmong = (asides: readonly (Aside | undefined)[]): Aside | undefined =>
+  asides.includes('version') ? 'version' : asides.includes('shape') ? 'shape' : undefined;
+
+/**
+ * `undefined` when each of `names` on `owner` is the fontkit 3.0.0 function `FONTKIT_LOOKUP_CODE` has under
+ * `prefix.name`, found through `owner`'s prototypes (`inherited`); else why not (`reasonAmong`).
+ */
+const asideOf = (owner: object, prefix: string, names: readonly string[]): Aside | undefined =>
+  reasonAmong(
+    names.map((name) => {
+      const fn = inherited(owner, name);
+      if (fn === undefined) return 'shape';
+      return codeOf(fn) === fasterLookups.expected[`${prefix}.${name}`] ? undefined : 'version';
+    }),
+  );
+
+type IteratorClass = new (glyphs: unknown[]) => GlyphIterator;
+
+/**
+ * fontkit's glyph iterator, as the checked `applyLookups` makes one: run on a stand-in, it reads nothing of a font.
+ * Else why not: `'shape'` when it makes none, `'version'` when its code is not fontkit 3.0.0's.
+ */
+const iterators = new WeakMap<object, IteratorClass>();
+const iteratorOf = (applyLookups: (...args: never[]) => unknown): IteratorClass | Aside => {
   let Iterator = iterators.get(applyLookups);
   if (Iterator === undefined) {
     const stand: { glyphIterator?: { constructor?: unknown } } = {};
     (applyLookups as unknown as (this: unknown, ...args: unknown[]) => void).call(stand, [], [], []);
     const made = stand.glyphIterator?.constructor;
-    if (typeof made !== 'function' || codeOf(made) !== fasterLookups.expected.GlyphIterator) return undefined;
-    Iterator = made as new (glyphs: unknown[]) => GlyphIterator;
+    if (typeof made !== 'function') return 'shape';
+    if (codeOf(made) !== fasterLookups.expected.GlyphIterator) return 'version';
+    Iterator = made as IteratorClass;
     iterators.set(applyLookups, Iterator);
   }
   return Iterator;
@@ -492,24 +514,42 @@ const putMethod = (owner: object, name: string, value: unknown): void => {
 };
 
 /**
- * Puts the faster methods on the GSUB and GPOS processors of a layout engine fontkit has just made for `font`, if each
- * is fontkit 3.0.0's OpenType processor of that font with the code expected; else on neither.
+ * The GSUB and GPOS processors of a layout engine fontkit has made for `font`, each with fontkit's glyph iterator, if
+ * each is fontkit 3.0.0's OpenType processor of that font with the code expected; else none, and why (`reasonAmong`).
+ * An engine without them (a font with neither table, or with Apple's `morx`) gives none and no reason.
  */
-function installOnEngine(font: object, layoutEngine: unknown, account: FileAccount): void {
+function processorsOf(font: object, layoutEngine: unknown): { processors: [object, boolean, IteratorClass][]; aside?: Aside } {
   const engine = (layoutEngine as { engine?: unknown } | null | undefined)?.engine;
-  if (typeof engine !== 'object' || engine === null) return;
+  if (typeof engine !== 'object' || engine === null) return { processors: [] };
   const { GSUBProcessor: gsub, GPOSProcessor: gpos } = engine as { GSUBProcessor?: unknown; GPOSProcessor?: unknown };
-  const processors: [object, boolean, new (glyphs: unknown[]) => GlyphIterator][] = [];
+  const processors: [object, boolean, IteratorClass][] = [];
+  const asides: (Aside | undefined)[] = [];
   for (const [processor, isGpos] of [[gsub, false], [gpos, true]] as const) {
     if (processor === null || processor === undefined) continue;
-    if (typeof processor !== 'object' || (processor as { font?: unknown }).font !== font) return void (fasterLookups.declined += 1);
-    if (!isFontkitCode(processor, 'OTProcessor', PROCESSOR_CODE) || !isFontkitCode(processor, isGpos ? 'GPOS' : 'GSUB', OWN_PROCESSOR_CODE)) {
-      return void (fasterLookups.declined += 1);
+    if (typeof processor !== 'object') {
+      asides.push('shape');
+      continue;
     }
-    const Iterator = iteratorOf(inherited(processor, 'applyLookups')!);
-    if (Iterator === undefined) return void (fasterLookups.declined += 1);
-    processors.push([processor, isGpos, Iterator]);
+    const aside = reasonAmong([
+      (processor as { font?: unknown }).font === font ? undefined : 'shape',
+      asideOf(processor, 'OTProcessor', PROCESSOR_CODE),
+      asideOf(processor, isGpos ? 'GPOS' : 'GSUB', OWN_PROCESSOR_CODE),
+    ]);
+    const Iterator = aside ?? iteratorOf(inherited(processor, 'applyLookups')!);
+    if (typeof Iterator === 'string') asides.push(Iterator);
+    else processors.push([processor, isGpos, Iterator]);
   }
+  const aside = reasonAmong(asides);
+  return aside === undefined ? { processors } : { processors: [], aside };
+}
+
+/**
+ * Puts the faster methods on the GSUB and GPOS processors of a layout engine fontkit has just made for `font`, if each
+ * is fontkit 3.0.0's OpenType processor of that font with the code expected; else on neither (`processorsOf`).
+ */
+function installOnEngine(font: object, layoutEngine: unknown, account: FileAccount): void {
+  const { processors, aside } = processorsOf(font, layoutEngine);
+  if (aside !== undefined) return void (fasterLookups.declined += 1);
   for (const [processor, isGpos, Iterator] of processors) {
     const methods = processorMethods(account, isGpos, Iterator, {
       lookupsForFeatures: inherited(processor, 'lookupsForFeatures') as unknown as (this: unknown, userFeatures?: unknown[], exclude?: unknown[]) => unknown,
@@ -525,7 +565,7 @@ function installOnEngine(font: object, layoutEngine: unknown, account: FileAccou
 /** Puts the faster `lookup` on a character map processor fontkit has just made, if its code is as expected. */
 function installOnCmap(processor: unknown, account: FileAccount): void {
   if (typeof processor !== 'object' || processor === null) return;
-  if (!isFontkitCode(processor, 'CmapProcessor', CMAP_CODE)) return void (fasterLookups.declined += 1);
+  if (asideOf(processor, 'CmapProcessor', CMAP_CODE) !== undefined) return void (fasterLookups.declined += 1);
   const original = inherited(processor, 'lookup') as unknown as (this: unknown, codePoint: number, variationSelector?: number) => unknown;
   putMethod(processor, 'lookup', cmapLookup(account, original));
   fasterLookups.installed += 1;
@@ -543,7 +583,7 @@ function installOnCmap(processor: unknown, account: FileAccount): void {
  */
 function installFasterLookups(font: Font, account: FileAccount): void {
   const target = font as unknown as object;
-  if (!isFontkitCode(target, 'TTFFont', FONT_CODE)) return void (fasterLookups.declined += 1);
+  if (asideOf(target, 'TTFFont', FONT_CODE) !== undefined) return void (fasterLookups.declined += 1);
   const on = (name: (typeof FONT_CODE)[number], install: (made: unknown) => void): void => {
     const make = inherited(target, name) as unknown as (this: unknown) => unknown;
     Object.defineProperty(target, name, {
@@ -580,6 +620,52 @@ export function withFasterLookups(font: Font, draw?: Font): FileAccount | undefi
   installFasterLookups(font, account);
   if (draw !== undefined && (draw as unknown as { directory?: unknown }).directory === file) installFasterLookups(draw, account);
   return account;
+}
+
+/**
+ * A TrueType file with a character map and GSUB and GPOS tables, and nothing else: the font `fontLookups` makes a font
+ * object of, so that fontkit makes it a character map processor and both OpenType processors, as for the fonts a
+ * render lays text out with. Big-endian; fontkit does not read the checksums.
+ */
+const PROBE_FONT = [
+  '00010000 0003 0020 0001 0010', // TrueType, 3 tables
+  '47504f53 00000000 0000003c 00000010', // GPOS at 60, 16 bytes
+  '47535542 00000000 0000004c 00000010', // GSUB at 76, 16 bytes
+  '636d6170 00000000 0000005c 0000001c', // cmap at 92, 28 bytes
+  '00010000 000a 000c 000e 0000 0000 0000', // GPOS 1.0: empty lists of scripts, features and lookups
+  '00010000 000a 000c 000e 0000 0000 0000', // GSUB 1.0: the same
+  '0000 0001 0003 000a 0000000c', // cmap: one subtable, Windows full Unicode, at 12
+  '000c 0000 00000010 00000000 00000000', // format 12, 16 bytes, no groups: no character mapped
+].join('');
+
+/**
+ * Whether `render` lays text out with the tables that make it faster, in this thread: `{ fast: true }` when the font
+ * library (fontkit) is the version this package depends on, exactly as it is published, so that renders use them;
+ * otherwise `{ fast: false, reason }`, and renders lay text out with fontkit as it is, more slowly, with the same
+ * output. `reason` is `'version'` when fontkit's code is not that version's (another version, a copy rewritten by a
+ * bundler or a minifier, a function of it replaced in the process), and `'shape'` when its code is that version's but
+ * a function is not where that version has it (missing from fontkit's classes, or set on its objects themselves);
+ * when both hold, `'version'`. Each call makes the checks a render makes before it uses the tables, on a small font
+ * of its own, and changes nothing a render does, so that the answer is the same before any render as after renders.
+ * It does not tell how a given font file is laid out: a font file past the bounds of the tables is laid out as
+ * before, for the tables it does not get, while `fast` is `true`.
+ */
+export function fontLookups(): { fast: boolean; reason?: 'version' | 'shape' } {
+  const asides: (Aside | undefined)[] = [];
+  try {
+    const font = fontkit.create(Buffer.from(PROBE_FONT.replaceAll(' ', ''), 'hex')) as unknown as { _layoutEngine?: unknown; _cmapProcessor?: unknown };
+    // Checked before they are read: fontkit keeps what they make as the object's own properties.
+    asides.push(asideOf(font, 'TTFFont', FONT_CODE));
+    const { processors, aside } = processorsOf(font, font._layoutEngine);
+    asides.push(aside ?? (processors.length === 2 ? undefined : 'shape'));
+    const cmap = font._cmapProcessor;
+    asides.push(typeof cmap === 'object' && cmap !== null ? asideOf(cmap, 'CmapProcessor', CMAP_CODE) : 'shape');
+  } catch {
+    // fontkit 3.0.0 reads that font and makes its processors without an error: its code is not that version's.
+    asides.push('version');
+  }
+  const reason = reasonAmong(asides);
+  return reason === undefined ? { fast: true } : { fast: false, reason };
 }
 
 /**

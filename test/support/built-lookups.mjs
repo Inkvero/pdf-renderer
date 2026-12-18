@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Renders one letter with a built copy of this package and prints, as JSON, how many font objects the render laid
-// text out with, on how many of them the faster lookups were put, and the SHA-256 of the PDF. With `off`, two of the
-// fontkit functions they check are first replaced by wrappers, as another fontkit would have them. Run in a new
-// process by the test of the built package: node built-lookups.mjs <directory of the package> [off]
+// text out with, on how many of them the faster lookups were put, what the package's `fontLookups()` answers after
+// the render (and before it, with `first`), and the SHA-256 of the PDF. With `off`, two of the fontkit functions they
+// check are first replaced by wrappers, as another fontkit would have them. Run in a new process by the test of the
+// built package: node built-lookups.mjs <directory of the package> [off] [first]
 
 import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
@@ -12,7 +13,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const [directory, mode] = process.argv.slice(2);
+const [directory, ...flags] = process.argv.slice(2);
 // fontkit as the package finds it: from the package's own place on disk, through any links.
 const found = createRequire(join(realpathSync(directory), 'package.json')).resolve('fontkit');
 const fontkit = await import(pathToFileURL(found).href);
@@ -27,7 +28,7 @@ fontClass.layout = function (...args) {
   laidOut.add(this);
   return layout.apply(this, args);
 };
-if (mode === 'off') {
+if (flags.includes('off')) {
   const processorClass = Object.getPrototypeOf(Object.getPrototypeOf(probe._layoutEngine.engine.GSUBProcessor));
   const applyLookups = processorClass.applyLookups;
   processorClass.applyLookups = function (...args) {
@@ -40,7 +41,8 @@ if (mode === 'off') {
   };
 }
 
-const { render } = await import(pathToFileURL(join(directory, 'dist/index.mjs')).href);
+const { fontLookups, render } = await import(pathToFileURL(join(directory, 'dist/index.mjs')).href);
+const before = flags.includes('first') ? fontLookups() : undefined;
 const lines = ['Thank you for your order of 12 boxes of envelopes, office paper and ink.', 'AVATAR To Wa: 1,234.50 EUR, delivered on 3 March.'];
 const document = {
   meta: { title: 'Order confirmation', author: 'Example Paper Shop', lang: 'en', creationDate: '2026-12-01' },
@@ -59,6 +61,7 @@ const result = await render(document, {
   ],
 });
 fontClass.layout = layout;
+const after = fontLookups();
 
 const has = (object, name) => object !== null && typeof object === 'object' && Object.hasOwn(object, name);
 let installed = 0;
@@ -66,4 +69,4 @@ for (const laid of laidOut) {
   const engine = laid._layoutEngine.engine;
   if (has(engine.GSUBProcessor, 'applyLookups') && has(engine.GPOSProcessor, 'applyLookups') && has(laid._cmapProcessor, 'lookup')) installed += 1;
 }
-console.log(JSON.stringify({ fontkit: found, fonts: laidOut.size, installed, sha256: createHash('sha256').update(result.pdf).digest('hex') }));
+console.log(JSON.stringify({ fontkit: found, fonts: laidOut.size, installed, before, after, sha256: createHash('sha256').update(result.pdf).digest('hex') }));
