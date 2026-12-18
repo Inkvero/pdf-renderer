@@ -251,15 +251,19 @@ export function typed(thrown: unknown): RenderError {
  * a defect and becomes `RenderError('INTERNAL', ..., { cause })`, `cause` being the original message.
  */
 export async function render(document: DocumentNode, options: RenderOptions): Promise<RenderResult> {
+  // The font book of the render, which holds the lookup tables of its fonts until the render ends, however it ends.
+  const held: FontBook[] = [];
   try {
-    return await renderDocument(document, options);
+    return await renderDocument(document, options, held);
   } catch (error) {
     // Every rejection is a RenderError: anything else is a defect, reported as INTERNAL.
     throw typed(error);
+  } finally {
+    for (const book of held) book.release();
   }
 }
 
-async function renderDocument(document: unknown, options: RenderOptions): Promise<RenderResult> {
+async function renderDocument(document: unknown, options: RenderOptions, held: FontBook[]): Promise<RenderResult> {
   const started = performance.now();
   // The caller's objects are read here, once; everything after works on this copy (except `signal.aborted`).
   const { signal, timeoutMs, limits, fonts, fallbackFonts, assets: assetInput, rememberFonts, rememberText, rememberPictures, inputBytes } = readOptions(options);
@@ -272,9 +276,11 @@ async function renderDocument(document: unknown, options: RenderOptions): Promis
     checkpoint: guard.checkpoint,
     maxShapedCharacters: limits.maxShapedCharacters,
     fallbackFonts,
+    lookupTables: true,
     // The kept texts are known by their font files in the font memory: without it, nothing is kept.
     ...(rememberFonts ? { memory: fontMemory, ...(rememberText ? { textMemory } : {}) } : {}),
   });
+  held.push(book);
   const pictures = rememberPictures ? new PictureSession() : undefined;
   const assets = await resolveAssets(assetInput, guard, limits, pictures);
   // Glyphs are checked as text is laid out, on exactly the text that is drawn.

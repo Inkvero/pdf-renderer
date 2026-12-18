@@ -433,6 +433,42 @@ describe('what is kept', () => {
     expect(await passes(low, true)).toBe(true);
     expect(textMemory.hits).toBeGreaterThan(hits);
   });
+
+  it('charges a text met at two sizes in one render twice, though the memory shapes it once, cold and warm', { timeout: 120_000 }, async () => {
+    // The same text at two sizes in one face: the render's own widths are by size, the text memory's are not.
+    const same = 'Thank you for your order of twelve notebooks and three boxes of envelopes, sent today from our office';
+    const document: DocumentNode = {
+      ...letter(1),
+      content: [paragraph([same]), paragraph([same], { size: 14 }), paragraph(['Kind regards'], { size: 7 }), paragraph(['Kind regards'])],
+    };
+    const passes = async (maxShapedCharacters: number, rememberText: boolean): Promise<boolean> => {
+      try {
+        await render(document, options({ rememberText, limits: { maxShapedCharacters } }));
+        return true;
+      } catch (error) {
+        expect((error as RenderError).code).toBe('LIMIT_EXCEEDED');
+        expect((error as RenderError).details).toEqual({ limit: 'maxShapedCharacters', value: maxShapedCharacters });
+        return false;
+      }
+    };
+    let [low, high] = [0, 100_000];
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (await passes(middle, false)) high = middle;
+      else low = middle + 1;
+    }
+    expect(low).toBeGreaterThan(2 * same.length);
+    // Cold: the render finds in the memory what it shaped at the other size.
+    textMemory.clear();
+    expect(await passes(low, true)).toBe(true);
+    expect(textMemory.hits).toBeGreaterThan(0);
+    textMemory.clear();
+    expect(await passes(low - 1, true)).toBe(false);
+    // Warm.
+    expect(await passes(low, true)).toBe(true);
+    expect(await passes(low - 1, true)).toBe(false);
+    expect(await passes(low, true)).toBe(true);
+  });
 });
 
 describe('the bound of the text memory', () => {

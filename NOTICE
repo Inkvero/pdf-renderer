@@ -5,8 +5,8 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 
 This product depends on the following packages, which npm installs next to
 it. They are not included in this package (except for the adapted pdfkit code
-named below), and each is distributed under its own licence, as stated by the
-package:
+and the copied fontkit code named below), and each is distributed under its
+own licence, as stated by the package:
 
 - pdfkit 0.21.0: MIT License, Copyright (c) 2014 Devon Govett
 - fontkit 3.0.0: MIT License, Copyright (c) 2014-present Devon Govett
@@ -91,3 +91,43 @@ Built into dist/index.mjs. Its licence:
   LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
   OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
   WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+This package includes source code copied from fontkit 3.0.0
+(https://github.com/foliojs/fontkit), MIT License, Copyright (c) 2014-present
+Devon Govett, in src/vendor/fontkit-lookups (licence text in
+src/vendor/fontkit-lookups/LICENSE.txt). It was taken from the npm package
+fontkit@3.0.0 (https://registry.npmjs.org/fontkit/-/fontkit-3.0.0.tgz, integrity
+sha512-sjSkmtEw6RYJcvEbd+LHHLp2HFDaXdAia2RTbaGcBu/5QaDhxz35249eH9G07E0PzrtlkPF9FYXHF6YXxcAa1w==,
+SHA-256 of the archive
+12d95f7b1785a224e2d44067c297d512c1577544455f5ac8b1a8f4746d6f8e23). The loop of
+OTProcessor.applyLookups (src/opentype/OTProcessor.js) is copied and modified,
+so that a lookup is tried only at the glyphs one of its subtables can apply to;
+OTProcessor.lookupsForFeatures and CmapProcessor.lookup (src/CmapProcessor.js)
+are fontkit's own, with their results kept in bounded tables; and
+OTProcessor.getClassID is modified to answer class definitions of format 2 from
+a bounded array instead of a loop over their ranges (the README in that
+directory names the changes). Its LICENSE is copied unchanged; added for this
+package is a README.
+Built into dist/index.mjs. Its licence:
+
+  MIT License
+
+  Copyright (c) 2014-present Devon Govett
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
