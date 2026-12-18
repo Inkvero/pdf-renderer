@@ -207,6 +207,11 @@ interface State {
   state?: string;
   /** For a text kept for the writer: the glyph ids of its run and its positions, or none. */
   run?: string;
+  /**
+   * For a text measured without a shaping of its own and not answered by the book's own widths: whether it was found
+   * in the text memory, looked for and not found, or laid out without being looked for.
+   */
+  memory?: 'found' | 'not found' | 'not looked for';
 }
 
 /** fontkit's font class, whose `layout` the test watches. */
@@ -258,7 +263,14 @@ const statesOf = async (document: DocumentNode, options: RenderOptions): Promise
       makeEngines(face._draw);
     }
     let width = 0;
-    states.push(measured(this, laid, () => (width = measure.call(this, face, ...rest)), face, JSON.stringify(rest[0])));
+    const [hits, misses] = [textMemory.hits, textMemory.misses];
+    const state = measured(this, laid, () => (width = measure.call(this, face, ...rest)), face, JSON.stringify(rest[0]));
+    if (rest[3] === undefined) {
+      if (textMemory.hits > hits) state.memory = 'found';
+      else if (textMemory.misses > misses) state.memory = 'not found';
+      else if (state.laidOut) state.memory = 'not looked for';
+    }
+    states.push(state);
     return width;
   });
   const keep = FontBook.prototype.keepForDrawing;
@@ -337,6 +349,35 @@ describe('the font objects after texts found in the memory', () => {
         expect(total.found).toBeGreaterThan(100);
         // A text of a face found in the memory, then one of the same face laid out, in the same render.
         expect(total.afterFound).toBeGreaterThan(20);
+      }
+    });
+
+    // Only where every face keeps its texts: elsewhere a render keeps too little to stop using the memory.
+    if (variant.kept) it(`are as after shaping every text, before and after a render stops using the memory, and in the next render, in ${variant.name}`, { timeout: 120_000 }, async () => {
+      // A bound small enough that each render keeps half of it without finding a text before it ends, and then looks
+      // up and keeps no more: its later texts are laid out without the memory, and the next render finds what it kept.
+      const memory = textMemory as unknown as { maxBytes: number };
+      const bound = memory.maxBytes;
+      memory.maxBytes = 12_000;
+      try {
+        const total = { found: 0, states: 0, afterFound: 0, runs: 0 };
+        const looked = { found: 0, 'not found': 0, 'not looked for': 0 };
+        for (const [n, order] of [...ORDERS, ...ORDERS].entries()) {
+          const document = letterOf(order, n);
+          const options = { fonts: fonts(variant), fallbackFonts: ['Mono', 'Noto Sans Hebrew', 'Noto Sans Arabic'] };
+          const kept = await statesOf(document, { ...options, rememberText: true });
+          const counts = compare(kept, await statesOf(document, options), order.join(' '));
+          for (const key of Object.keys(total) as (keyof typeof total)[]) total[key] += counts[key];
+          for (const { memory: how } of kept) if (how !== undefined) looked[how] += 1;
+        }
+        expect(total.states).toBeGreaterThan(100);
+        // Texts found, texts looked for before the render stopped using the memory, and texts laid out after it.
+        expect(looked.found).toBeGreaterThan(20);
+        expect(looked['not found']).toBeGreaterThan(20);
+        expect(looked['not looked for']).toBeGreaterThan(20);
+        expect(total.afterFound).toBeGreaterThan(5);
+      } finally {
+        memory.maxBytes = bound;
       }
     });
 
