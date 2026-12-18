@@ -196,6 +196,32 @@ describe('what a kept text is found by', () => {
     expect([memory.size, memory.hits]).toEqual([2, 1]);
   });
 
+  it('the bytes of the file: the same bytes given again, in the same arrays or in new ones, find the same texts', { timeout: 60_000 }, async () => {
+    const given = fonts();
+    const solo = await sha(letter(9), options());
+    expect(await sha(letter(9), kept({ fonts: given }))).toBe(solo);
+    const { size } = textMemory;
+    expect(size).toBeGreaterThan(0);
+    // The same arrays again (the render takes the copies it compared with them), then new arrays of the same bytes.
+    for (const again of [given, fonts(), given.map((font) => ({ ...font, data: Buffer.from(font.data) }))]) {
+      const misses = textMemory.misses;
+      expect(await sha(letter(9), kept({ fonts: again }))).toBe(solo);
+      expect([textMemory.size, textMemory.misses]).toEqual([size, misses]);
+    }
+    // Two faces of one file share its texts; another file under the same family, weight and style does not.
+    const regular = new Uint8Array(DATA.get('Inter-Regular.ttf')!);
+    const twice: FontInput[] = [...fonts().filter((font) => !(font.family === 'Inter' && font.weight === 700)), { family: 'Inter', weight: 700, style: 'normal', data: regular }];
+    const bold: DocumentNode = { ...letter(9), content: [paragraph([text('Dear customer, thank you for your order', { weight: 700 })])] };
+    const plain: DocumentNode = { ...letter(9), content: [paragraph(['Dear customer, thank you for your order'])] };
+    await render(plain, kept({ fonts: twice }));
+    const misses = textMemory.misses;
+    expect(await sha(bold, kept({ fonts: twice }))).toBe(await sha(bold, options({ fonts: twice })));
+    expect(textMemory.misses).toBe(misses);
+    const other = textMemory.size;
+    expect(await sha(bold, kept())).toBe(await sha(bold, options()));
+    expect(textMemory.size).toBeGreaterThan(other);
+  });
+
   it('the script of a piece without one of its own', () => {
     const memory = new TextMemory();
     const { book, face } = bookOf('Inter-Regular.ttf', { textMemory: memory });

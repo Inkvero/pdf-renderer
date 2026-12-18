@@ -628,6 +628,18 @@ export class TextMemory {
 /** What an entry is counted for (see `TextMemory`). */
 const costOf = (key: string, entry: TextEntry): number => key.length * 2 + entry.data.byteLength + ENTRY_BYTES;
 
+/**
+ * The number of the font file of each face whose texts the text memory keeps (`FontBook.#watch`), held by the face:
+ * only renders with the text memory add to it, and a face's entry goes with the face.
+ */
+const fileOfFace = new WeakMap<Face, number>();
+
+/**
+ * The calls of `getGlyph` the shaper makes while `FontBook.measure` shapes a text for the text memory, two numbers a
+ * call (see `TextEntry`). Shaping is synchronous, so one array serves every render of the thread.
+ */
+const recordedCalls: number[] = [];
+
 /** The text memory that renders with `rememberText: true` share. @internal */
 export const textMemory: TextMemory = new TextMemory();
 registerMemory('text', () => textMemory.clear());
@@ -728,15 +740,11 @@ export class FontBook {
   #full: boolean;
   /** The shaped texts kept across renders, when the render allows it. */
   readonly #textMemory: TextMemory | undefined;
-  /** The number of the font file of each face whose texts the text memory keeps (`#watch`). */
-  readonly #files = new Map<Face, number>();
   /**
-   * While `measure` shapes a text for the text memory, that text; the calls of `getGlyph` the shaper makes meanwhile,
-   * two numbers a call (see `TextEntry`); where in the text the last call's code points ended; and whether every call
-   * so far could be recorded (`#record`).
+   * While `measure` shapes a text for the text memory, that text; where in the text the last recorded call's code
+   * points ended; and whether every call so far could be recorded (`#record`, into `recordedCalls`).
    */
   #recording: string | undefined;
-  readonly #calls: number[] = [];
   #cursor = 0;
   #recordable = false;
 
@@ -775,7 +783,7 @@ export class FontBook {
       };
       this.#faces.set(key, face);
       this.#names.set(face, { family: input.family, weight: input.weight, italic: input.style === 'italic' });
-      if (this.#textMemory !== undefined && file !== undefined && this.#watch(font)) this.#files.set(face, file);
+      if (this.#textMemory !== undefined && file !== undefined && this.#watch(font)) fileOfFace.set(face, file);
     }
     this.#fallbacks = [...(options.fallbackFonts ?? [])];
     this.#fallbacks.forEach((family, index) => {
@@ -880,7 +888,7 @@ export class FontBook {
     if (this.#shaped > this.#maxShaped) throw this.#tooMuchShaped();
     const font = face._font as Font;
     if (shaping === undefined && this.#textMemory !== undefined) {
-      const file = this.#files.get(face);
+      const file = fileOfFace.get(face);
       if (file !== undefined) return this.#measureKept(this.#textMemory, file, font, key, visible, own, size, script);
     }
     let run: ShapedRun;
@@ -923,7 +931,7 @@ export class FontBook {
       this.#remember(key, width);
       return width;
     }
-    this.#calls.length = 0;
+    recordedCalls.length = 0;
     this.#cursor = 0;
     this.#recordable = true;
     this.#recording = text;
@@ -937,7 +945,7 @@ export class FontBook {
     for (const position of laid.positions) units += position.xAdvance;
     const width = (units / font.unitsPerEm) * size;
     // Packed before the run is held, from the positions as the shaper gave them.
-    const entry = this.#recordable ? entryOf(laid, text, units, this.#calls) : undefined;
+    const entry = this.#recordable ? entryOf(laid, text, units, recordedCalls) : undefined;
     if (entry !== undefined) memory.set(memoryKey, entry);
     if (!this.#full) this.#hold(key, text, laid);
     this.#remember(key, width);
@@ -979,7 +987,7 @@ export class FontBook {
    */
   #record(text: string, glyph: number, characters: readonly number[] | undefined): void {
     if (!this.#recordable) return;
-    if (characters === undefined || characters.length === 0 || !isGlyphId(glyph) || this.#calls.length >= MAX_CALL_NUMBERS) {
+    if (characters === undefined || characters.length === 0 || !isGlyphId(glyph) || recordedCalls.length >= MAX_CALL_NUMBERS) {
       this.#recordable = false;
       return;
     }
@@ -990,9 +998,9 @@ export class FontBook {
       end = spellsFrom(text, 0, characters);
     }
     if (end >= 0) {
-      this.#calls.push(glyph, from * PACKED + characters.length);
+      recordedCalls.push(glyph, from * PACKED + characters.length);
       this.#cursor = end;
-    } else if (characters.length === 1 && characters[0] === 0x20) this.#calls.push(glyph, THE_SPACE);
+    } else if (characters.length === 1 && characters[0] === 0x20) recordedCalls.push(glyph, THE_SPACE);
     else this.#recordable = false;
   }
 
