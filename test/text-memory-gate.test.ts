@@ -6,9 +6,10 @@
 // fontkit 3.0.0's source text; any listed function, or any the faster lookups check, with other code or not where
 // that version has it, or a shaper chosen for a script other than the one that version chooses, shuts the memory for
 // the process, and renders with `rememberText: true` then keep nothing, find nothing, put nothing on the font objects
-// and give the bytes of `rememberText: false`; the scripts and shapers the package takes for that version's are read
-// again from the installed fontkit; the answer is read once per process, on the first render that asks for the
-// memory, and never without one.
+// and give the bytes of `rememberText: false`; so does fontkit's script selection or glyph cache behaving otherwise
+// than that version's (its default scripts changed, a cached glyph given for other code points), and any error while
+// the code is checked; the scripts and shapers the package takes for that version's are read again from the installed
+// fontkit; the answer is read once per process, on the first render that asks for the memory, and never without one.
 
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -16,10 +17,12 @@ import * as fontkit from 'fontkit';
 import { DefaultShaper, choose, forCodePoints, fromOpenType } from 'fontkit/shapers/DefaultShaper';
 import type { ShaperClass } from 'fontkit/shapers/DefaultShaper';
 import { FONTKIT_LAYOUT_CODE, FONTKIT_LOOKUP_CODE, FONTKIT_SCRIPTS, SHAPER_SCRIPTS, fasterLookups, textMemoryGate, textMemoryOpen } from '../src/fonts.ts';
+import { A4, paragraph } from '../src/index.ts';
+import type { DocumentNode, RenderOptions } from '../src/index.ts';
 import { loadFonts } from '../examples/files.ts';
 import { letter } from '../examples/letter.ts';
 import { loadFont } from './support/fixtures.ts';
-import { withTable, withTablesRenamed } from './support/font-tables.ts';
+import { withScriptsRenamed, withTable, withTablesRenamed } from './support/font-tables.ts';
 
 type Entry = typeof import('../src/index.ts');
 type Fonts = typeof import('../src/fonts.ts');
@@ -187,6 +190,56 @@ const layoutOnTheEngine = (): (() => void) => {
   };
 };
 
+/**
+ * fontkit's own list of the default scripts (`DEFAULT_SCRIPTS` of its module): the array `selectScript` hands
+ * `findScript` when a layout table lacks the script asked for, caught once from Inter's GSUB processor.
+ */
+const defaultScripts = ((): string[] => {
+  const prototype = CLASSES.OTProcessor!.prototype;
+  const findScript = prototype.findScript as (this: unknown, script: unknown) => unknown;
+  let seen: string[] | undefined;
+  prototype.findScript = function (this: unknown, script: unknown) {
+    if (Array.isArray(script)) seen ??= script as string[];
+    return findScript.call(this, script);
+  };
+  try {
+    (engine.GSUBProcessor as { selectScript(script: string): unknown }).selectScript('zzzz');
+  } finally {
+    prototype.findScript = findScript;
+  }
+  return seen!;
+})();
+
+/** fontkit with `tag` taken out of its default scripts in place: no text of its functions changes. */
+const withoutDefault = (tag: string): (() => void) => {
+  const saved = [...defaultScripts];
+  defaultScripts.splice(defaultScripts.indexOf(tag), 1);
+  return () => {
+    defaultScripts.splice(0, defaultScripts.length, ...saved);
+  };
+};
+
+/**
+ * fontkit whose second glyph cache finds a glyph by its id alone, for each font object fontkit makes: `getGlyph` then
+ * gives a call with code points a glyph made for other code points of the same id, and no text of its functions
+ * changes. A font object the font memory copies gets a plain cache, as it always does.
+ */
+const glyphCacheByIdAlone = (): (() => void) => {
+  const prototype = CLASSES.TTFFont!.prototype;
+  Object.defineProperty(prototype, '_glyphsByCharacters', {
+    configurable: true,
+    set(this: object, cache: Record<string, unknown>) {
+      const byId = new Proxy(cache, {
+        get: (target, key) => (typeof key === 'string' ? Object.entries(target).find(([known]) => known.split(':')[0] === key.split(':')[0])?.[1] : undefined),
+      });
+      Object.defineProperty(this, '_glyphsByCharacters', { value: byId, writable: true, enumerable: true, configurable: true });
+    },
+  });
+  return () => {
+    delete prototype._glyphsByCharacters;
+  };
+};
+
 afterEach(() => {
   textMemoryGate.expected = FONTKIT_LAYOUT_CODE;
   textMemoryGate.open = undefined;
@@ -274,7 +327,7 @@ describe('the scripts fontkit chooses a shaper for', () => {
   it('shut the text memory when a script gets another shaper than fontkit 3.0.0 gives it', { timeout: 60_000 }, async () => {
     const indic = choose('deva');
     const thai = choose('thai');
-    for (const [tag, shaper] of [['grek', indic], ['mymr', thai], ['deva', DefaultShaper], ['latn', thai]] as const) {
+    for (const [tag, shaper] of [['grek', indic], ['mymr', thai], ['deva', DefaultShaper], ['latn', thai], ['dflt', thai]] as const) {
       const before = choose(tag);
       registerShaper(shaper, [tag]);
       try {
@@ -282,6 +335,68 @@ describe('the scripts fontkit chooses a shaper for', () => {
         expect([tag, fonts.textMemoryOpen()]).toEqual([tag, false]);
       } finally {
         registerShaper(before, [tag]);
+      }
+    }
+    const { fonts } = await fresh();
+    expect(fonts.textMemoryOpen()).toBe(true);
+  });
+});
+
+describe('what fontkit does where no checked text holds it', () => {
+  it("shut the text memory when the script selection's default scripts lack DFLT, dflt or latn", { timeout: 60_000 }, async () => {
+    expect(defaultScripts).toEqual(['DFLT', 'dflt', 'latn']);
+    for (const tag of ['DFLT', 'dflt', 'latn']) {
+      const undo = withoutDefault(tag);
+      try {
+        const { entry, fonts } = await fresh();
+        expect([tag, entry.fontLookups().fast, fonts.textMemoryOpen()]).toEqual([tag, true, false]);
+      } finally {
+        undo();
+      }
+    }
+    expect(defaultScripts).toEqual(['DFLT', 'dflt', 'latn']);
+  });
+
+  it('shut it when a cached glyph is given for other code points of the same id', { timeout: 60_000 }, async () => {
+    const undo = glyphCacheByIdAlone();
+    try {
+      const { entry, fonts } = await fresh();
+      expect([entry.fontLookups().fast, fonts.textMemoryOpen()]).toEqual([true, false]);
+    } finally {
+      undo();
+    }
+  });
+
+  it('shut it on an error while the code is checked', { timeout: 60_000 }, async () => {
+    // A font object without GDEF reads it from the class, where a getter that throws is put: none of the checked
+    // functions' texts changes, and the faster lookups' checks read no GDEF.
+    const prototype = CLASSES.TTFFont!.prototype;
+    Object.defineProperty(prototype, 'GDEF', {
+      configurable: true,
+      get() {
+        throw new Error('GDEF cannot be read');
+      },
+    });
+    try {
+      const { entry, fonts } = await fresh();
+      expect([entry.fontLookups().fast, fonts.textMemoryOpen()]).toEqual([true, false]);
+    } finally {
+      delete prototype.GDEF;
+    }
+  });
+
+  it("shut it when a shaper's static method is taken away or one is added", { timeout: 60_000 }, async () => {
+    for (const [name, method] of [['IndicShaper', 'planFeatures'], ['HebrewShaper', 'planFeatures'], ['DefaultShaper', 'reorderMarks']] as const) {
+      const shaper = CLASSES[name] as unknown as Members;
+      const property = Object.getOwnPropertyDescriptor(shaper, method);
+      if (property === undefined) Object.defineProperty(shaper, method, { value: (CLASSES.DefaultShaper as unknown as Members)[method], writable: true, configurable: true });
+      else delete shaper[method];
+      try {
+        const { fonts } = await fresh();
+        expect([name, method, fonts.textMemoryOpen()]).toEqual([name, method, false]);
+      } finally {
+        if (property === undefined) delete shaper[method];
+        else Object.defineProperty(shaper, method, property);
       }
     }
     const { fonts } = await fresh();
@@ -309,6 +424,7 @@ const FAKES: { name: string; fake: () => () => void }[] = [
   { name: "a function is not where fontkit 3.0.0 has it (the layout engine's layout, on each engine)", fake: layoutOnTheEngine },
   { name: 'a function only the text memory checks has other code (getGlyph)', fake: () => changed(CLASSES.TTFFont!.prototype, 'getGlyph') },
   { name: "a getter only the text memory checks has other code (a glyph's advance)", fake: () => changedGetter(CLASSES.Glyph!.prototype, 'advanceWidth') },
+  { name: 'a cached glyph is given for other code points of the same id', fake: glyphCacheByIdAlone },
   {
     name: "a shaper registered by the caller (a copy of fontkit's default shaper, for latn)",
     fake: () => {
@@ -344,6 +460,31 @@ describe('renders with rememberText: true', () => {
         expect([fonts.textMemory.size, fonts.textMemory.hits, fonts.textMemory.misses]).toEqual([0, 0, 0]);
         expect([...made].filter((font) => Object.hasOwn(font, 'getGlyph'))).toEqual([]);
         expect([cold.sha256, warm.sha256]).toEqual([off.sha256, off.sha256]);
+      } finally {
+        undo();
+      }
+    });
+  }
+
+  /** A note in Inter with one of its default scripts renamed in GSUB and GPOS, as one render keeps or finds it. */
+  const note = (texts: string[]): DocumentNode => ({
+    meta: { title: 'Note', author: 'Example Paper Goods', lang: 'en', creationDate: '2026-12-01' },
+    page: { ...A4, margins: { top: 56, right: 56, bottom: 56, left: 56 } },
+    style: { font: 'Inter', size: 10 },
+    content: texts.map((value) => paragraph([value])),
+  });
+  for (const [taken, renamed] of [['latn', 'DFLT'], ['DFLT', 'latn']] as const) {
+    it(`when fontkit's default scripts lack ${taken}, for a font that lists ${taken} alone: keep nothing and give the bytes of rememberText: false`, { timeout: 60_000 }, async () => {
+      const data = withScriptsRenamed(loadFont('Inter-Regular.ttf'), { [renamed]: 'zz00' });
+      const with_ = (rememberText: boolean): RenderOptions => ({ fonts: [{ family: 'Inter', weight: 400, style: 'normal', data: new Uint8Array(data) }], rememberText });
+      const undo = withoutDefault(taken);
+      try {
+        const { entry, fonts } = await fresh();
+        const off = await entry.render(note(['office', 'Αθήνα -> Ρώμη', 'office']), with_(false));
+        await entry.render(note(['Αθήνα -> Ρώμη']), with_(true));
+        const on = await entry.render(note(['office', 'Αθήνα -> Ρώμη', 'office']), with_(true));
+        expect([fonts.textMemory.size, fonts.textMemory.hits]).toEqual([0, 0]);
+        expect(on.sha256).toBe(off.sha256);
       } finally {
         undo();
       }
