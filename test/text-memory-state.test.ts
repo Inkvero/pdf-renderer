@@ -12,9 +12,9 @@
 // run left nothing, and what it would have left is what the next layout reads, so it shows in the state after the
 // next text laid out. The runs of texts measured but not drawn are held inside the book and let go: not compared.
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fontkit from 'fontkit';
-import { FontBook, fontMemory, textMemory } from '../src/fonts.ts';
+import { FontBook, fontMemory, textMemory, textMemoryOpen } from '../src/fonts.ts';
 import type { Face, FontInput } from '../src/fonts.ts';
 import { A4, paragraph, render, text } from '../src/index.ts';
 import type { Block, DocumentNode, RenderOptions } from '../src/index.ts';
@@ -303,6 +303,12 @@ const compare = (kept: State[], shaped: State[], where: string): { found: number
   }
   return counts;
 };
+
+// The memory keeps and finds texts in these tests: fontkit's layout code is the published one (`textMemoryOpen`),
+// read once for the file before any test watches a function of fontkit's.
+beforeAll(() => {
+  expect(textMemoryOpen()).toBe(true);
+});
 
 beforeEach(() => {
   fontMemory.clear();

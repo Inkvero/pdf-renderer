@@ -7,10 +7,10 @@
 
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fontkit from 'fontkit';
 import type { Font } from 'fontkit';
-import { FontBook, FontMemory, MAX_TEXT_MEMORY_BYTES, TextMemory, fontMemory, textMemory } from '../src/fonts.ts';
+import { FontBook, FontMemory, MAX_TEXT_MEMORY_BYTES, TextMemory, fontMemory, textMemory, textMemoryOpen } from '../src/fonts.ts';
 import type { Face, FontInput } from '../src/fonts.ts';
 import * as entry from '../src/index.ts';
 import { A4, RenderError, clearMemory, heading, paragraph, render, table, text } from '../src/index.ts';
@@ -87,6 +87,12 @@ const failure = async (document: DocumentNode, with_: RenderOptions): Promise<{ 
   }
   throw new Error('expected the render to fail');
 };
+
+// The memory keeps and finds texts in these tests: fontkit's layout code is the published one (`textMemoryOpen`),
+// read once for the file before any test watches a function of fontkit's.
+beforeAll(() => {
+  expect(textMemoryOpen()).toBe(true);
+});
 
 beforeEach(() => {
   fontMemory.clear();

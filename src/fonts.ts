@@ -476,15 +476,15 @@ const reasonAmong = (asides: readonly (Aside | undefined)[]): Aside | undefined 
   asides.includes('version') ? 'version' : asides.includes('shape') ? 'shape' : undefined;
 
 /**
- * `undefined` when each of `names` on `owner` is the fontkit 3.0.0 function `FONTKIT_LOOKUP_CODE` has under
- * `prefix.name`, found through `owner`'s prototypes (`inherited`); else why not (`reasonAmong`).
+ * `undefined` when each of `names` on `owner` is the fontkit 3.0.0 function `expected` (`FONTKIT_LOOKUP_CODE` unless
+ * given) has under `prefix.name`, found through `owner`'s prototypes (`inherited`); else why not (`reasonAmong`).
  */
-const asideOf = (owner: object, prefix: string, names: readonly string[]): Aside | undefined =>
+const asideOf = (owner: object, prefix: string, names: readonly string[], expected: Readonly<Record<string, string>> = fasterLookups.expected): Aside | undefined =>
   reasonAmong(
     names.map((name) => {
       const fn = inherited(owner, name);
       if (fn === undefined) return 'shape';
-      return codeOf(fn) === fasterLookups.expected[`${prefix}.${name}`] ? undefined : 'version';
+      return codeOf(fn) === expected[`${prefix}.${name}`] ? undefined : 'version';
     }),
   );
 
@@ -666,6 +666,239 @@ export function fontLookups(): { fast: boolean; reason?: 'version' | 'shape' } {
   }
   const reason = reasonAmong(asides);
   return reason === undefined ? { fast: true } : { fast: false, reason };
+}
+
+/**
+ * The fingerprint (`fingerprint`) of the source text of each further fontkit 3.0.0 function the text memory
+ * (`rememberText`) rests on. A text found in the memory is not laid out: the calls of `getGlyph` its layout made are
+ * made again instead (`FontBook.#measureKept`). That this leaves the font objects as the layout would, so that every
+ * later layout gives what it gives without the memory, was read from fontkit 3.0.0's code, field by field: each field
+ * a layout writes on an object that outlives it is written again before any read in each layout, or is the glyph
+ * cache, which only `getGlyph` writes during a layout, or is the script selection (`selectsScriptAlike`), or holds a
+ * value of the font file alone. That reading holds for that code only, so texts are kept and found only when these
+ * functions, and those the faster lookups check (`FONTKIT_LOOKUP_CODE`, through `fontLookups`), are that version's
+ * and sit where it has them (`textMemoryOpen`); otherwise renders with `rememberText: true` go on as without it.
+ *
+ * A name without a dot is a class: its source text holds its constructor and its methods as they were written, those
+ * behind fontkit's cache of getters too, whose getter on the class is the same short wrapper for each. `Class.name`
+ * is the method or getter the class has under that name, with `FONTKIT_LOOKUP_CODE`'s prefixes for the processors. A
+ * class is checked on an object fontkit makes of it, with every class between it and `Object.prototype`, and a method
+ * where an object of that class finds it, as the faster lookups check theirs. Not reached, and so not checked: the
+ * functions fontkit keeps in its modules (`needsCodePoints`, the choice of the shaper, the shapers' stages), the
+ * shapers, `ShapingPlan` and `GlyphInfo`, which only a layout makes and holds; and restructure, the package that
+ * decodes the tables, which fontkit takes at any 3.x version. Why each one is listed is said beside it.
+ * @internal
+ */
+export const FONTKIT_LAYOUT_CODE: Readonly<Record<string, string>> = Object.freeze({
+  // Starts each font object's glyph caches empty; behind the cache of `_layoutEngine`, makes the font's LayoutEngine.
+  TTFFont: '0d1d552b061fc3:12633',
+  // The layout entry: hands the text, features and script to the font object's layout engine.
+  'TTFFont.layout': '16ce17e092cfba:149',
+  // The first glyphs of every layout, one `getGlyph` call per character, with its code points, in text order.
+  'TTFFont.glyphsForString': '0cc6bac7533dce:843',
+  // `getGlyph` with the one code point, as the shapers and the end of every layout (the space) call it.
+  'TTFFont.glyphForCodePoint': '1e01b1a138244a:109',
+  // The call the memory records and makes again: a glyph with exactly the call's code points, whatever was made before.
+  'TTFFont.getGlyph': '0215dc6586c061:625',
+  // Writes the glyph cache for `getGlyph`.
+  'TTFFont._getBaseGlyph': '1e489039e78b9e:344',
+  // Writes the second glyph cache, by id and code points, for `getGlyph`.
+  'TTFFont._getGlyphForCharacters': '0986216d30d313:254',
+  // Sets the position of the stream the copies of a file share before a table is read.
+  'TTFFont._getTableStream': '0478e8340e94b4:159',
+  // Reads a table from that position and sets the position back.
+  'TTFFont._decodeTable': '08884c7392e872:212',
+  // Gives a font with GSUB or GPOS, and no `morx`, the OpenType engine; besides it keeps only fallback and `kern` ones.
+  LayoutEngine: '11e99c83652340:3999',
+  // Sets the OpenType engine up for every text with glyphs before it substitutes and positions, and cleans it up after.
+  'LayoutEngine.layout': '1240886f3ddd6b:962',
+  // Hands the run to the OpenType engine to substitute.
+  'LayoutEngine.substitute': '10adccbd0c926c:104',
+  // Positions the run from the glyphs' advances, by the OpenType engine, or by fontkit's fallback and `kern`.
+  'LayoutEngine.position': '0a22a2e6088a76:928',
+  // Calls `getGlyph` for the space after every text, and for each character that may be hidden.
+  'LayoutEngine.hideDefaultIgnorables': '1ef2eaef04efbd:399',
+  // Tells which characters those are.
+  'LayoutEngine.isDefaultIgnorable': '15160377a287b7:696',
+  // Makes the GSUB and GPOS processors, with no glyphs and no plan yet.
+  OTLayoutEngine: '0cee318e327eac:2554',
+  // Writes the glyphs, the shaper and the plan of each text first, after the script selection in GPOS, then GSUB.
+  'OTLayoutEngine.setup': '156ab536c5f9b4:766',
+  // Substitutes with GSUB, then calls `getGlyph` for each glyph of the run, with its code points.
+  'OTLayoutEngine.substitute': '1ebecadecd8f71:219',
+  // Positions with GPOS, then fixes the attachments.
+  'OTLayoutEngine.position': '0e7f24aa4b68b6:577',
+  // Lets go of the glyphs, the plan and the shaper of the text after each layout.
+  'OTLayoutEngine.cleanup': '092b9c78efd6c8:82',
+  // Selects the default script, language and features first, the state the script selection starts from.
+  OTProcessor: '1e3428b89d3bbb:10444',
+  // Finds the script in the table's list; `selectsScriptAlike` asks the same of the default scripts.
+  'OTProcessor.findScript': '004b44fe31cb2e:237',
+  // GSUB's processor: OTProcessor's constructor, and no field of its own.
+  GSUBProcessor: '15c565b73ea0a1:4687',
+  // GPOS's processor: OTProcessor's constructor, and no field of its own.
+  GPOSProcessor: '1bd227f1100299:8617',
+  // Writes the processor's glyphs and positions again before it reads them.
+  'GPOS.fixAttachments': '1c227e3ec50848:192',
+  // Fixes a glyph's id, code points, and whether it is a mark or a ligature, from the call's code points alone.
+  Glyph: '1f83d36f9eb6bc:3886',
+  // The glyph `getGlyph` makes for a TrueType font: Glyph's constructor, and its type.
+  TTFGlyph: '13d198e1a33716:8150',
+  // The glyph `getGlyph` makes for a CFF font: Glyph's constructor, and its type.
+  CFFGlyph: '1e923af0180f6f:12171',
+  // The glyph `getGlyph` makes for a font with `sbix`: TrueType's, and its type.
+  SBIXGlyph: '03097b570f4fe9:1032',
+  // The glyph `getGlyph` makes for a font with COLR and CPAL: Glyph's constructor, its type, its own box and layers.
+  COLRGlyph: '192bb371ebb32e:1478',
+  // Sets the position of the shared stream before a TrueType glyph's box is read.
+  'TTFGlyph._getCBox': '1cf3c445696de1:465',
+  // Sets the position of the shared stream before a TrueType glyph is read.
+  'TTFGlyph._decode': '118a200ff19891:451',
+  // Sets the position of the CFF table's stream before a CFF glyph is read.
+  'CFFGlyph._getPath': '1c5b8c94591639:11903',
+  // A COLR glyph's box, which a layout reads: from `_getCBox`, not from the layers, which skip `getGlyph`.
+  'Glyph.cbox': '0ad09859db8db1:116',
+  // A COLR glyph's path, behind its box: from `_getPath`.
+  'Glyph.path': '0ad09859db8db1:116',
+  // A COLR glyph's advance, which a layout reads: from `_getMetrics`.
+  'Glyph.advanceWidth': '0ad09859db8db1:116',
+  // A glyph's advance from `hmtx`, and its height from the box when the font has no `vmtx`.
+  'Glyph._getMetrics': '18d8c60f7fc748:734',
+  // A COLR glyph's box: that of its path.
+  'Glyph._getCBox': '05b3d0dd7c588c:40',
+  // A COLR glyph's path: an empty one.
+  'Glyph._getPath': '0f39f694ef0828:36',
+});
+
+/** The methods `FONTKIT_LAYOUT_CODE` checks of a font object, its layout engine, its OpenType engine and a COLR glyph. */
+const FONT_LAYOUT_METHODS = ['layout', 'glyphsForString', 'glyphForCodePoint', 'getGlyph', '_getBaseGlyph', '_getGlyphForCharacters', '_getTableStream', '_decodeTable'] as const;
+const LAYOUT_ENGINE_METHODS = ['layout', 'substitute', 'position', 'hideDefaultIgnorables', 'isDefaultIgnorable'] as const;
+const OPENTYPE_ENGINE_METHODS = ['setup', 'substitute', 'position', 'cleanup'] as const;
+const GLYPH_MEMBERS = ['cbox', 'path', 'advanceWidth', '_getMetrics', '_getCBox', '_getPath'] as const;
+
+/**
+ * Whether the text memory may keep and find texts in this thread (`textMemoryOpen`), once asked; `undefined` before.
+ * `expected`: what fontkit's layout code is taken to be (`FONTKIT_LAYOUT_CODE`). For tests, which set `open` back to
+ * `undefined` to have it asked again.
+ * @internal
+ */
+export const textMemoryGate: { expected: Readonly<Record<string, string>>; open: boolean | undefined } = {
+  expected: FONTKIT_LAYOUT_CODE,
+  open: undefined,
+};
+
+/**
+ * `undefined` when the prototypes of `instance` are, in order, those of the classes `names`, each with the source text
+ * `textMemoryGate.expected` has under its name, and then `Object.prototype`: made of exactly those classes. Else why
+ * not (`Aside`).
+ */
+const classesAside = (instance: unknown, names: readonly string[]): Aside | undefined => {
+  if (typeof instance !== 'object' || instance === null) return 'shape';
+  let at = Object.getPrototypeOf(instance) as object | null;
+  for (const name of names) {
+    const made: unknown = at === null ? undefined : Object.getOwnPropertyDescriptor(at, 'constructor')?.value;
+    if (typeof made !== 'function' || (made as { prototype?: unknown }).prototype !== at) return 'shape';
+    if (codeOf(made) !== textMemoryGate.expected[name]) return 'version';
+    at = Object.getPrototypeOf(at) as object | null;
+  }
+  return at === Object.prototype ? undefined : 'shape';
+};
+
+/** The own data property `name` of `owner`, as fontkit's constructors set them; `undefined` for anything else. */
+const ownValue = (owner: unknown, name: string): unknown =>
+  typeof owner === 'object' && owner !== null ? Object.getOwnPropertyDescriptor(owner, name)?.value : undefined;
+
+/**
+ * Two font files of a table directory and little else, which fontkit makes font objects of without reading a glyph: a
+ * TrueType one with the GSUB and GPOS tables of `PROBE_FONT` and empty `glyf` and `sbix` tables, whose `getGlyph`
+ * makes `sbix` glyphs and whose base glyphs are TrueType's; and an OpenType one with empty `CFF `, `COLR` and `CPAL`
+ * tables, whose `getGlyph` makes COLR glyphs and whose base glyphs are CFF's. Big-endian; fontkit does not read the
+ * checksums.
+ */
+const LAYOUT_PROBES = [
+  [
+    '00010000 0004 0040 0002 0000', // TrueType, 4 tables
+    '47504f53 00000000 0000004c 00000010', // GPOS at 76, 16 bytes
+    '47535542 00000000 0000005c 00000010', // GSUB at 92, 16 bytes
+    '676c7966 00000000 0000006c 00000000', // glyf at 108, empty
+    '73626978 00000000 0000006c 00000000', // sbix at 108, empty
+    '00010000 000a 000c 000e 0000 0000 0000', // GPOS 1.0: empty lists of scripts, features and lookups
+    '00010000 000a 000c 000e 0000 0000 0000', // GSUB 1.0: the same
+  ],
+  [
+    '4f54544f 0003 0020 0001 0010', // OpenType with CFF, 3 tables
+    '43464620 00000000 0000003c 00000000', // CFF at 60, empty
+    '434f4c52 00000000 0000003c 00000000', // COLR at 60, empty
+    '4350414c 00000000 0000003c 00000000', // CPAL at 60, empty
+  ],
+].map((parts) => parts.join('').replaceAll(' ', ''));
+
+interface ProbeFont {
+  _layoutEngine: unknown;
+  getGlyph(id: number, codePoints: number[]): unknown;
+  _getBaseGlyph(id: number, codePoints: number[]): unknown;
+}
+
+/**
+ * Whether fontkit's layout code is the code of the version this package depends on, as published, as far as the text
+ * memory rests on it: the faster lookups' checks (`fontLookups`), then `FONTKIT_LAYOUT_CODE`'s, on objects fontkit
+ * makes of `LAYOUT_PROBES`, each method checked before it is called and each class on an object it made. Anything not
+ * as expected, an error included, answers `false`.
+ */
+function layoutCodeIsPublished(): boolean {
+  if (!fontLookups().fast) return false;
+  const expected = textMemoryGate.expected;
+  const none = (...asides: (Aside | undefined)[]): boolean => asides.every((aside) => aside === undefined);
+  try {
+    const [trueType, other] = LAYOUT_PROBES.map((hex) => fontkit.create(Buffer.from(hex, 'hex')) as unknown as ProbeFont) as [ProbeFont, ProbeFont];
+    for (const font of [trueType, other]) {
+      if (!none(classesAside(font, ['TTFFont']), asideOf(font, 'TTFFont', FONT_CODE), asideOf(font, 'TTFFont', FONT_LAYOUT_METHODS, expected))) return false;
+    }
+    const layoutEngine = trueType._layoutEngine;
+    if (!none(classesAside(layoutEngine, ['LayoutEngine']), asideOf(layoutEngine as object, 'LayoutEngine', LAYOUT_ENGINE_METHODS, expected))) return false;
+    const engine = ownValue(layoutEngine, 'engine');
+    if (!none(classesAside(engine, ['OTLayoutEngine']), asideOf(engine as object, 'OTLayoutEngine', OPENTYPE_ENGINE_METHODS, expected))) return false;
+    const gsub = ownValue(engine, 'GSUBProcessor');
+    const gpos = ownValue(engine, 'GPOSProcessor');
+    if (
+      !none(
+        classesAside(gsub, ['GSUBProcessor', 'OTProcessor']),
+        classesAside(gpos, ['GPOSProcessor', 'OTProcessor']),
+        asideOf(gsub as object, 'OTProcessor', ['findScript'], expected),
+        asideOf(gpos as object, 'OTProcessor', ['findScript'], expected),
+        asideOf(gpos as object, 'GPOS', ['fixAttachments'], expected),
+      )
+    ) {
+      return false;
+    }
+    const sbix = trueType.getGlyph(0, [0x61]);
+    const trueTypeGlyph = trueType._getBaseGlyph(1, [0x62]);
+    const colr = other.getGlyph(0, [0x61]);
+    const cff = other._getBaseGlyph(1, [0x62]);
+    return none(
+      classesAside(sbix, ['SBIXGlyph', 'TTFGlyph', 'Glyph']),
+      classesAside(trueTypeGlyph, ['TTFGlyph', 'Glyph']),
+      asideOf(trueTypeGlyph as object, 'TTFGlyph', ['_getCBox', '_decode'], expected),
+      classesAside(colr, ['COLRGlyph', 'Glyph']),
+      asideOf(colr as object, 'Glyph', GLYPH_MEMBERS, expected),
+      classesAside(cff, ['CFFGlyph', 'Glyph']),
+      asideOf(cff as object, 'CFFGlyph', ['_getPath'], expected),
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether renders with `rememberText: true` keep and find texts in this thread: only when fontkit's layout code is the
+ * published code of the version this package depends on (`FONTKIT_LAYOUT_CODE`). Asked on the first render that
+ * would use the memory, and kept for the thread; with the answer `false`, such renders keep and find nothing and leave
+ * the font objects as fontkit makes them, as with `rememberText: false`.
+ * @internal
+ */
+export function textMemoryOpen(): boolean {
+  textMemoryGate.open ??= layoutCodeIsPublished();
+  return textMemoryGate.open;
 }
 
 /**
@@ -996,8 +1229,9 @@ export interface FontBookOptions {
   /** Parsed fonts kept across renders; without it, every font is read from its bytes. */
   memory?: FontMemory;
   /**
-   * Shaped texts kept across renders (`rememberText`), for the faces whose files `memory` keeps; without it, every
-   * text is shaped, and the font objects are left as fontkit makes them.
+   * Shaped texts kept across renders (`rememberText`), for the faces whose files `memory` keeps, when fontkit's layout
+   * code is the published version's (`textMemoryOpen`); without it, or without that, every text is shaped, and the
+   * font objects are left as fontkit makes them.
    */
   textMemory?: TextMemory;
   /** Called before each font is read and while the features of a text are looked up (`ownFeatures`); may throw to stop. */
@@ -1109,7 +1343,8 @@ export class FontBook {
 
   constructor(fonts: FontInput[], options: FontBookOptions = {}) {
     this.features = new FontFeatures(options.checkpoint);
-    this.#textMemory = options.memory ? options.textMemory : undefined;
+    // Asked only of a book that would use the memory: with fontkit's layout code not as published, it goes without.
+    this.#textMemory = options.memory && options.textMemory !== undefined && textMemoryOpen() ? options.textMemory : undefined;
     this.#maxRemembered = options.remember ?? MAX_REMEMBERED;
     this.#maxShaped = options.maxShapedCharacters ?? Infinity;
     this.#maxKept = options.maxKeptGlyphs ?? MAX_KEPT_GLYPHS;
