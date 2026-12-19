@@ -5,13 +5,15 @@
 // lists of lookups may be nested, how many glyphs a run may have for its characters, and how often the tables of a
 // font may refer to the same data.
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FontBook, fontMemory } from '../src/fonts.ts';
 import { RenderError, clearMemory, paragraph, render } from '../src/index.ts';
 import type { DocumentNode } from '../src/index.ts';
 import { glyphOf, gposOfManyReads, gsubTable } from './support/font-build.ts';
 import type { GsubLookup } from './support/font-build.ts';
 import { withTable } from './support/font-tables.ts';
+import { ShapingMeter } from '../src/text/shaping-meter.ts';
+import { PIECE_STEPS } from '../src/vendor/fontkit-lookups/counted.ts';
 import { loadFont } from './support/fixtures.ts';
 
 const INTER = loadFont('Inter-Regular.ttf');
@@ -81,5 +83,22 @@ describe('the reads of the layout tables of a font', () => {
     const error = await render(document, { fonts: [{ family: 'Inter', weight: 400, style: 'normal', data: font(40) }] }).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(RenderError);
     expect((error as RenderError).message).toContain('its tables refer to the same data too often');
+  });
+});
+
+describe('a lookup try as large as its tables allow', () => {
+  it('is checked against the bound on layout work and the time limit before its search of the coverage runs', () => {
+    // The coverage of the lookup's one subtable holds as many entries as a coverage can, `a` the last of them.
+    const widest = 65_535;
+    const font = withTable(INTER, 'GSUB', gsubTable([{ single: { glyph: A, to: A, ahead: widest - 1 } }]));
+    const checked = vi.spyOn(ShapingMeter.prototype, 'ahead');
+    try {
+      expect(measured(font, 'aaaa')).toBe(measured(INTER, 'aaaa'));
+      const widths = checked.mock.calls.map(([width]) => width);
+      expect(widths.length).toBeGreaterThanOrEqual(4);
+      expect(widths.every((width) => width === 1 + widest && width > PIECE_STEPS)).toBe(true);
+    } finally {
+      checked.mockRestore();
+    }
   });
 });

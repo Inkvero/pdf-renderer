@@ -127,8 +127,8 @@ export const withLargerName = (font: Uint8Array, extra: number, fill: number): U
 
 /** A lookup of a GSUB table built by `gsubTable`, on one glyph. */
 export type GsubLookup =
-  /** Single substitution: `glyph` becomes `to`. */
-  | { single: { glyph: number; to: number } }
+  /** Single substitution: `glyph` becomes `to`; its coverage lists `ahead` other entries before `glyph` (none by default). */
+  | { single: { glyph: number; to: number; ahead?: number } }
   /** Multiple substitution: `glyph` becomes the glyphs `into`. */
   | { multiple: { glyph: number; into: readonly number[] } }
   /** Chaining context (format 3): at `glyph`, with nothing before or after it, apply lookup `call` to it. */
@@ -158,8 +158,12 @@ class Bytes {
   }
 }
 
-/** A coverage of format 1 of one glyph. */
-const coverageOf = (w: Bytes, glyph: number): void => w.u16(1, 1, glyph);
+/** A coverage of format 1 of one glyph, after `ahead` entries of glyph 0. */
+const coverageOf = (w: Bytes, glyph: number, ahead = 0): void => {
+  w.u16(1, ahead + 1);
+  for (let i = 0; i < ahead; i += 1) w.u16(0);
+  w.u16(glyph);
+};
 
 /**
  * A GSUB table with the scripts `DFLT` and `latn`, whose default language systems have one feature, `feature`, applying
@@ -204,7 +208,14 @@ export const gsubTable = (lookups: readonly GsubLookup[], feature = 'ccmp'): Uin
     const subtable = w.later(start);
     subtable();
     const at = w.at;
-    if ('single' in lookup) {
+    if ('single' in lookup && lookup.single.ahead !== undefined) {
+      // Format 1, a change of the glyph number: the coverage comes right after it.
+      w.u16(1);
+      const coverage = w.later(at);
+      w.u16((lookup.single.to - lookup.single.glyph) & 0xffff);
+      coverage();
+      coverageOf(w, lookup.single.glyph, lookup.single.ahead);
+    } else if ('single' in lookup) {
       w.u16(2);
       const coverage = w.later(at);
       w.u16(1, lookup.single.to);
