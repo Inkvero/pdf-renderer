@@ -127,25 +127,44 @@ export function countedMethods(
   gpos: boolean,
   GlyphInfo: GlyphInfoClass,
 ): CountedMethods {
+  return madeFor(meter, gpos, GlyphInfo).methods;
+}
+
+/**
+ * Where `applyLookups` begins and ends the tries of the methods `countedMethods` gives for the same arguments.
+ * @internal
+ */
+export function countedTries(meter: LayoutMeter, gpos: boolean, GlyphInfo: GlyphInfoClass): LookupTries {
+  return madeFor(meter, gpos, GlyphInfo).tries;
+}
+
+function madeFor(meter: LayoutMeter, gpos: boolean, GlyphInfo: GlyphInfoClass): Made {
   // The same functions for every processor with the same meter and glyph class, made once: so that the engine of each
   // font object runs code that has already been run, rather than new functions of its own.
   // GPOS makes no glyphs: its methods do not depend on the class.
   let byClass = made.get(meter);
   if (byClass === undefined) made.set(meter, (byClass = new Map()));
   const key = gpos ? 'GPOS' : GlyphInfo;
-  let methods = byClass.get(key);
-  if (methods === undefined) byClass.set(key, (methods = makeCountedMethods(meter, gpos, GlyphInfo)));
-  return methods;
+  let found = byClass.get(key);
+  if (found === undefined) byClass.set(key, (found = makeCountedMethods(meter, gpos, GlyphInfo)));
+  return found;
 }
 
 /** Steps summed within a lookup try before they are counted (see `makeCountedMethods`). */
 export const PIECE_STEPS = 4096;
 
 type CountedMethods = Pick<Processor, 'applyLookup' | 'applyLookupList' | 'coverageIndex' | 'match'>;
-const made = new WeakMap<LayoutMeter, Map<GlyphInfoClass | 'GPOS', CountedMethods>>();
+/** The tries of lookups of the copied methods: `pass` before each pass of `applyLookups`, `begin` and `end` around each try. */
+export interface LookupTries {
+  pass(): void;
+  begin(): void;
+  end(): void;
+}
+type Made = { methods: CountedMethods; tries: LookupTries };
+const made = new WeakMap<LayoutMeter, Map<GlyphInfoClass | 'GPOS', Made>>();
 
-function makeCountedMethods(meter: LayoutMeter, gpos: boolean, GlyphInfo: GlyphInfoClass): CountedMethods {
-  // The steps of the lookup being tried, summed and given to the meter in one count once the try ends, or as soon as
+function makeCountedMethods(meter: LayoutMeter, gpos: boolean, GlyphInfo: GlyphInfoClass): Made {
+  // The steps of the lookup being tried (`tries`), summed and given to the meter in one count once the try ends, or as soon as
   // the sum passes `PIECE_STEPS`: a piece of more steps than that is counted and checked at once, before the work it
   // counts where that work comes after it. Outside a try, each count goes to the meter as it comes. Before anything
   // else the meter checks (glyphs, mark sets and distances, nesting), the sum so far is counted, so that the bounds
@@ -560,25 +579,23 @@ function makeCountedMethods(meter: LayoutMeter, gpos: boolean, GlyphInfo: GlyphI
     }
   }
 
-  // A try of one lookup: the copied `applyLookup`, its steps counted when it ends. A try that throws counts nothing
-  // more: the run ends there, and the sum is not carried into another.
-  const tryLookup = gpos ? applyGpos : applyGsub;
-  function applyLookup(this: Processor, lookupType: number, table: Table): boolean {
-    depth++;
-    let applied: boolean;
-    try {
-      applied = tryLookup.call(this, lookupType, table);
-    } catch (error) {
-      depth--;
+  // The try of one lookup at one glyph, which `applyLookups` begins and ends around the subtables it tries: its steps are
+  // counted when it ends. A try that ends in an error leaves its sum behind, and the next pass begins with none.
+  const tries: LookupTries = {
+    pass() {
+      depth = 0;
       pending = 0;
-      throw error;
-    }
-    depth--;
-    flush();
-    return applied;
-  }
+    },
+    begin() {
+      depth = 1;
+    },
+    end() {
+      depth = 0;
+      flush();
+    },
+  };
 
-  return { applyLookup, applyLookupList, coverageIndex, match };
+  return { methods: { applyLookup: gpos ? applyGpos : applyGsub, applyLookupList, coverageIndex, match }, tries };
 }
 
 /**

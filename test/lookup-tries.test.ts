@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { countedMethods, PIECE_STEPS, type LayoutMeter } from '../src/vendor/fontkit-lookups/counted.ts';
+import { countedMethods, countedTries, PIECE_STEPS, type LayoutMeter } from '../src/vendor/fontkit-lookups/counted.ts';
 
 // A meter that records each count it is given, and refuses once its total passes `bound`.
 function recordingMeter(bound = Number.POSITIVE_INFINITY): LayoutMeter & { counts: number[]; total: number } {
@@ -24,6 +24,15 @@ function recordingMeter(bound = Number.POSITIVE_INFINITY): LayoutMeter & { count
 
 class Info {}
 
+// One try of a lookup at one glyph, begun and ended as the loop over the glyphs of a pass does.
+function attempt(meter: LayoutMeter, p: { applyLookup: (this: never, lookupType: number, table: unknown) => boolean }, lookupType: number, table: unknown): boolean {
+  const tries = countedTries(meter, false, Info as never);
+  tries.begin();
+  const applied = p.applyLookup.call(p as never, lookupType, table);
+  tries.end();
+  return applied;
+}
+
 // A GSUB processor at one glyph, with the copied methods on it.
 function processor(meter: LayoutMeter, extra: Record<string, unknown> = {}) {
   const methods = countedMethods(meter, false, Info as never);
@@ -47,7 +56,7 @@ describe('the steps of a lookup try', () => {
     const meter = recordingMeter();
     const p = processor(meter);
     // An extension (1 step) around a single substitution whose glyph is in the third range (1 + 3 looks).
-    const applied = p.applyLookup.call(p, 7, { lookupType: 1, extension: { version: 1, coverage: ranges(3, 5), deltaGlyphID: 1 } });
+    const applied = attempt(meter, p, 7, { lookupType: 1, extension: { version: 1, coverage: ranges(3, 5), deltaGlyphID: 1 } });
     expect(applied).toBe(true);
     expect(meter.counts).toEqual([5]);
   });
@@ -80,10 +89,11 @@ describe('the steps of a lookup try', () => {
     });
     const ligatures = Array.from({ length: PIECE_STEPS + 1 }, () => ({ glyph: 1, components: [6] }));
     const table = { coverage: { version: 1, glyphs: [5] }, ligatureSets: { get: () => ligatures } };
-    expect(() => p.applyLookup.call(p, 4, table)).toThrow('past the bound');
+    expect(() => attempt(meter, p, 4, table)).toThrow('past the bound');
     expect(tried).toBe(0);
     expect(meter.counts).toEqual([1 + PIECE_STEPS + 1]);
-    // Nothing of the refused try is carried into the next count.
+    // Nothing of the refused try is carried into the next pass.
+    countedTries(meter, false, Info as never).pass();
     p.coverageIndex.call(p, { version: 1, glyphs: [1, 2] }, 2);
     expect(meter.counts.at(-1)).toBe(2);
   });
@@ -102,7 +112,7 @@ describe('the steps of a lookup try', () => {
     });
     const ligatures = Array.from({ length: 10 }, () => ({ glyph: 1, components: [6] }));
     const table = { coverage: { version: 1, glyphs: [5] }, ligatureSets: { get: () => ligatures } };
-    expect(() => p.applyLookup.call(p, 4, table)).toThrow('past the bound');
+    expect(() => attempt(meter, p, 4, table)).toThrow('past the bound');
     // 1 look, 10 ligatures, then 1001 looks a ligature tried: the sum passes 4096 at the fifth.
     expect(tried).toBe(5);
     expect(meter.counts).toEqual([1 + 10 + 5 * looks]);
@@ -119,13 +129,13 @@ describe('the steps of a lookup try', () => {
       },
     });
     const ligatures = Array.from({ length: 10 }, () => ({ glyph: 1, components: [6] }));
-    expect(p.applyLookup.call(p, 4, { coverage: { version: 1, glyphs: [5] }, ligatureSets: { get: () => ligatures } })).toBe(false);
+    expect(attempt(meter, p, 4, { coverage: { version: 1, glyphs: [5] }, ligatureSets: { get: () => ligatures } })).toBe(false);
     expect(meter.total).toBe(1 + 10 + 10 * looks);
     expect(meter.counts.every((count) => count <= PIECE_STEPS + looks)).toBe(true);
     expect(meter.counts).toEqual([1 + 10 + 5 * looks, 5 * looks]);
   });
 
-  it('of a try that ends in an error are not carried into the next count', () => {
+  it('of a try that ends in an error are not carried into the next pass', () => {
     const meter = recordingMeter();
     const p = processor(meter, {
       sequenceMatchIndices: () => {
@@ -133,8 +143,9 @@ describe('the steps of a lookup try', () => {
       },
     });
     const table = { coverage: { version: 1, glyphs: [9, 5] }, ligatureSets: { get: () => [{ glyph: 1, components: [6] }] } };
-    expect(() => p.applyLookup.call(p, 4, table)).toThrow('stopped');
+    expect(() => attempt(meter, p, 4, table)).toThrow('stopped');
     expect(meter.counts).toEqual([]);
+    countedTries(meter, false, Info as never).pass();
     p.coverageIndex.call(p, { version: 1, glyphs: [1, 2, 3] }, 3);
     expect(meter.counts).toEqual([3]);
   });
@@ -157,7 +168,7 @@ describe('the steps of a lookup try', () => {
     });
     Object.assign(p.glyphIterator as object, { options: {}, increment() {}, reset() {} });
     const table = { coverage: { version: 1, glyphs: [9, 5] }, ligatureSets: { get: () => [{ glyph: 1, components: [6] }] } };
-    expect(p.applyLookup.call(p, 4, table)).toBe(false);
+    expect(attempt(meter, p, 4, table)).toBe(false);
     expect(events).toEqual(['steps 3', 'enter', 'steps 1', 'leave']);
   });
 });

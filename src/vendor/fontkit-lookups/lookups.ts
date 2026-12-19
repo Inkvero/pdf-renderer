@@ -4,7 +4,7 @@
 // this library, with the same results: see README.md beside this file for what is copied, what is changed and why.
 // The changes are Copyright 2026 The Inkvero Authors, under the Apache License 2.0 of this library.
 
-import { countMarkSet, countedMethods } from './counted.ts';
+import { countMarkSet, countedMethods, countedTries } from './counted.ts';
 import type { LayoutMeter } from './counted.ts';
 
 /**
@@ -421,6 +421,7 @@ export function processorMethods(
   meter: LayoutMeter,
   GlyphInfo: Parameters<typeof countedMethods>[2],
 ): { applyLookups: ApplyLookups; lookupsForFeatures: LookupsForFeatures; getClassID: GetClassID } & ReturnType<typeof countedMethods> {
+  const tries = countedTries(meter, gpos, GlyphInfo);
   return {
     ...countedMethods(meter, gpos, GlyphInfo),
     // fontkit 3.0.0's `OTProcessor.applyLookups`, line for line, with the filter and the counts: each glyph passed over
@@ -430,6 +431,7 @@ export function processorMethods(
       this.positions = positions;
       this.glyphIterator = new Iterator(glyphs);
       for (const { feature, lookup } of lookups) {
+        tries.pass();
         this.currentFeature = feature;
         const direction = this.isReverseLookup(lookup) ? -1 : 1;
         const startIndex = direction === -1 ? glyphs.length - 1 : 0;
@@ -448,7 +450,9 @@ export function processorMethods(
             if (first === null || !(id >= 0 && id < first.n && (id | 0) === id) || (first.bits[id >> 3]! & (1 << (id & 7))) !== 0) {
               tried += 1;
               const { lookupType, subTables } = lookup as { lookupType: unknown; subTables: Iterable<unknown> };
+              tries.begin();
               for (const table of subTables) if (this.applyLookup(lookupType, table)) break;
+              tries.end();
             }
           }
           this.glyphIterator.move(direction);
