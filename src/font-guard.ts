@@ -11,7 +11,6 @@ import type { CffTable, Outline } from './font-program.ts';
 import { session, TableReader } from './font-reader.ts';
 import type { FontOwner, FontSession } from './font-reader.ts';
 import { classRanges } from './text/shaping-meter.ts';
-import type { ShapingMeter } from './text/shaping-meter.ts';
 
 /** The private parts of a fontkit 3.0.0 font the guard stands on. */
 interface Inside extends Font {
@@ -54,7 +53,7 @@ export function recordGlyphs(font: Font, record: Recorder): boolean {
  * guard is written for: a font is never used without it. `meterLayout` makes sure the layout engine of a font object
  * counts its work into the meter given, before the object lays anything out.
  */
-export function guardFont(font: Font, owner: FontOwner, meterLayout: (font: Font, meter: ShapingMeter) => void): void {
+export function guardFont(font: Font, owner: FontOwner, meterLayout: (font: Font) => void): void {
   const kept = font as Inside;
   // fontkit's methods are looked up on its class at each call, as a font object without the guard finds them.
   const library = Object.getPrototypeOf(font) as Inside;
@@ -118,7 +117,7 @@ export function guardFont(font: Font, owner: FontOwner, meterLayout: (font: Font
   // Each run is counted from its start: the work of its layout (`ShapingMeter`) on the render that lays it out.
   put('layout', function (this: Font, ...given: Parameters<Font['layout']>) {
     const meter = session().meter;
-    meterLayout(this, meter);
+    meterLayout(this);
     const text = given[0] as unknown;
     meter.begin(owner, typeof text === 'string' ? text.length : Array.isArray(text) ? text.length : 0, classRanges(this));
     let glyphs = 0;

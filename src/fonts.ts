@@ -10,13 +10,12 @@ import { guardFont, recordGlyphs } from './font-guard.ts';
 export { recordsGlyphs } from './font-guard.ts';
 import { fontKey } from './font-key.ts';
 import { tally } from './font-limits.ts';
-import { FontOwner, FontSession, session } from './font-reader.ts';
+import { FontOwner, FontSession } from './font-reader.ts';
 import { registerMemory } from './memory.ts';
 import { FontFeatures } from './text/features.ts';
 import type { NeutralScript } from './text/neutral-script.ts';
 import { shapeRun } from './text/shape.ts';
-import { meterEngine, unmeteredLayout } from './text/shaping-meter.ts';
-import type { ShapingMeter } from './text/shaping-meter.ts';
+import { liveMeter, meterEngine, unmeteredLayout } from './text/shaping-meter.ts';
 import { glyphInfoOf } from './vendor/fontkit-lookups/counted.ts';
 import { accountOf, cmapLookup, holdFile, keepFile, processorMethods, releaseFile } from './vendor/fontkit-lookups/lookups.ts';
 import type { FileAccount, GlyphIterator } from './vendor/fontkit-lookups/lookups.ts';
@@ -649,7 +648,9 @@ const meteredEngines = new WeakMap<object, true | Error>();
  * `unmeteredLayout()` when the work cannot be counted. `faster`: whether the tables of `account` are used and the
  * counts of `fasterLookups` kept (a render's font book); otherwise the copied code runs without tables.
  */
-function installOnEngine(font: object, layoutEngine: unknown, account: FileAccount, meter: ShapingMeter, faster: boolean): void {
+function installOnEngine(font: object, layoutEngine: unknown, account: FileAccount, faster: boolean): void {
+  // The counts go to the run being laid out, of whichever render: an engine of a kept font serves many.
+  const meter = liveMeter;
   const engine = layoutEngine as object;
   try {
     const { processors, aside } = processorsOf(font, layoutEngine);
@@ -693,13 +694,13 @@ const NO_TABLES: FileAccount = { glyphs: -1, bytes: 0, steps: 0, lists: 0, lists
  * out: through `installFasterLookups` on a render's font book, else here, with the copied code without tables. Throws
  * the error a layout with an engine whose work cannot be counted ends with.
  */
-function meterLayout(font: Font, meter: ShapingMeter): void {
+function meterLayout(font: Font): void {
   const engine = (font as unknown as { _layoutEngine?: unknown })._layoutEngine;
   if (typeof engine !== 'object' || engine === null) return;
   const known = meteredEngines.get(engine);
   if (known === true) return;
   if (known !== undefined) throw known;
-  installOnEngine(font, engine, NO_TABLES, meter, false);
+  installOnEngine(font, engine, NO_TABLES, false);
 }
 
 /** Puts the faster `lookup` on a character map processor fontkit has just made, if its code is as expected. */
@@ -721,7 +722,7 @@ function installOnCmap(processor: unknown, account: FileAccount): void {
  * has a getter of its own for each, which gives way to fontkit's own property as soon as fontkit has made it.
  * `account` counts the tables of the object's parse.
  */
-function installFasterLookups(font: Font, account: FileAccount, meter: ShapingMeter): void {
+function installFasterLookups(font: Font, account: FileAccount): void {
   const target = font as unknown as object;
   if (asideOf(target, 'TTFFont', FONT_CODE) !== undefined) return void (fasterLookups.declined += 1);
   const on = (name: (typeof FONT_CODE)[number], install: (made: unknown) => void): void => {
@@ -742,7 +743,7 @@ function installFasterLookups(font: Font, account: FileAccount, meter: ShapingMe
     });
   };
   // An engine whose work cannot be counted is known as such (`meteredEngines`): every layout with it ends there.
-  on('_layoutEngine', (engine) => installOnEngine(target, engine, account, meter, true));
+  on('_layoutEngine', (engine) => installOnEngine(target, engine, account, true));
   on('_cmapProcessor', (processor) => installOnCmap(processor, account));
 }
 
@@ -753,13 +754,13 @@ function installFasterLookups(font: Font, account: FileAccount, meter: ShapingMe
  * made (no `directory`).
  * @internal
  */
-export function withFasterLookups(font: Font, draw?: Font, meter: ShapingMeter = session().meter): FileAccount | undefined {
+export function withFasterLookups(font: Font, draw?: Font): FileAccount | undefined {
   const file = (font as unknown as { directory?: unknown }).directory;
   if (typeof file !== 'object' || file === null) return undefined;
   const account = accountOf(file);
   holdFile(account);
-  installFasterLookups(font, account, meter);
-  if (draw !== undefined && (draw as unknown as { directory?: unknown }).directory === file) installFasterLookups(draw, account, meter);
+  installFasterLookups(font, account);
+  if (draw !== undefined && (draw as unknown as { directory?: unknown }).directory === file) installFasterLookups(draw, account);
   return account;
 }
 
@@ -1872,7 +1873,7 @@ export class FontBook {
       this.session.adopt(owner, input.family);
       // Held at once, before the next file is opened, so that a file the memory drops meanwhile is still counted.
       if (options.lookupTables) {
-        const account = withFasterLookups(font, draw, this.session.meter);
+        const account = withFasterLookups(font, draw);
         if (account !== undefined && this.#files.has(account)) releaseFile(account);
         else if (account !== undefined) this.#files.add(account);
       }

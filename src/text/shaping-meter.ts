@@ -11,6 +11,7 @@ import type { Font } from 'fontkit';
 import { RenderError } from '../errors.ts';
 import { CAPS, CHARGES, ENFORCE_LAYOUT, enforced, most } from '../font-limits.ts';
 import type { FontOwner, FontSession } from '../font-reader.ts';
+import type { LayoutMeter } from '../vendor/fontkit-lookups/counted.ts';
 
 interface Info {
   isMark: boolean;
@@ -262,6 +263,23 @@ let running: ShapingMeter | undefined;
 const currentMeter = (): ShapingMeter | undefined => running;
 
 /**
+ * The meter of the run being laid out, whichever render lays it out: what is put on a layout engine counts into it, as
+ * an engine of a kept font is used by many renders, each with its own meter. Outside a run it counts nothing.
+ */
+export const liveMeter: LayoutMeter = {
+  add: (steps) => running?.add(steps),
+  tick: (steps) => running?.tick(steps),
+  enter: () => running?.enter(),
+  leave: () => running?.leave(),
+  glyphs: (count) => running?.glyphs(count),
+  markSet: (width) => running?.markSet(width),
+  markDistance: (distance) => running?.markDistance(distance),
+  get ranges() {
+    return running?.ranges ?? 0;
+  },
+};
+
+/**
  * The one error of a render that would lay text out with a font's layout tables where nothing can count that work:
  * the font library is not the version this package depends on, and has not the methods the counts need.
  */
@@ -286,7 +304,7 @@ export const classRanges = (font: Font): number => {
  * copied lookup code is not on: the fallback by method name, and on Apple's tables. Throws `unmeteredLayout()` when
  * a processor lacks a method the counts need.
  */
-export function meterEngine(engine: unknown, font: Font, meter: ShapingMeter, fallback: boolean): void {
+export function meterEngine(engine: unknown, font: Font, meter: LayoutMeter, fallback: boolean): void {
   const inner = (engine as { engine?: { GSUBProcessor?: Processor | null; GPOSProcessor?: Processor | null; morxProcessor?: AppleProcessor } } | null)?.engine;
   if (typeof inner !== 'object' || inner === null) return;
   if (inner.morxProcessor) meterApple(inner.morxProcessor, meter);
@@ -699,7 +717,7 @@ const markBase = (glyphs: readonly Info[], index: number): number => {
  * The state machines of Apple's tables: the library counts their steps and glyphs itself, against caps of its own, in
  * `limits`. The steps are counted here as they are taken, and the glyphs held to the cap of every other run.
  */
-function meterApple(processor: AppleProcessor, meter: ShapingMeter): void {
+function meterApple(processor: AppleProcessor, meter: LayoutMeter): void {
   if (typeof processor.processSubtable !== 'function' || typeof processor._insertGlyphs !== 'function' || !Object.hasOwn(processor, 'processIndicRearragement')) throw unmeteredLayout();
   const { processSubtable, _insertGlyphs, processIndicRearragement } = processor;
   let limits: Limits | undefined;

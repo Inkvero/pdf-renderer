@@ -115,6 +115,24 @@ describe('the lookup code with the font checks', () => {
     expect([first.sha256, second.sha256]).toEqual([off.sha256, off.sha256]);
   });
 
+  it('counts the layout with a kept font into each render that lays it out', { timeout: 60_000 }, async () => {
+    const counts = globalThis as { __fontCounts?: Record<string, unknown> };
+    try {
+      clearMemory();
+      const seen: Record<string, unknown>[] = [];
+      for (let i = 0; i < 2; i += 1) {
+        counts.__fontCounts = {};
+        await render(document, options());
+        seen.push(counts.__fontCounts);
+      }
+      expect(fontMemory.hits).toBeGreaterThan(0);
+      expect(seen[0]!.steps).toBeGreaterThan(0);
+      expect([seen[1]!.steps, seen[1]!.stepsPerCharacter]).toEqual([seen[0]!.steps, seen[0]!.stepsPerCharacter]);
+    } finally {
+      delete counts.__fontCounts;
+    }
+  });
+
   it("puts the guard's members on the font objects of a book", () => {
     const book = new FontBook(options().fonts!, { memory: fontMemory });
     const font = book.face('Inter', 400, false)._font as object;
