@@ -670,7 +670,7 @@ function installOnEngine(font: object, layoutEngine: unknown, account: FileAccou
           meter,
           GlyphInfo!,
         );
-        for (const name of ['applyLookups', 'lookupsForFeatures', 'getClassID', 'applyLookup', 'applyLookupList', 'coverageIndex', 'match'] as const) {
+        for (const name of ['applyLookups', 'lookupsForFeatures', 'getClassID', 'applyLookup', 'applyLookupList', 'applyChainingContext', 'coverageIndex', 'match'] as const) {
           putMethod(processor, name, methods[name]);
         }
         if (faster) fasterLookups.installed += 1;

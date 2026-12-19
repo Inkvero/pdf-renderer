@@ -1,6 +1,7 @@
 // Parts of fontkit 3.0.0 (https://github.com/foliojs/fontkit), Copyright (c) 2014-present Devon Govett, under the
 // MIT License in LICENSE.txt beside this file: `GSUBProcessor.applyLookup`, `GPOSProcessor.applyLookup`,
-// `OTProcessor.applyLookupList`, `OTProcessor.coverageIndex` and `OTProcessor.match`, line for line, changed for this
+// `OTProcessor.applyLookupList`, `OTProcessor.applyChainingContext`, `OTProcessor.coverageIndex` and
+// `OTProcessor.match`, line for line, changed for this
 // library only to count the work they do and to check it against bounds: see README.md beside this file.
 // The changes are Copyright 2026 The Inkvero Authors, under the Apache License 2.0 of this library.
 
@@ -13,6 +14,12 @@ export interface LayoutMeter {
   add(steps: number): void;
   /** Reads the clock when it is time, without counting a step of the run. */
   tick(steps: number): void;
+  /**
+   * Before a piece of at most `width` steps runs, whose size the tables give: checks the steps so far and `width`
+   * against the bound, and reads the clock if it would be due within them, without counting them (the piece is counted
+   * when it is done).
+   */
+  ahead(width: number): void;
   /** A list of lookups called by a context begins, and ends. */
   enter(): void;
   leave(): void;
@@ -80,6 +87,8 @@ interface Processor {
   getMarkFilteringSet(lookup: Lookup): unknown;
   getClassID(glyph: number, classDef: Table): number;
   sequenceMatchIndices(sequenceIndex: number, sequence: ArrayLike<unknown>): number[] | false;
+  sequenceMatches(sequenceIndex: number, sequence: ArrayLike<unknown>): unknown;
+  classSequenceMatches(sequenceIndex: number, sequence: ArrayLike<unknown>, classDef: Table): unknown;
   coverageSequenceMatches(sequenceIndex: number, sequence: ArrayLike<unknown>): unknown;
   applyContext(table: Table): boolean;
   applyChainingContext(table: Table): boolean;
@@ -153,7 +162,7 @@ function madeFor(meter: LayoutMeter, gpos: boolean, GlyphInfo: GlyphInfoClass): 
 /** Steps summed within a lookup try before they are counted (see `makeCountedMethods`). */
 export const PIECE_STEPS = 4096;
 
-type CountedMethods = Pick<Processor, 'applyLookup' | 'applyLookupList' | 'coverageIndex' | 'match'>;
+type CountedMethods = Pick<Processor, 'applyLookup' | 'applyLookupList' | 'applyChainingContext' | 'coverageIndex' | 'match'>;
 /** The tries of lookups of the copied methods: `pass` before each pass of `applyLookups`, `begin` and `end` around each try. */
 export interface LookupTries {
   pass(): void;
@@ -182,6 +191,14 @@ function makeCountedMethods(meter: LayoutMeter, gpos: boolean, GlyphInfo: GlyphI
     pending += steps;
     if (pending > PIECE_STEPS || depth === 0) flush();
   };
+  // A piece whose size the tables give, before it runs: a piece larger than a sum is checked against the bound and the
+  // clock with the sum so far before it runs; its exact count is added once it is done.
+  const before = (width: number): void => {
+    if (width > PIECE_STEPS) {
+      flush();
+      meter.ahead(width);
+    }
+  };
   // A walk of the iterator from `from` to where it is now, counted once it is done: it is at most the run.
   const walked = (iterator: Iterator, from: number): void => {
     add(Math.abs(iterator.index - from) || 0);
@@ -192,11 +209,13 @@ function makeCountedMethods(meter: LayoutMeter, gpos: boolean, GlyphInfo: GlyphI
     if (glyph == null) glyph = this.glyphIterator.cur.id;
     switch (coverage.version) {
       case 1: {
+        before(1 + coverage.glyphs.length);
         const index = coverage.glyphs.indexOf(glyph);
         add(index === -1 ? 1 + coverage.glyphs.length : 1 + index);
         return index;
       }
       case 2: {
+        before(1 + coverage.rangeRecords.length);
         let looked = 1;
         for (let range of coverage.rangeRecords) {
           looked += 1;
@@ -267,6 +286,37 @@ function makeCountedMethods(meter: LayoutMeter, gpos: boolean, GlyphInfo: GlyphI
     flush();
     meter.leave();
     return true;
+  }
+
+  // fontkit 3.0.0's `OTProcessor.applyChainingContext`, with each backtrack, which is copied before it is matched,
+  // checked before the copy.
+  function applyChainingContext(this: Processor, table: Table): boolean {
+    let index;
+    switch (table.version) {
+      case 1:
+        index = this.coverageIndex(table.coverage);
+        if (index === -1) return false;
+        let set = table.chainRuleSets[index];
+        for (let rule of set) {
+          before(rule.backtrack.length);
+          if (this.sequenceMatches(-rule.backtrack.length, [...rule.backtrack].reverse()) && this.sequenceMatches(1, rule.input) && this.sequenceMatches(1 + rule.input.length, rule.lookahead)) return this.applyLookupList(rule.lookupRecords, rule.inputGlyphCount);
+        }
+        break;
+      case 2:
+        if (this.coverageIndex(table.coverage) === -1) return false;
+        index = this.getClassID(this.glyphIterator.cur.id, table.inputClassDef);
+        let rules = table.chainClassSet[index];
+        if (!rules) return false;
+        for (let rule of rules) {
+          before(rule.backtrack.length);
+          if (this.classSequenceMatches(-rule.backtrack.length, [...rule.backtrack].reverse(), table.backtrackClassDef) && this.classSequenceMatches(1, rule.input, table.inputClassDef) && this.classSequenceMatches(1 + rule.input.length, rule.lookahead, table.lookaheadClassDef)) return this.applyLookupList(rule.lookupRecords, rule.inputGlyphCount);
+        }
+        break;
+      case 3:
+        before(table.backtrackCoverage.length);
+        if (this.coverageSequenceMatches(-table.backtrackGlyphCount, [...table.backtrackCoverage].reverse()) && this.coverageSequenceMatches(0, table.inputCoverage) && this.coverageSequenceMatches(table.inputGlyphCount, table.lookaheadCoverage)) return this.applyLookupList(table.lookupRecords, table.inputGlyphCount);
+    }
+    return false;
   }
 
   // fontkit 3.0.0's `GSUBProcessor.applyLookup`, counting; a glyph is counted against the run's bound before it is made.
@@ -475,6 +525,7 @@ function makeCountedMethods(meter: LayoutMeter, gpos: boolean, GlyphInfo: GlyphI
         switch (table.version) {
           case 1:
             let set = table.pairSets.get(index);
+            before(1 + set.length);
             let looked = 1;
             for (let pair of set) {
               looked += 1;
@@ -595,7 +646,7 @@ function makeCountedMethods(meter: LayoutMeter, gpos: boolean, GlyphInfo: GlyphI
     },
   };
 
-  return { methods: { applyLookup: gpos ? applyGpos : applyGsub, applyLookupList, coverageIndex, match }, tries };
+  return { methods: { applyLookup: gpos ? applyGpos : applyGsub, applyLookupList, applyChainingContext, coverageIndex, match }, tries };
 }
 
 /**

@@ -2,14 +2,20 @@ import { describe, expect, it } from 'vitest';
 import { countedMethods, countedTries, PIECE_STEPS, type LayoutMeter } from '../src/vendor/fontkit-lookups/counted.ts';
 
 // A meter that records each count it is given, and refuses once its total passes `bound`.
-function recordingMeter(bound = Number.POSITIVE_INFINITY): LayoutMeter & { counts: number[]; total: number } {
+// A check before a piece (`ahead`) is recorded too, and refuses if the piece could take the total past `bound`.
+function recordingMeter(bound = Number.POSITIVE_INFINITY): LayoutMeter & { counts: number[]; total: number; aheads: number[] } {
   const meter = {
     counts: [] as number[],
+    aheads: [] as number[],
     total: 0,
     add(steps: number) {
       meter.counts.push(steps);
       meter.total += steps;
       if (meter.total > bound) throw new Error('past the bound');
+    },
+    ahead(width: number) {
+      meter.aheads.push(width);
+      if (meter.total + width > bound) throw new Error('past the bound');
     },
     tick() {},
     enter() {},
@@ -171,5 +177,67 @@ describe('the steps of a lookup try', () => {
     expect(attempt(meter, p, 4, table)).toBe(false);
     expect(events).toEqual(['steps 3', 'enter', 'steps 1', 'leave']);
   });
-});
 
+  // A list as long as `length` that records whether it was looked through.
+  const watched = <T,>(length: number, item: (i: number) => T) => {
+    const list = Array.from({ length }, (_, i) => item(i));
+    const seen = { looked: false };
+    const iterate = list[Symbol.iterator].bind(list);
+    const indexOf = list.indexOf.bind(list);
+    Object.assign(list, {
+      [Symbol.iterator]: () => ((seen.looked = true), iterate()),
+      indexOf: (value: T) => ((seen.looked = true), indexOf(value)),
+    });
+    return { list, seen };
+  };
+  const width = PIECE_STEPS * 4;
+
+  it(`are checked before a piece of more than ${PIECE_STEPS} whose size the tables give, which is refused before it runs if it could pass the bound`, () => {
+    const pieces: [string, (p: ReturnType<typeof processor>, list: unknown[]) => unknown][] = [
+      ['glyphs of a coverage', (p, list) => p.coverageIndex.call(p as never, { version: 1, glyphs: list }, 5)],
+      ['ranges of a coverage', (p, list) => p.coverageIndex.call(p as never, { version: 2, rangeRecords: list }, 5)],
+    ];
+    for (const [, run] of pieces) {
+      const meter = recordingMeter(width);
+      const p = processor(meter);
+      const { list, seen } = watched(width, (i) => ({ start: 10_000 + i, end: 10_000 + i, startCoverageIndex: 0 }));
+      meter.add(PIECE_STEPS);
+      expect(() => run(p, list)).toThrow('past the bound');
+      expect(seen.looked).toBe(false);
+      // Within the bound, the piece runs and its exact count is added after it.
+      const room = recordingMeter(width * 2);
+      const q = processor(room);
+      const { list: other, seen: otherSeen } = watched(width, (i) => ({ start: 10_000 + i, end: 10_000 + i, startCoverageIndex: 0 }));
+      run(q, other);
+      expect(otherSeen.looked).toBe(true);
+      expect(room.aheads).toEqual([width + 1]);
+      expect(room.counts).toEqual([width + 1]);
+    }
+  });
+
+  it('are checked before the pairs of a pair set are looked through', () => {
+    const meter = recordingMeter(width);
+    const { list, seen } = watched(width, (i) => ({ secondGlyph: 10_000 + i, value1: null, value2: null }));
+    const p = Object.assign(processor(meter), countedMethods(meter, true, Info as never));
+    Object.assign(p.glyphIterator as object, { increment: () => ({ id: 6 }) });
+    meter.add(PIECE_STEPS);
+    expect(() => p.applyLookup.call(p as never, 2, { version: 1, coverage: { version: 1, glyphs: [5] }, pairSets: { get: () => list } })).toThrow('past the bound');
+    expect(seen.looked).toBe(false);
+  });
+
+  it('are checked before the backtrack of a chaining context is copied, in each of its forms', () => {
+    const tables = (backtrack: unknown[]) => [
+      { version: 1, coverage: { version: 1, glyphs: [5] }, chainRuleSets: [[{ backtrack, input: [], lookahead: [], lookupRecords: [], inputGlyphCount: 1 }]] },
+      { version: 2, coverage: { version: 1, glyphs: [5] }, inputClassDef: {}, chainClassSet: [[{ backtrack, input: [], lookahead: [], lookupRecords: [], inputGlyphCount: 1 }]] },
+      { version: 3, backtrackGlyphCount: backtrack.length, backtrackCoverage: backtrack, inputCoverage: [], lookaheadCoverage: [], lookupRecords: [], inputGlyphCount: 1 },
+    ];
+    for (let form = 0; form < 3; form += 1) {
+      const meter = recordingMeter(width);
+      const { list, seen } = watched(width, () => 7);
+      const p = processor(meter, { getClassID: () => 0, sequenceMatches: () => false, classSequenceMatches: () => false, coverageSequenceMatches: () => false });
+      meter.add(PIECE_STEPS);
+      expect(() => p.applyChainingContext.call(p as never, tables(list)[form])).toThrow('past the bound');
+      expect(seen.looked).toBe(false);
+    }
+  });
+});

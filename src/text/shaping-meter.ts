@@ -220,6 +220,19 @@ export class ShapingMeter {
     if (this.steps > this.#next) this.#due();
   }
 
+  /** Before a piece of at most `width` steps whose size the tables give: the bound and the clock, without counting it. */
+  ahead(width: number): void {
+    const after = this.steps + width;
+    if (after <= this.#next) return;
+    if (after > this.mostSteps && this.#enforce) this.refuse(TOO_MUCH);
+    if (after > this.#clockAt) {
+      this.#clockAt = this.steps + CAPS.clockSteps;
+      this.session.ticks = -1;
+      this.session.attend(this.owner);
+      this.#next = this.#enforce && this.steps <= this.mostSteps ? Math.min(this.#clockAt, this.mostSteps) : this.#clockAt;
+    }
+  }
+
   #due(): void {
     if (this.steps > this.mostSteps && this.#enforce) this.refuse(TOO_MUCH);
     if (this.steps > this.#clockAt) {
@@ -279,6 +292,7 @@ const currentMeter = (): ShapingMeter | undefined => running;
 export const liveMeter: LayoutMeter = {
   add: (steps) => running?.add(steps),
   tick: (steps) => running?.tick(steps),
+  ahead: (width) => running?.ahead(width),
   enter: () => running?.enter(),
   leave: () => running?.leave(),
   glyphs: (count) => running?.glyphs(count),

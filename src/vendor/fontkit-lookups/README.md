@@ -41,9 +41,10 @@ text faster, with exactly the glyphs and positions fontkit gives.
 - **`OTProcessor.applyLookupList`**, with its depth of nesting counted, a step for each record and each subtable,
   and the width of a mark filtering set counted before fontkit makes the set.
 - **`OTProcessor.coverageIndex`** and **`OTProcessor.match`**, with the glyphs and ranges each search looks at counted.
+- **`OTProcessor.applyChainingContext`**, unchanged but for a check before each backtrack it copies.
 
-The counts go to a meter of the render (`src/text/shaping-meter.ts`), which also ticks the render's clock. Within one try of a lookup (its subtables tried at one glyph by the loop of `applyLookups`, with the lookups they call), the steps are added up and given to the meter when the try ends, or as soon as they pass 4,096 (`PIECE_STEPS`): a piece of more than 4,096 steps is counted at once, before the work it counts where it comes first. Anything else the meter checks (glyphs, mark sets and distances, nesting) is checked after the steps before it are counted. A try that ends in an error leaves its sum behind; the next pass begins with none. The copied
-functions call fontkit's for the rest (`applyContext`, `applyChainingContext`, `applyPositionValue`, `applyAnchor`,
+The counts go to a meter of the render (`src/text/shaping-meter.ts`), which also ticks the render's clock. Within one try of a lookup (its subtables tried at one glyph by the loop of `applyLookups`, with the lookups they call), the steps are added up and given to the meter when the try ends, or as soon as they pass 4,096 (`PIECE_STEPS`): a piece of more than 4,096 steps is counted at once, before the work it counts where it comes first. A piece whose size the tables give (the glyphs or ranges of a coverage, the pairs of a pair set, the backtrack of a chaining context) and which is larger than 4,096 is checked against the bound and the clock, with the sum so far, before it runs; its exact count is added when it is done. Anything else the meter checks (glyphs, mark sets and distances, nesting) is checked after the steps before it are counted. A try that ends in an error leaves its sum behind; the next pass begins with none. The copied
+functions call fontkit's for the rest (`applyContext`, `applyPositionValue`, `applyAnchor`,
 `getAnchor` and the matching of sequences); like the functions above, their code is checked to be 3.0.0's before any
 copy is put in place, and the copy stands aside otherwise.
 
