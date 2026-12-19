@@ -5,6 +5,7 @@
 // which its copies inherit. Nothing of the font library itself is changed.
 
 import type { Font, Glyph } from 'fontkit';
+import { RenderError } from './errors.ts';
 import { CAPS, CHARGES, enforced, most } from './font-limits.ts';
 import { walkCharstring, walkOutline } from './font-program.ts';
 import type { CffTable, Outline } from './font-program.ts';
@@ -75,8 +76,9 @@ export function guardFont(font: Font, owner: FontOwner, meterLayout: (font: Font
     try {
       read = library._decodeTable.call(kept, table);
     } catch (error) {
-      // A stop of ours says nothing of the table. Anything else does: it counts as absent, once and for all.
-      if (session().stop) throw error;
+      // A stop of ours, or a refusal of the font (outside a render too), says nothing of the table. Anything else does:
+      // it counts as absent, once and for all.
+      if (error instanceof RenderError || session().stop) throw error;
       return undefined;
     }
     if (table.tag === 'kern') checkKern(read as { tables?: unknown[] }, owner);

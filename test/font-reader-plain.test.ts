@@ -12,6 +12,8 @@ import type { Font } from 'fontkit';
 import { FontBook, KNOWN_FONT_FIELDS, fontMemory } from '../src/fonts.ts';
 import { RenderError, clearMemory, paragraph, render } from '../src/index.ts';
 import type { DocumentNode, FontInput } from '../src/index.ts';
+import { gposOfManyReads } from './support/font-build.ts';
+import { withTable } from './support/font-tables.ts';
 import { loadFont } from './support/fixtures.ts';
 
 const FILES = ['Inter-Regular.ttf', 'Inter-Bold.ttf', 'DejaVuSansMono.ttf'];
@@ -94,4 +96,26 @@ describe('two renders on one font with different time limits', () => {
       expect((await render(document(200), { fonts })).sha256).toBe(alone.sha256);
     });
   }
+});
+
+describe('a table refused when it is read outside a render', () => {
+  it('is refused to whoever reads it, and again by the next render', async () => {
+    const data = withTable(loadFont('Inter-Regular.ttf'), 'GPOS', gposOfManyReads(40, 1_000));
+    const font: FontInput = { family: 'Inter', weight: 400, style: 'normal', data };
+    const book = new FontBook([font], { memory: fontMemory });
+    const outside = book.face('Inter', 400, false)._font as unknown as { directory: { tables: Record<string, unknown> }; _decodeTable: (table: unknown) => unknown };
+    // The refusal reaches whoever reads the table, and nothing is kept of it as an answer.
+    const read = (): unknown => outside._decodeTable(outside.directory.tables.GPOS);
+    expect(read).toThrow(RenderError);
+    expect(read).toThrow('its tables refer to the same data too often');
+    const document: DocumentNode = {
+      meta: { title: 'Note', author: 'Example Garden Supply', lang: 'en', creationDate: '2026-12-01' },
+      page: { width: 420, height: 595, margins: { top: 40, right: 40, bottom: 40, left: 40 } },
+      style: { font: 'Inter', size: 10 },
+      content: [paragraph(['Seeds and bulbs.'])],
+    };
+    const error = await render(document, { fonts: [font] }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(RenderError);
+    expect((error as RenderError).message).toContain('its tables refer to the same data too often');
+  });
 });
