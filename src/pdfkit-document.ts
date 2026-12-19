@@ -14,6 +14,9 @@
 //   deflated again whatever `compress` says: those three methods of the image are replaced on the image.
 //   Such pixels can be many megabytes, so they are deflated in pieces with the render's checkpoint
 //   between them (see `deflatePieces`), and a time limit or an abort stops the embedding within a piece.
+//   What they compressed can be read back once the image is embedded (`takeCompressedPixels`), and given to an
+//   image of the same file in a later document instead (`useCompressedPixels`), which then neither decodes
+//   nor compresses its pixels.
 // The bytes are those pdfkit 0.21.0 writes with the zlib of official Node.js builds.
 
 import PDFDocument from 'pdfkit';
@@ -69,6 +72,36 @@ function deflateOnFinalize(ref: PDFReference): void {
   };
 }
 
+/** The pixels each image compressed while it was embedded, colour and alpha, as `deflatePixels` made them. */
+const compressed = new WeakMap<object, { colour?: Uint8Array; alpha?: Uint8Array }>();
+
+/**
+ * What `image` compressed of its pixels while it was embedded: its colour, when it decoded and compressed it, and
+ * its alpha, when it has transparency; nothing of an image embedded as its file is. Given once: the image holds
+ * nothing of it after.
+ */
+export function takeCompressedPixels(image: PDFImage): { colour?: Uint8Array; alpha?: Uint8Array } {
+  const pixels = compressed.get(image) ?? {};
+  compressed.delete(image);
+  return pixels;
+}
+
+/**
+ * Makes a PNG image, opened and not yet embedded, take `pixels` as what it would compress of its pixels:
+ * what `takeCompressedPixels` gave for an image of the same file. The image is then embedded with the same bytes,
+ * without decoding or compressing anything.
+ */
+export function useCompressedPixels(image: PDFImage, pixels: { colour?: Uint8Array; alpha?: Uint8Array }): void {
+  const png = image as unknown as PngImage;
+  const take = function (this: PngImage): void {
+    if (pixels.colour) this.imgData = pixels.colour;
+    if (pixels.alpha) this.alphaChannel = pixels.alpha;
+  };
+  png.splitAlphaChannel = take;
+  png.loadIndexedAlphaChannel = take;
+  png.decodeData = take;
+}
+
 /**
  * Makes a PNG image deflate the pixels it decodes with the pinned deflate. The three methods do what
  * pdfkit 0.21.0's `PNGImage` methods of the same names do (MIT License, Copyright (c) 2014 Devon Govett),
@@ -96,6 +129,7 @@ function deflatePixels(image: PngImage, checkpoint: () => void): void {
     }
     this.imgData = deflate(colour);
     this.alphaChannel = deflate(alpha);
+    compressed.set(this, { colour: this.imgData, alpha: this.alphaChannel });
   };
   image.loadIndexedAlphaChannel = function (this: PngImage): void {
     const transparency = this.image.transparency.indexed!;
@@ -103,11 +137,14 @@ function deflatePixels(image: PngImage, checkpoint: () => void): void {
     const alpha = new Uint8Array(this.width * this.height);
     let i = 0;
     for (let j = 0; j < pixels.length; j += 1) alpha[i++] = transparency[pixels[j]!]!;
-    if (this.image.interlaceMethod === 1) this.imgData = deflate(pixels);
+    const interlaced = this.image.interlaceMethod === 1;
+    if (interlaced) this.imgData = deflate(pixels);
     this.alphaChannel = deflate(alpha);
+    compressed.set(this, { ...(interlaced ? { colour: this.imgData! } : {}), alpha: this.alphaChannel });
   };
   image.decodeData = function (this: PngImage): void {
     this.imgData = deflate(this.image.decodePixelsSync());
+    compressed.set(this, { colour: this.imgData });
   };
 }
 

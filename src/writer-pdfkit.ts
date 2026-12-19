@@ -12,7 +12,8 @@ import { sameClip } from './layout/items.ts';
 import type { GroupShape, Item, LaidOut, Paint, PathShape, Shape, TagRef } from './layout/items.ts';
 import { parsePath } from './path.ts';
 import type { PathCommand } from './path.ts';
-import { DeflatingDocument } from './pdfkit-document.ts';
+import { DeflatingDocument, takeCompressedPixels, useCompressedPixels } from './pdfkit-document.ts';
+import type { PictureSession } from './picture-memory.ts';
 import type { NeutralScript } from './text/neutral-script.ts';
 import { FontFeatures } from './text/features.ts';
 import { shapeRun } from './text/shape.ts';
@@ -58,30 +59,45 @@ const readsTyped = (item: Item): item is Extract<Item, { kind: 'text' }> & { tag
 /** A soft hyphen: what a hyphen added at a line break is read as, so that the word is read whole. */
 const SOFT_HYPHEN = '\u00AD';
 
-/** Each distinct PNG once, by content, opened in order of first use: the same bytes are embedded once. */
+/**
+ * Each distinct PNG once, by content, opened in order of first use: the same bytes are embedded once. With a
+ * picture memory, a PNG the render found in it is embedded from the pixels kept, and one it read is kept once
+ * embedded (see `PictureSession`).
+ */
 class Images {
   private readonly opened = new Map<string, PDFImage>();
   /** The SHA-256 of each asset's bytes: every drawing of an asset shares its bytes, which are hashed once. */
   private readonly keys = new WeakMap<Uint8Array, string>();
   private readonly doc: PDFDocument;
+  private readonly pictures: PictureSession | undefined;
 
-  constructor(doc: PDFDocument) {
+  constructor(doc: PDFDocument, pictures?: PictureSession) {
     this.doc = doc;
+    this.pictures = pictures;
   }
 
   draw(item: Extract<Item, { kind: 'png' }>): void {
-    let key = this.keys.get(item.data);
+    const kept = this.pictures?.kept(item.data);
+    let key = kept?.dataKey ?? this.keys.get(item.data);
     if (key === undefined) {
       key = sha256(item.data);
       this.keys.set(item.data, key);
     }
     try {
       let image = this.opened.get(key);
+      const opening = !image;
       if (!image) {
         image = this.doc.openImage(item.data);
+        if (kept) useCompressedPixels(image, kept);
         this.opened.set(key, image);
       }
       this.doc.image(image, item.x, item.y, { width: item.width, height: item.height });
+      if (opening) {
+        // Embedded whole: what it compressed is given away, and kept when the render read the file itself.
+        const pixels = takeCompressedPixels(image);
+        if (kept) this.pictures!.reused();
+        else this.pictures?.embedded(item.data, key, pixels);
+      }
     } catch (error) {
       if (error instanceof RenderError) throw error;
       throw new RenderError('ASSET_INVALID', `asset "${item.asset}": the PNG could not be decoded`, {
@@ -617,6 +633,7 @@ export class PdfkitWriter implements Writer {
   private readonly observe: ((text: string, glyphs: number[], width: number) => void) | undefined;
   private readonly runs: KeptRuns | undefined;
   private readonly features: FontFeatures;
+  private readonly pictures: PictureSession | undefined;
 
   /**
    * `maxGradientStops`, `maxGradients` and `maxPathSegments`: the gradient stops, the gradients and the
@@ -625,7 +642,8 @@ export class PdfkitWriter implements Writer {
    * after every page. `reuseLayouts: false` switches the layout memory off (see `LayoutMemory`), for tests.
    * `runs`: the runs the layout kept for the texts it measured, drawn instead of shaping those texts again (see
    * `LayoutMemory`); the font book of the render that laid the document out. `features`: what that book
-   * found each font to have of the features of the texts.
+   * found each font to have of the features of the texts. `pictures`: the picture memory as the render that read
+   * the assets uses it, when it has one (`rememberPictures`).
    */
   constructor(
     options: {
@@ -638,6 +656,7 @@ export class PdfkitWriter implements Writer {
       observe?: (text: string, glyphs: number[], width: number) => void;
       runs?: KeptRuns;
       features?: FontFeatures;
+      pictures?: PictureSession;
     } = {},
   ) {
     this.maxGradientStops = options.maxGradientStops ?? Infinity;
@@ -648,6 +667,7 @@ export class PdfkitWriter implements Writer {
     this.observe = options.observe;
     this.runs = options.runs;
     this.features = options.features ?? new FontFeatures(options.guard?.checkpoint);
+    this.pictures = options.pictures;
   }
 
   async write(laidOut: LaidOut, meta: WriterMeta): Promise<Uint8Array> {
@@ -736,7 +756,7 @@ export class PdfkitWriter implements Writer {
       else elements.get(tag.parent)!.element.add(element);
     }
 
-    const images = new Images(doc);
+    const images = new Images(doc, this.pictures);
     const layouts = new LayoutMemory({ remember: this.reuseLayouts, runs: this.runs });
     const transparency = new Transparency(doc);
     const budget: DrawingBudget = {
