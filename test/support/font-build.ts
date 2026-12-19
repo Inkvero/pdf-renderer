@@ -124,3 +124,135 @@ export const woff = (font: Uint8Array): Uint8Array => {
 /** The font with its `name` table followed by `extra` bytes, each `fill`, that nothing reads: a larger file. */
 export const withLargerName = (font: Uint8Array, extra: number, fill: number): Uint8Array =>
   withTable(font, 'name', Buffer.concat([tableOf(font, 'name'), Buffer.alloc(extra, fill)]));
+
+/** A lookup of a GSUB table built by `gsubTable`, on one glyph. */
+export type GsubLookup =
+  /** Single substitution: `glyph` becomes `to`. */
+  | { single: { glyph: number; to: number } }
+  /** Multiple substitution: `glyph` becomes the glyphs `into`. */
+  | { multiple: { glyph: number; into: readonly number[] } }
+  /** Chaining context (format 3): at `glyph`, with nothing before or after it, apply lookup `call` to it. */
+  | { chain: { glyph: number; call: number } };
+
+/** Big-endian bytes, with offsets written once their target is known. */
+class Bytes {
+  readonly out: number[] = [];
+  get at(): number {
+    return this.out.length;
+  }
+  u16(...values: number[]): void {
+    for (const value of values) this.out.push((value >> 8) & 0xff, value & 0xff);
+  }
+  tag(value: string): void {
+    for (let i = 0; i < 4; i += 1) this.out.push(value.charCodeAt(i));
+  }
+  /** Two bytes for an offset from `from`, written by the function returned, at the place it is called. */
+  later(from: number): () => void {
+    const place = this.at;
+    this.u16(0);
+    return () => {
+      const value = this.at - from;
+      this.out[place] = (value >> 8) & 0xff;
+      this.out[place + 1] = value & 0xff;
+    };
+  }
+}
+
+/** A coverage of format 1 of one glyph. */
+const coverageOf = (w: Bytes, glyph: number): void => w.u16(1, 1, glyph);
+
+/**
+ * A GSUB table with the scripts `DFLT` and `latn`, whose default language systems have one feature, `feature`, applying
+ * lookup 0; the other lookups are applied only where a chaining context calls them.
+ */
+export const gsubTable = (lookups: readonly GsubLookup[], feature = 'ccmp'): Uint8Array => {
+  const w = new Bytes();
+  w.u16(1, 0);
+  const scriptList = w.later(0);
+  const featureList = w.later(0);
+  const lookupList = w.later(0);
+  scriptList();
+  const scripts = w.at;
+  w.u16(2);
+  const records = ['DFLT', 'latn'].map((tag) => {
+    w.tag(tag);
+    return w.later(scripts);
+  });
+  for (const record of records) {
+    record();
+    const script = w.at;
+    const langSys = w.later(script);
+    w.u16(0);
+    langSys();
+    w.u16(0, 0xffff, 1, 0);
+  }
+  featureList();
+  const features = w.at;
+  w.u16(1);
+  w.tag(feature);
+  const featureTable = w.later(features);
+  featureTable();
+  w.u16(0, 1, 0);
+  lookupList();
+  const list = w.at;
+  w.u16(lookups.length);
+  const offsets = lookups.map(() => w.later(list));
+  lookups.forEach((lookup, i) => {
+    offsets[i]!();
+    const start = w.at;
+    w.u16('single' in lookup ? 1 : 'multiple' in lookup ? 2 : 6, 0, 1);
+    const subtable = w.later(start);
+    subtable();
+    const at = w.at;
+    if ('single' in lookup) {
+      w.u16(2);
+      const coverage = w.later(at);
+      w.u16(1, lookup.single.to);
+      coverage();
+      coverageOf(w, lookup.single.glyph);
+    } else if ('multiple' in lookup) {
+      w.u16(1);
+      const coverage = w.later(at);
+      w.u16(1);
+      const sequence = w.later(at);
+      coverage();
+      coverageOf(w, lookup.multiple.glyph);
+      sequence();
+      w.u16(lookup.multiple.into.length, ...lookup.multiple.into);
+    } else {
+      w.u16(3, 0, 1);
+      const coverage = w.later(at);
+      w.u16(0, 1, 0, lookup.chain.call);
+      coverage();
+      coverageOf(w, lookup.chain.glyph);
+    }
+  });
+  return new Uint8Array(w.out);
+};
+
+/**
+ * A GPOS table whose reading takes about `references` x `size` reads of numbers, for the bound on the reads of a
+ * table (8 times its length and 4,096): over it for many references, within it for one.
+ */
+export const gposOfManyReads = (references: number, size: number): Uint8Array => {
+  const scriptLength = 4 + 6 * references;
+  const shared = Buffer.alloc(6 + 2 * size);
+  shared.writeUInt16BE(0xffff, 2);
+  shared.writeUInt16BE(size, 4);
+  const script = Buffer.alloc(scriptLength);
+  script.writeUInt16BE(references, 2);
+  for (let i = 0; i < references; i += 1) {
+    script.write(`L${String(i % 1000).padStart(3, '0')}`, 4 + 6 * i, 'latin1');
+    script.writeUInt16BE(scriptLength, 8 + 6 * i);
+  }
+  // The header and the lists.
+  const head = Buffer.alloc(22);
+  head.writeUInt32BE(0x00010000, 0);
+  head.writeUInt16BE(14, 4);
+  head.writeUInt16BE(10, 6);
+  head.writeUInt16BE(12, 8);
+  head.writeUInt16BE(1, 14);
+  head.write('latn', 16, 'latin1');
+  head.writeUInt16BE(8, 20);
+  return new Uint8Array(Buffer.concat([head, script, shared]));
+};
