@@ -235,6 +235,8 @@ function makeCountedMethods(meter: LayoutMeter, gpos: boolean, GlyphInfo: GlyphI
   // `sequence.length` steps, each walking forward, so the sum of its walks is the distance from where the first step
   // starts to where the last ends. All of it is at most the run.
   function match(this: Processor, sequenceIndex: number, sequence: ArrayLike<unknown>, fn: (item: unknown, glyph: GlyphInfo) => unknown, matched?: number[]): unknown {
+    // The first walk is as long as the table says (a backtrack's length, at most); it is checked before it is made.
+    before(Math.abs(sequenceIndex) || 0);
     let pos = this.glyphIterator.index;
     let glyph: GlyphInfo | null | undefined = this.glyphIterator.increment(sequenceIndex);
     const start = this.glyphIterator.index;

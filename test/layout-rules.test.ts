@@ -101,4 +101,19 @@ describe('a lookup try as large as its tables allow', () => {
       checked.mockRestore();
     }
   });
+
+  it('is checked before the walk back over a reverse chaining backtrack as long as its tables allow', () => {
+    // A reverse chaining lookup whose backtrack has as many entries as offsets to one shared coverage can reach.
+    const longest = 32_761;
+    const font = withTable(INTER, 'GSUB', gsubTable([{ reverse: { glyph: A, to: B, backtrack: longest } }]));
+    const checked = vi.spyOn(ShapingMeter.prototype, 'ahead');
+    try {
+      expect(measured(font, 'aaaa')).toBe(measured(INTER, 'aaaa'));
+      const widths = checked.mock.calls.map(([width]) => width);
+      expect(widths.length).toBeGreaterThanOrEqual(4);
+      expect(widths.every((width) => width === longest && width > PIECE_STEPS)).toBe(true);
+    } finally {
+      checked.mockRestore();
+    }
+  });
 });

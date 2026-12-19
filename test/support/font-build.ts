@@ -137,7 +137,12 @@ export type GsubLookup =
    * Ligature substitution: at `glyph`, `count` ligatures, each of `glyph` followed by `components`, made into `glyph`;
    * with `ignoreMarks`, the lookup ignores marks.
    */
-  | { ligatures: { glyph: number; count: number; components: readonly number[]; ignoreMarks?: boolean } };
+  | { ligatures: { glyph: number; count: number; components: readonly number[]; ignoreMarks?: boolean } }
+  /**
+   * Reverse chaining single substitution: `glyph` becomes `to` where `backtrack` glyphs before it are each `glyph`; every
+   * coverage is one, written once after the subtable.
+   */
+  | { reverse: { glyph: number; to: number; backtrack: number } };
 
 /** Big-endian bytes, with offsets written once their target is known. */
 class Bytes {
@@ -209,7 +214,7 @@ export const gsubTable = (lookups: readonly GsubLookup[], feature = 'ccmp'): Uin
   lookups.forEach((lookup, i) => {
     offsets[i]!();
     const start = w.at;
-    const type = 'single' in lookup ? 1 : 'multiple' in lookup ? 2 : 'ligatures' in lookup ? 4 : 6;
+    const type = 'single' in lookup ? 1 : 'multiple' in lookup ? 2 : 'ligatures' in lookup ? 4 : 'reverse' in lookup ? 8 : 6;
     w.u16(type, 'ligatures' in lookup && lookup.ligatures.ignoreMarks ? 0x0008 : 0, 1);
     const subtable = w.later(start);
     subtable();
@@ -241,6 +246,15 @@ export const gsubTable = (lookups: readonly GsubLookup[], feature = 'ccmp'): Uin
       w.u16(count);
       for (let i = 0; i < count; i += 1) w.u16(offset);
       w.u16(glyph, components.length + 1, ...components);
+    } else if ('reverse' in lookup) {
+      const { glyph, to, backtrack } = lookup.reverse;
+      // The coverage follows the offsets, so every offset to it must fit in 16 bits.
+      const offset = 12 + 2 * backtrack;
+      if (offset > 0xffff) throw new RangeError('backtrack too long for one shared coverage');
+      w.u16(1, offset, backtrack);
+      for (let i = 0; i < backtrack; i += 1) w.u16(offset);
+      w.u16(0, 1, to);
+      coverageOf(w, glyph);
     } else if ('multiple' in lookup) {
       w.u16(1);
       const coverage = w.later(at);
