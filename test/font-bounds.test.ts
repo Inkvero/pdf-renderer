@@ -96,11 +96,11 @@ describe('the reads of a table', () => {
 });
 
 describe('the layout of a run of text', () => {
-  const run = (characters: number): { meter: ShapingMeter; session: FontSession; clock: number[] } => {
+  const run = (characters: number): { meter: ShapingMeter; session: FontSession; clock: number[]; owner: FontOwner } => {
     const { session, owner, clock } = opened();
     const meter = new ShapingMeter(session);
     session.enter(() => meter.begin(owner, characters, 0));
-    return { meter, session, clock };
+    return { meter, session, clock, owner };
   };
 
   it('nests lists of lookups 16 deep, and no deeper', () => {
@@ -146,19 +146,40 @@ describe('the layout of a run of text', () => {
   });
 
   it('reads the clock at least every 262,144 counted steps, across the runs of a render', () => {
-    const { meter, session, clock } = run(1_000);
+    const { meter, session, clock, owner } = run(1_000);
     const at: number[] = [];
     let steps = 0;
     session.enter(() => {
-      for (let piece = 0; piece < 4_000; piece += 1) {
-        const before = clock.length;
-        meter.add(1_000);
-        steps += 1_000;
-        if (clock.length > before) at.push(steps);
+      // Ten runs of 150,000 steps each, none of which alone reaches the clock's interval.
+      for (let next = 0; next < 10; next += 1) {
+        if (next > 0) meter.begin(owner, 1_000, 0);
+        steps += meter.steps;
+        for (let piece = 0; piece < 150; piece += 1) {
+          const before = clock.length;
+          meter.add(1_000);
+          steps += 1_000;
+          if (clock.length > before) at.push(steps);
+        }
       }
     });
-    expect(at.length).toBeGreaterThanOrEqual(15);
+    expect(at.length).toBeGreaterThanOrEqual(5);
     for (let i = 1; i < at.length; i += 1) expect(at[i]! - at[i - 1]!).toBeLessThanOrEqual(CAPS.clockSteps + 1_000);
+  });
+
+  it('checks a piece whose size the tables give before it runs, against the bound and the clock, without counting it', () => {
+    const { meter, session, clock } = run(10);
+    session.enter(() => meter.add(meter.mostSteps - 10_000 - meter.steps));
+    const steps = meter.steps;
+    const read = clock.length;
+    session.enter(() => meter.ahead(10_000));
+    expect(meter.steps).toBe(steps);
+    expect(errorOf(() => session.enter(() => meter.ahead(10_001))).message).toContain('take too much work');
+    // The clock is read before a piece within which it would be due.
+    const fresh = run(10);
+    const reads = fresh.clock.length;
+    fresh.session.enter(() => fresh.meter.ahead(CAPS.clockSteps));
+    expect(fresh.clock.length).toBe(reads + 1);
+    expect(clock.length).toBeGreaterThanOrEqual(read);
   });
 
   it('stops a run when the clock says so', () => {
