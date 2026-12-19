@@ -37,12 +37,17 @@ const viewOf = (data: Uint8Array): DataView => new DataView(data.buffer, data.by
 const tagAt = (data: Uint8Array, at: number): string => String.fromCharCode(data[at]!, data[at + 1]!, data[at + 2]!, data[at + 3]!);
 
 /** The entries of a directory whose tags are unique: of all, not only of the kept ones. */
-function checkTags(entries: readonly { tag: string }[]): void {
+function checkTags(entries: readonly { tag: string; length: number }[]): void {
   const tags = new Set(entries.map((entry) => entry.tag));
   if (tags.size !== entries.length) refuse('a table is listed twice');
   if (tags.has('fvar')) refuse('variable font');
   if (tags.has('CFF2')) refuse('the outlines are in a form that is not read (CFF2)');
+  // An empty table counts as absent, as everywhere.
+  if (entries.some((entry) => entry.tag === 'COLR' && entry.length > 0)) refuse(COLOUR_REFUSED);
 }
+
+/** Why a font with colour glyphs (a `COLR` table) is refused: it would be drawn without them. */
+export const COLOUR_REFUSED = 'colour fonts (COLR) are not supported; pass a font whose glyphs are outlines';
 
 function countOf(count: number): number {
   if (count > CAPS.tables) refuse(`more than ${CAPS.tables} tables`);

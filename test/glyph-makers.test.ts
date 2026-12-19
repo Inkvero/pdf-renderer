@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import PDFDocument from 'pdfkit';
 import { FontBook, fontMemory, textMemory } from '../src/fonts.ts';
 import type { Face, FontInput } from '../src/fonts.ts';
+import { COLOUR_REFUSED } from '../src/font-file.ts';
 import { madeByGuard } from '../src/font-guard.ts';
 import { RenderError, clearMemory, paragraph, render } from '../src/index.ts';
 import type { DocumentNode, RenderOptions } from '../src/index.ts';
@@ -212,8 +213,8 @@ describe('a glyph that fails its check', () => {
     }
   });
 
-  it('refuses the font whatever colour or bitmap tables it has, which are left out', async () => {
-    const coloured = withTables(INTER, { sbix: zeros(8), COLR: zeros(14), CPAL: zeros(12) });
+  it('refuses the font whatever bitmap or palette tables it has, which are left out', async () => {
+    const coloured = withTables(INTER, { sbix: zeros(8), CPAL: zeros(12) });
     const made = watchFaces();
     await render(document(TEXT), { fonts: inter(coloured) });
     made.delete(undefined);
@@ -225,5 +226,13 @@ describe('a glyph that fails its check', () => {
     expect(unchecked(made)).toEqual([]);
     const error = await refusal(withMissingPart(coloured, glyphOf(INTER, 0x65)), 'seeds');
     expect(error.code).toBe('DOCUMENT_INVALID');
+  });
+
+  it('refuses a colour font (COLR) with a reason, and draws the same font without its colour glyphs', async () => {
+    const error = await refusal(withTables(INTER, { COLR: zeros(14), CPAL: zeros(12) }), TEXT);
+    expect(error.code).toBe('DOCUMENT_INVALID');
+    expect(error.message).toContain(COLOUR_REFUSED);
+    const { pageCount } = await render(document(TEXT), { fonts: inter(withTables(INTER, { CPAL: zeros(12) })) });
+    expect(pageCount).toBe(1);
   });
 });

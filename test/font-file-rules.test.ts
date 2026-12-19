@@ -6,7 +6,7 @@
 // unpacked size of a WOFF file. The files are built here from the repository's Inter.
 
 import { describe, expect, it } from 'vitest';
-import { FontRefusal, readContainer, WOFF2_REFUSED } from '../src/font-file.ts';
+import { COLOUR_REFUSED, FontRefusal, readContainer, WOFF2_REFUSED } from '../src/font-file.ts';
 import { RenderError, paragraph, render } from '../src/index.ts';
 import type { DocumentNode, FontInput } from '../src/index.ts';
 import { glyphCount, glyphOffsets, withTables, woff, zeros } from './support/font-build.ts';
@@ -98,8 +98,15 @@ describe('the table directory', () => {
   });
 
   it('keeps the tables a render reads and leaves the others out', () => {
-    const kept = read(withTables(INTER, { zzzz: zeros(8), sbix: zeros(8), COLR: zeros(8), CPAL: zeros(8) })) as string[];
+    const kept = read(withTables(INTER, { zzzz: zeros(8), sbix: zeros(8), CPAL: zeros(8), COLR: zeros(0) })) as string[];
     expect(kept.filter((tag) => ['zzzz', 'sbix', 'COLR', 'CPAL'].includes(tag))).toEqual([]);
+  });
+
+  it('has no colour glyphs (COLR): a colour font is refused, in a WOFF file too', () => {
+    const coloured = withTables(INTER, { COLR: zeros(14), CPAL: zeros(12) });
+    expect(refused(coloured)).toBe(COLOUR_REFUSED);
+    expect(refused(woff(coloured))).toBe(COLOUR_REFUSED);
+    expect(read(withTables(INTER, { CPAL: zeros(12) }))).toContain('glyf');
   });
 
   it('has outlines in one form that is read', () => {
