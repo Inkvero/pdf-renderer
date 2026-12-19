@@ -163,8 +163,10 @@ export class ShapingMeter {
   first: number | undefined;
   /** The distances of marks to what they are placed on, so far in the run. */
   distances = 0;
-  /** Steps until the clock is read. */
-  #untilClock: number = CAPS.clockSteps;
+  /** The steps of the run at which the clock is read next. */
+  #clockAt: number = CAPS.clockSteps;
+  /** The steps of the run past which `add` looks at the clock and the bound: the nearer of the two. */
+  #next: number = CAPS.clockSteps;
   /** Whether a bound refuses the run that passes it. */
   #enforce = false;
 
@@ -175,6 +177,8 @@ export class ShapingMeter {
   /** Starts counting a run of `characters` laid out with the font of `owner`, whose glyph class tables have `ranges`. */
   begin(owner: FontOwner | undefined, characters: number, ranges: number): void {
     this.owner = owner;
+    // What is left until the clock, carried from the run before.
+    this.#clockAt -= this.steps;
     this.steps = 0;
     this.nesting = 0;
     this.distances = 0;
@@ -184,6 +188,7 @@ export class ShapingMeter {
     this.roughly = this.mostSteps / 4;
     this.mostGlyphs = Math.min(CAPS.runGlyphsPerCharacter * characters + CAPS.runGlyphsBase, Math.max(CAPS.runGlyphs, characters));
     this.#enforce = ENFORCE_LAYOUT && enforced();
+    this.#next = this.#enforce ? Math.min(this.#clockAt, this.mostSteps) : this.#clockAt;
     // oxlint-disable-next-line no-this-alias -- the meter of the run being laid out, for the counts of the fallback
     running = this;
     // Each character is looked up among the classes when its glyph is set up.
@@ -204,20 +209,25 @@ export class ShapingMeter {
 
   /** Counts `steps` about to be done (or, where they are known only then, just done), and reads the clock when it is time. */
   add(steps: number): void {
-    this.steps += steps;
-    if ((this.#untilClock -= steps) < 0) this.#clock();
-    if (this.steps > this.mostSteps && this.#enforce) this.refuse(TOO_MUCH);
+    // One comparison: with the nearer of the clock and the bound (`#next`), each looked at in `#due`.
+    if ((this.steps += steps) > this.#next) this.#due();
   }
 
   /** Reads the clock without counting a step: for work on the font's tables rather than on the run. */
   tick(steps: number): void {
-    if ((this.#untilClock -= steps) < 0) this.#clock();
+    this.#clockAt -= steps;
+    if (this.#clockAt < this.#next) this.#next = this.#clockAt;
+    if (this.steps > this.#next) this.#due();
   }
 
-  #clock(): void {
-    this.#untilClock = CAPS.clockSteps;
-    this.session.ticks = -1;
-    this.session.attend(this.owner);
+  #due(): void {
+    if (this.steps > this.mostSteps && this.#enforce) this.refuse(TOO_MUCH);
+    if (this.steps > this.#clockAt) {
+      this.#clockAt = this.steps + CAPS.clockSteps;
+      this.session.ticks = -1;
+      this.session.attend(this.owner);
+    }
+    this.#next = this.#enforce && this.steps <= this.mostSteps ? Math.min(this.#clockAt, this.mostSteps) : this.#clockAt;
   }
 
   /** Begins a list of lookups that another one calls. */

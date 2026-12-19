@@ -88,13 +88,22 @@ interface Processor {
   getAnchor(anchor: Table): { x: number; y: number };
 }
 
+const markCoverages = new WeakMap<object, WeakMap<Lookup, Table | null>>();
+
 /**
  * Counts the glyphs of a set of marks before fontkit's `getMarkFilteringSet` makes it (once a processor, as fontkit
  * keeps it): the width of its coverage, read without making anything. fontkit's own function makes it after.
  */
 export function countMarkSet(processor: Processor, lookup: Lookup, meter: LayoutMeter): void {
-  if (!lookup?.flags?.flags?.useMarkFilteringSet) return;
-  const coverage: Table = processor.font?.GDEF?.markGlyphSetsDef?.coverage?.[lookup.markFilteringSet as number];
+  if (!lookup?.flags?.flags?.useMarkFilteringSet || typeof processor.font !== 'object' || processor.font === null) return;
+  // The coverage a lookup names, found once a font object: both are read once and do not change.
+  let byLookup = markCoverages.get(processor.font);
+  if (byLookup === undefined) markCoverages.set(processor.font, (byLookup = new WeakMap()));
+  let coverage: Table | null | undefined = byLookup.get(lookup);
+  if (coverage === undefined) {
+    coverage = processor.font?.GDEF?.markGlyphSetsDef?.coverage?.[lookup.markFilteringSet as number] ?? null;
+    byLookup.set(lookup, coverage);
+  }
   if (!coverage || processor._coverageSetCache?.has(coverage)) return;
   let width = 0;
   if (Array.isArray(coverage.glyphs)) width = coverage.glyphs.length;

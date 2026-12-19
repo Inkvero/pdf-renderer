@@ -27,6 +27,8 @@ interface Inside extends Font {
 /** What records a call of `getGlyph` on a font object for the text memory, by the font object (`recordGlyphs`). */
 type Recorder = (glyph: number, characters: readonly number[] | undefined) => void;
 const recorders = new WeakMap<object, Recorder>();
+/** Whether any font object has had a recorder: until then the guard's `getGlyph` does not look for one. */
+let recording = false;
 /** The `getGlyph` functions the guard installed: the only own `getGlyph` the text memory accepts (`recordGlyphs`). */
 const guardedGetGlyph = new WeakSet<object>();
 /** Glyph objects already counted for the render that made them. */
@@ -45,6 +47,7 @@ export function recordGlyphs(font: Font, record: Recorder): boolean {
   const own = Object.getOwnPropertyDescriptor(font, 'getGlyph')?.value as unknown;
   if (typeof own !== 'function' || !guardedGetGlyph.has(own)) return false;
   recorders.set(font, record);
+  recording = true;
   return true;
 }
 
@@ -112,7 +115,7 @@ export function guardFont(font: Font, owner: FontOwner, meterLayout: (font: Font
       if (typeof found === 'string') now.refuse(owner, found);
       if (small) sound[id] = found as number;
     }
-    recorders.get(this)?.(id, characters);
+    if (recording) recorders.get(this)?.(id, characters);
     const glyph = library.getGlyph.call(this, id, characters) as Glyph | null;
     if (glyph !== null && !(small && charged[id] === glyph) && !seen.has(glyph)) {
       if (small) charged[id] = glyph;
