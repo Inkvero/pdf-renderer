@@ -192,7 +192,7 @@ describe('the bound of the font memory', () => {
     expect(none.size).toBe(0);
   });
 
-  it('keeps fonts of no other format than plain TrueType and OpenType, and nothing that was refused', () => {
+  it('keeps no variable font and nothing that is not a font', () => {
     const memory = new FontMemory();
     expect(() => memory.open(input('InterVariable.ttf'))).toThrow(RenderError);
     expect(() => memory.open({ ...input('Inter-Regular.ttf'), data: new Uint8Array(4_000).fill(7) })).toThrow(RenderError);
