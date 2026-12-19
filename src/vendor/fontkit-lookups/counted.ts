@@ -138,13 +138,34 @@ export function countedMethods(
   return methods;
 }
 
+/** Steps summed within a lookup try before they are counted (see `makeCountedMethods`). */
+export const PIECE_STEPS = 4096;
+
 type CountedMethods = Pick<Processor, 'applyLookup' | 'applyLookupList' | 'coverageIndex' | 'match'>;
 const made = new WeakMap<LayoutMeter, Map<GlyphInfoClass | 'GPOS', CountedMethods>>();
 
 function makeCountedMethods(meter: LayoutMeter, gpos: boolean, GlyphInfo: GlyphInfoClass): CountedMethods {
+  // The steps of the lookup being tried, summed and given to the meter in one count once the try ends, or as soon as
+  // the sum passes `PIECE_STEPS`: a piece of more steps than that is counted and checked at once, before the work it
+  // counts where that work comes after it. Outside a try, each count goes to the meter as it comes. Before anything
+  // else the meter checks (glyphs, mark sets and distances, nesting), the sum so far is counted, so that the bounds
+  // are checked in the same order.
+  let pending = 0;
+  let depth = 0;
+  const flush = (): void => {
+    if (pending !== 0) {
+      const steps = pending;
+      pending = 0;
+      meter.add(steps);
+    }
+  };
+  const add = (steps: number): void => {
+    pending += steps;
+    if (pending > PIECE_STEPS || depth === 0) flush();
+  };
   // A walk of the iterator from `from` to where it is now, counted once it is done: it is at most the run.
   const walked = (iterator: Iterator, from: number): void => {
-    meter.add(Math.abs(iterator.index - from) || 0);
+    add(Math.abs(iterator.index - from) || 0);
   };
 
   // fontkit 3.0.0's `OTProcessor.coverageIndex`, counting the glyphs or ranges looked through.
@@ -153,7 +174,7 @@ function makeCountedMethods(meter: LayoutMeter, gpos: boolean, GlyphInfo: GlyphI
     switch (coverage.version) {
       case 1: {
         const index = coverage.glyphs.indexOf(glyph);
-        meter.add(index === -1 ? 1 + coverage.glyphs.length : 1 + index);
+        add(index === -1 ? 1 + coverage.glyphs.length : 1 + index);
         return index;
       }
       case 2: {
@@ -161,11 +182,11 @@ function makeCountedMethods(meter: LayoutMeter, gpos: boolean, GlyphInfo: GlyphI
         for (let range of coverage.rangeRecords) {
           looked += 1;
           if (range.start <= glyph && glyph <= range.end) {
-            meter.add(looked);
+            add(looked);
             return range.startCoverageIndex + glyph - range.start;
           }
         }
-        meter.add(looked);
+        add(looked);
       }
     }
     return -1;
@@ -187,7 +208,7 @@ function makeCountedMethods(meter: LayoutMeter, gpos: boolean, GlyphInfo: GlyphI
       glyph = this.glyphIterator.next();
     }
     walks += Math.abs(this.glyphIterator.index - start) || 0;
-    meter.add(walks);
+    add(walks);
     this.glyphIterator.index = pos;
     if (idx < sequence.length) return false;
     return matched || true;
@@ -195,11 +216,12 @@ function makeCountedMethods(meter: LayoutMeter, gpos: boolean, GlyphInfo: GlyphI
 
   // fontkit 3.0.0's `OTProcessor.applyLookupList`, counting the nesting, the walks and the subtables tried.
   function applyLookupList(this: Processor, lookupRecords: Iterable<{ sequenceIndex: number; lookupListIndex: number }>, inputLength: number): boolean {
+    flush();
     meter.enter();
     let options = this.glyphIterator.options;
     let markFilteringSet = this.glyphIterator.markFilteringSet;
     let glyphIndex = this.glyphIterator.index;
-    meter.add(1 + (Math.abs(inputLength - 1) || 0));
+    add(1 + (Math.abs(inputLength - 1) || 0));
     // `peekIndex`, inline: the same walk, counted.
     this.glyphIterator.increment(inputLength - 1);
     walked(this.glyphIterator, glyphIndex + inputLength - 1);
@@ -207,21 +229,23 @@ function makeCountedMethods(meter: LayoutMeter, gpos: boolean, GlyphInfo: GlyphI
     this.glyphIterator.index = glyphIndex;
     for (let lookupRecord of lookupRecords) {
       this.glyphIterator.reset(options, glyphIndex, markFilteringSet);
-      meter.add(1 + (Math.abs(lookupRecord.sequenceIndex) || 0));
+      add(1 + (Math.abs(lookupRecord.sequenceIndex) || 0));
       this.glyphIterator.increment(lookupRecord.sequenceIndex);
       walked(this.glyphIterator, glyphIndex + lookupRecord.sequenceIndex);
       let index = this.glyphIterator.index;
       let lookup = this.table.lookupList.get(lookupRecord.lookupListIndex);
+      flush();
       countMarkSet(this, lookup, meter);
       this.glyphIterator.reset(lookup.flags, index, this.getMarkFilteringSet(lookup));
       let length = this.glyphs.length;
       for (let table of lookup.subTables) {
-        meter.add(1);
+        add(1);
         if (this.applyLookup(lookup.lookupType, table)) break;
       }
       end = Math.max(end + this.glyphs.length - length, index);
     }
     this.glyphIterator.reset(options, end - 1, markFilteringSet);
+    flush();
     meter.leave();
     return true;
   }
@@ -233,7 +257,7 @@ function makeCountedMethods(meter: LayoutMeter, gpos: boolean, GlyphInfo: GlyphI
         let index = this.coverageIndex(table.coverage);
         if (index === -1) return false;
         let glyph = this.glyphIterator.cur;
-        meter.add(meter.ranges);
+        add(meter.ranges);
         switch (table.version) {
           case 1:
             glyph.id = (glyph.id + table.deltaGlyphID) & 65535;
@@ -248,13 +272,14 @@ function makeCountedMethods(meter: LayoutMeter, gpos: boolean, GlyphInfo: GlyphI
         if (index !== -1) {
           let sequence = table.sequences.get(index);
           if (sequence.length === 0) {
-            meter.add(1 + this.glyphs.length);
+            add(1 + this.glyphs.length);
             this.glyphs.splice(this.glyphIterator.index, 1);
             this.glyphIterator.index--;
             return true;
           }
+          flush();
           meter.glyphs(this.glyphs.length + sequence.length - 1);
-          meter.add(this.glyphs.length + sequence.length * (1 + meter.ranges));
+          add(this.glyphs.length + sequence.length * (1 + meter.ranges));
           this.glyphIterator.cur.id = sequence[0];
           this.glyphIterator.cur.ligatureComponent = 0;
           let features = this.glyphIterator.cur.features;
@@ -281,7 +306,7 @@ function makeCountedMethods(meter: LayoutMeter, gpos: boolean, GlyphInfo: GlyphI
           let userIndex = Number.isInteger(alt) && (alt as number) > 0 ? (alt as number) - 1 : 0;
           let alternates = table.alternateSet.get(index);
           if (userIndex >= alternates.length) userIndex = 0;
-          meter.add(meter.ranges);
+          add(meter.ranges);
           this.glyphIterator.cur.id = alternates[userIndex];
           return true;
         }
@@ -292,7 +317,7 @@ function makeCountedMethods(meter: LayoutMeter, gpos: boolean, GlyphInfo: GlyphI
         if (index === -1) return false;
         const ligatures = table.ligatureSets.get(index);
         // One step a ligature of the set, counted for the whole set before it is tried.
-        meter.add(ligatures?.length ?? 0);
+        add(ligatures?.length ?? 0);
         for (let ligature of ligatures) {
           let matched = this.sequenceMatchIndices(1, ligature.components);
           if (!matched) continue;
@@ -301,7 +326,7 @@ function makeCountedMethods(meter: LayoutMeter, gpos: boolean, GlyphInfo: GlyphI
           for (let index of matched) characters.push(...this.glyphs[index]!.codePoints);
           // The ligature made, the glyphs up to its last part gone through, those after it with the same ligature,
           // and each part taken out of the run.
-          meter.add(characters.length + meter.ranges + (1 + matched.length) * this.glyphs.length);
+          add(characters.length + meter.ranges + (1 + matched.length) * this.glyphs.length);
           let ligatureGlyph = new GlyphInfo(this.font, ligature.glyph, characters, curGlyph.features);
           ligatureGlyph.shaperInfo = curGlyph.shaperInfo;
           ligatureGlyph.isLigated = true;
@@ -344,13 +369,13 @@ function makeCountedMethods(meter: LayoutMeter, gpos: boolean, GlyphInfo: GlyphI
       case 6:
         return this.applyChainingContext(table);
       case 7:
-        meter.add(1);
+        add(1);
         return this.applyLookup(table.lookupType, table.extension);
       case 8: {
         let index = this.coverageIndex(table.coverage);
         if (index === -1) return false;
         if (this.coverageSequenceMatches(-table.backtrackGlyphCount, table.backtrackCoverage) && this.coverageSequenceMatches(1, table.lookaheadCoverage)) {
-          meter.add(meter.ranges);
+          add(meter.ranges);
           this.glyphIterator.cur.id = table.substitute.get(index);
           return true;
         }
@@ -435,13 +460,13 @@ function makeCountedMethods(meter: LayoutMeter, gpos: boolean, GlyphInfo: GlyphI
             for (let pair of set) {
               looked += 1;
               if (pair.secondGlyph === nextGlyph.id) {
-                meter.add(looked);
+                add(looked);
                 this.applyPositionValue(0, pair.value1);
                 this.applyPositionValue(1, pair.value2);
                 return true;
               }
             }
-            meter.add(looked);
+            add(looked);
             return false;
           case 2:
             let class1 = this.getClassID(this.glyphIterator.cur.id, table.classDef1);
@@ -462,12 +487,13 @@ function makeCountedMethods(meter: LayoutMeter, gpos: boolean, GlyphInfo: GlyphI
         if (markIndex === -1) return false;
         let baseGlyphIndex = this.glyphIterator.index;
         while (--baseGlyphIndex >= 0 && (this.glyphs[baseGlyphIndex]!.isMark || this.glyphs[baseGlyphIndex]!.ligatureComponent! > 0));
-        meter.add(this.glyphIterator.index - baseGlyphIndex);
+        add(this.glyphIterator.index - baseGlyphIndex);
         if (baseGlyphIndex < 0) return false;
         let baseIndex = this.coverageIndex(table.baseCoverage, this.glyphs[baseGlyphIndex]!.id);
         if (baseIndex === -1) return false;
         let markRecord = table.markArray[markIndex];
         let baseAnchor = table.baseArray[baseIndex][markRecord.class];
+        flush();
         meter.markDistance(this.glyphIterator.index - baseGlyphIndex);
         this.applyAnchor(markRecord, baseAnchor, baseGlyphIndex);
         return true;
@@ -477,7 +503,7 @@ function makeCountedMethods(meter: LayoutMeter, gpos: boolean, GlyphInfo: GlyphI
         if (markIndex === -1) return false;
         let baseGlyphIndex = this.glyphIterator.index;
         while (--baseGlyphIndex >= 0 && this.glyphs[baseGlyphIndex]!.isMark);
-        meter.add(this.glyphIterator.index - baseGlyphIndex);
+        add(this.glyphIterator.index - baseGlyphIndex);
         if (baseGlyphIndex < 0) return false;
         let ligIndex = this.coverageIndex(table.ligatureCoverage, this.glyphs[baseGlyphIndex]!.id);
         if (ligIndex === -1) return false;
@@ -490,6 +516,7 @@ function makeCountedMethods(meter: LayoutMeter, gpos: boolean, GlyphInfo: GlyphI
             : ligGlyph.codePoints.length - 1;
         let markRecord = table.markArray[markIndex];
         let baseAnchor = ligAttach[compIndex][markRecord.class];
+        flush();
         meter.markDistance(this.glyphIterator.index - baseGlyphIndex);
         this.applyAnchor(markRecord, baseAnchor, baseGlyphIndex);
         return true;
@@ -516,6 +543,7 @@ function makeCountedMethods(meter: LayoutMeter, gpos: boolean, GlyphInfo: GlyphI
         if (mark2Index === -1) return false;
         let markRecord = table.mark1Array[mark1Index];
         let baseAnchor = table.mark2Array[mark2Index][markRecord.class];
+        flush();
         meter.markDistance(this.glyphIterator.index - prevIndex);
         this.applyAnchor(markRecord, baseAnchor, prevIndex);
         return true;
@@ -525,14 +553,32 @@ function makeCountedMethods(meter: LayoutMeter, gpos: boolean, GlyphInfo: GlyphI
       case 8:
         return this.applyChainingContext(table);
       case 9:
-        meter.add(1);
+        add(1);
         return this.applyLookup(table.lookupType, table.extension);
       default:
         throw new Error(`Unsupported GPOS table: ${lookupType}`);
     }
   }
 
-  return { applyLookup: gpos ? applyGpos : applyGsub, applyLookupList, coverageIndex, match };
+  // A try of one lookup: the copied `applyLookup`, its steps counted when it ends. A try that throws counts nothing
+  // more: the run ends there, and the sum is not carried into another.
+  const tryLookup = gpos ? applyGpos : applyGsub;
+  function applyLookup(this: Processor, lookupType: number, table: Table): boolean {
+    depth++;
+    let applied: boolean;
+    try {
+      applied = tryLookup.call(this, lookupType, table);
+    } catch (error) {
+      depth--;
+      pending = 0;
+      throw error;
+    }
+    depth--;
+    flush();
+    return applied;
+  }
+
+  return { applyLookup, applyLookupList, coverageIndex, match };
 }
 
 /**

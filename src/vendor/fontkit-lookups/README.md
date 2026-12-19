@@ -42,7 +42,7 @@ text faster, with exactly the glyphs and positions fontkit gives.
   and the width of a mark filtering set counted before fontkit makes the set.
 - **`OTProcessor.coverageIndex`** and **`OTProcessor.match`**, with the glyphs and ranges each search looks at counted.
 
-The counts go to a meter of the render (`src/text/shaping-meter.ts`), which also ticks the render's clock. The copied
+The counts go to a meter of the render (`src/text/shaping-meter.ts`), which also ticks the render's clock. Within one try of a lookup (one call of the copied `applyLookup`), the steps are added up and given to the meter when the try ends, or as soon as they pass 4,096 (`PIECE_STEPS`): a piece of more than 4,096 steps is counted at once, before the work it counts where it comes first. Anything else the meter checks (glyphs, mark sets and distances, nesting) is checked after the steps before it are counted. A try that throws counts nothing more. The copied
 functions call fontkit's for the rest (`applyContext`, `applyChainingContext`, `applyPositionValue`, `applyAnchor`,
 `getAnchor` and the matching of sequences); like the functions above, their code is checked to be 3.0.0's before any
 copy is put in place, and the copy stands aside otherwise.
