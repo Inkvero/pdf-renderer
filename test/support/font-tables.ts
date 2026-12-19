@@ -117,3 +117,26 @@ export const morxTable = (settings: readonly (readonly [number, number])[], from
   for (const [value, bytes] of numbers) at = table.writeUIntBE(value, at, bytes);
   return table;
 };
+
+/**
+ * An Apple `morx` table with one rearrangement subtable, on by default: glyphs `edge` (the others are of no class it
+ * names) start and end a range. At the second `edge` glyph of a text the range starts at its first glyph; at every later
+ * `edge` glyph the range is reordered (the first two glyphs and the last two exchanged) and the machine stays there, as
+ * long as the library's own limit on such steps allows.
+ */
+export const morxReordering = (edge: readonly number[]): Uint8Array => {
+  const u16 = (...values: number[]): number[] => values.flatMap((value) => [(value >> 8) & 0xff, value & 0xff]);
+  const u32 = (...values: number[]): number[] => values.flatMap((value) => [...u16(value >>> 16), ...u16(value & 0xffff)]);
+  const low = Math.min(...edge);
+  const high = Math.max(...edge);
+  // A look-up of format 8 from the lowest edge glyph to the highest: class 4 for the edge glyphs, 1 (none) for others.
+  const classes = [...u16(8, low, high - low + 1), ...u16(...Array.from({ length: high - low + 1 }, (_, i) => (edge.includes(low + i) ? 4 : 1)))];
+  // Three states by five classes (end of text, none, deleted, end of line, edge), and four entries: advance; mark the
+  // first and go to state 1; go to state 2; mark the last, reorder and stay.
+  const states = u16(0, 0, 0, 0, 1, 0, 2, 0, 0, 2, 0, 2, 0, 0, 3);
+  const entries = u16(0, 0, 1, 0x8000, 2, 0, 2, 0x2000 | 0x4000 | 0xf);
+  const header = 16;
+  const table = [...u32(5, header, header + classes.length, header + classes.length + states.length), ...classes, ...states, ...entries];
+  const subtable = [...u32(12 + table.length, 0, 1), ...table];
+  return new Uint8Array([...u16(2, 0), ...u32(1), ...u32(1, 16 + subtable.length, 0, 1), ...subtable]);
+};

@@ -125,6 +125,9 @@ interface AppleProcessor {
   _insertGlyphs(index: number, action: number, count: number, before: boolean): number;
   /** Its own property, bound to it: the name is the library's. */
   processIndicRearragement(glyph: unknown, entry: { flags: number }, index: number): unknown;
+  /** The glyphs marked first and last by the rearrangement subtable that runs. */
+  firstGlyph: number | null;
+  lastGlyph: number | null;
 }
 interface Inside extends Font {
   _variationProcessor?: unknown;
@@ -806,34 +809,21 @@ const markBase = (glyphs: readonly Info[], index: number): number => {
 };
 
 /**
- * The state machines of Apple's tables: the library counts their steps and glyphs itself, against caps of its own, in
- * `limits`. The steps are counted here as they are taken, and the glyphs held to the cap of every other run.
+ * The state machines of Apple's tables. The library holds each layout to a number of steps that do not advance (and of
+ * glyphs inserted), `limits.ops`, which it counts down itself as a plain number. A run of one subtable is checked before
+ * it starts as if it took all the steps left (against the bound and the clock), and counted exactly once it is done: one
+ * step for each glyph it advances over, and the steps it took from `limits.ops`. A verb that reorders glyphs is counted
+ * inside the run by the glyphs it moves, so that the clock is read and the bound checked as those add up; a glyph inserted
+ * is checked against the cap on the glyphs of a run where it is inserted.
  */
 function meterApple(processor: AppleProcessor, meter: LayoutMeter): void {
   if (typeof processor.processSubtable !== 'function' || typeof processor._insertGlyphs !== 'function' || !Object.hasOwn(processor, 'processIndicRearragement')) throw unmeteredLayout();
   const { processSubtable, _insertGlyphs, processIndicRearragement } = processor;
-  let limits: Limits | undefined;
-  Object.defineProperty(processor, 'limits', {
-    configurable: true,
-    get: () => limits,
-    set(given: Limits) {
-      let { ops } = given;
-      limits = {
-        get ops() {
-          return ops;
-        },
-        set ops(left: number) {
-          meter.add(Math.max(1, ops - left));
-          ops = left;
-        },
-        len: given.len,
-      };
-    },
-  });
-  // A step with a verb moves the glyphs from there on, up to all of the run: 16 moved count as a step.
   processor.processIndicRearragement = (glyph, entry, index) => {
-    if ((entry.flags & 0xf) !== 0) meter.add(processor.glyphs.length >> 4);
-    return processIndicRearragement(glyph, entry, index);
+    const done = processIndicRearragement(glyph, entry, index);
+    // A verb moves the glyphs from the first marked to the last, if both are marked (counted also when too few to move).
+    if ((entry.flags & 0xf) !== 0 && processor.lastGlyph !== null) meter.add(Math.max(1, processor.lastGlyph - (processor.firstGlyph ?? 0) + 1));
+    return done;
   };
   processor._insertGlyphs = function (index, action, count, before) {
     most('sequence', count);
@@ -841,8 +831,12 @@ function meterApple(processor: AppleProcessor, meter: LayoutMeter): void {
     return _insertGlyphs.call(this, index, action, count, before);
   };
   processor.processSubtable = function (subtable, glyphs) {
-    meter.add(1 + glyphs.length);
+    const limits = this.limits;
+    const left = limits.ops;
+    meter.ahead(1 + glyphs.length + Math.max(0, left));
     const done = processSubtable.call(this, subtable, glyphs);
+    // The glyphs advanced over, at most the run as it ends, and the steps taken from the library's own count.
+    meter.add(1 + glyphs.length + (left - limits.ops));
     most('runGlyphs', glyphs.length);
     return done;
   };
