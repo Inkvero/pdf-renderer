@@ -132,7 +132,12 @@ export type GsubLookup =
   /** Multiple substitution: `glyph` becomes the glyphs `into`. */
   | { multiple: { glyph: number; into: readonly number[] } }
   /** Chaining context (format 3): at `glyph`, with nothing before or after it, apply lookup `call` to it. */
-  | { chain: { glyph: number; call: number } };
+  | { chain: { glyph: number; call: number } }
+  /**
+   * Ligature substitution: at `glyph`, `count` ligatures, each of `glyph` followed by `components`, made into `glyph`;
+   * with `ignoreMarks`, the lookup ignores marks.
+   */
+  | { ligatures: { glyph: number; count: number; components: readonly number[]; ignoreMarks?: boolean } };
 
 /** Big-endian bytes, with offsets written once their target is known. */
 class Bytes {
@@ -204,7 +209,8 @@ export const gsubTable = (lookups: readonly GsubLookup[], feature = 'ccmp'): Uin
   lookups.forEach((lookup, i) => {
     offsets[i]!();
     const start = w.at;
-    w.u16('single' in lookup ? 1 : 'multiple' in lookup ? 2 : 6, 0, 1);
+    const type = 'single' in lookup ? 1 : 'multiple' in lookup ? 2 : 'ligatures' in lookup ? 4 : 6;
+    w.u16(type, 'ligatures' in lookup && lookup.ligatures.ignoreMarks ? 0x0008 : 0, 1);
     const subtable = w.later(start);
     subtable();
     const at = w.at;
@@ -221,6 +227,20 @@ export const gsubTable = (lookups: readonly GsubLookup[], feature = 'ccmp'): Uin
       w.u16(1, lookup.single.to);
       coverage();
       coverageOf(w, lookup.single.glyph);
+    } else if ('ligatures' in lookup) {
+      const { glyph, count, components } = lookup.ligatures;
+      w.u16(1);
+      const coverage = w.later(at);
+      w.u16(1);
+      const set = w.later(at);
+      coverage();
+      coverageOf(w, glyph);
+      set();
+      // Every entry of the set is the same ligature, written once after them.
+      const offset = 2 + 2 * count;
+      w.u16(count);
+      for (let i = 0; i < count; i += 1) w.u16(offset);
+      w.u16(glyph, components.length + 1, ...components);
     } else if ('multiple' in lookup) {
       w.u16(1);
       const coverage = w.later(at);

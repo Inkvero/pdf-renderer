@@ -433,12 +433,15 @@ class Scale {
       if (type === 4) {
         // A ligature is put in its place, and what follows is moved up.
         weight.walks += 2;
-        countLists(table.ligatureSets!, (ligature) => 2 + ((ligature as { components?: Sequence } | null)?.components?.length ?? 0));
-        return 1 + covered(weight, [table.coverage]);
+        const components = (ligature: unknown): number => (ligature as { components?: Sequence } | null)?.components?.length ?? 0;
+        countLists(table.ligatureSets!, (ligature) => 2 + components(ligature));
+        // Each ligature of a set is tried in turn, and each of its parts may be found past glyphs the lookup ignores.
+        return 1 + covered(weight, [table.coverage]) + mostOfLists(table.ligatureSets!, (ligature) => 1 + components(ligature));
       }
       if (type === 8) {
         weight.steps += 4 + 3 * table.backtrackCoverage!.length + table.lookaheadCoverage!.length;
-        return 4 + covered(weight, [table.coverage]) + covered(weight, table.backtrackCoverage!) + covered(weight, table.lookaheadCoverage!);
+        // Two matches, each walking to where it starts and on for each coverage, past glyphs the lookup ignores.
+        return 2 + 2 * (table.backtrackCoverage!.length + table.lookaheadCoverage!.length) + covered(weight, [table.coverage]) + covered(weight, table.backtrackCoverage!) + covered(weight, table.lookaheadCoverage!);
       }
     }
     // Nothing the library knows.
@@ -453,7 +456,8 @@ class Scale {
       const back = backtrackCoverage?.length ?? 0;
       weight.steps += 4 + 4 * back + 2 * inputs.length + (lookaheadCoverage?.length ?? 0);
       for (const list of [inputs, backtrackCoverage, lookaheadCoverage]) covered(weight, list ?? []);
-      return 6;
+      // Three matches, each walking to where it starts and on for each glyph of it.
+      return 3 + 2 * (back + inputs.length + (lookaheadCoverage?.length ?? 0));
     }
     // By glyphs, or by classes, each looked up again for each glyph of each rule.
     const sets = table.ruleSets ?? table.chainRuleSets ?? table.classSet ?? table.chainClassSet;
@@ -462,20 +466,24 @@ class Scale {
     const ahead = classes(table.lookaheadClassDef);
     weight.steps += covers(table.coverage) + input;
     let most = 0;
-    let rules = 0;
+    let walks = 0;
     for (const set of sets ?? []) {
       let steps = 0;
+      let walked = 0;
       for (const rule of set ?? []) {
         const backtrack = rule.backtrack?.length ?? 0;
         const inputLength = (rule.input ?? rule.classes ?? []).length;
-        steps += 4 + backtrack * (4 + back) + inputLength * (2 + input) + (rule.lookahead?.length ?? 0) * (1 + ahead);
+        const lookahead = rule.lookahead?.length ?? 0;
+        steps += 4 + backtrack * (4 + back) + inputLength * (2 + input) + lookahead * (1 + ahead);
+        // Each rule is tried in turn: up to three matches, each walking to where it starts and on for each glyph of it.
+        walked += 3 + 2 * (backtrack + inputLength + lookahead);
       }
       running!.tick(1 + (set?.length ?? 0));
       most = Math.max(most, steps);
-      rules = Math.max(rules, set?.length ?? 0);
+      walks = Math.max(walks, walked);
     }
     weight.steps += most;
-    return 6 * rules;
+    return walks;
   }
 }
 
@@ -512,6 +520,18 @@ function countLists(lists: Lazy<Sequence>, cost: (item: unknown) => number, made
       },
     } as unknown as Sequence;
   };
+}
+
+/** The largest sum of `walks` over the items of one of the lists: each list is read (and counted) once here. */
+function mostOfLists(lists: Lazy<Sequence>, walks: (item: unknown) => number): number {
+  const length = (lists as { length?: number }).length ?? 0;
+  let most = 0;
+  for (let index = 0; index < length; index += 1) {
+    let sum = 0;
+    for (const item of lists.get(index) ?? []) sum += walks(item);
+    most = Math.max(most, sum);
+  }
+  return most;
 }
 
 /** Adds the coverages a subtable looks through; that walks nowhere. */
@@ -576,12 +596,13 @@ function twinOf(processor: Metered): Processor {
     twin.font = processor.font;
     twin.table = processor.table;
     twin.getMarkFilteringSet = (lookup) => processor.getMarkFilteringSet(lookup);
-    meterSteps(twin, processor.scale, running!);
+    meterSteps(twin, processor.scale);
     processor.twin = twin;
   }
   twin.glyphs = processor.glyphs;
   twin.positions = processor.positions;
   twin.glyphIterator = processor.glyphIterator;
+  countWalks(processor.glyphIterator);
   twin.currentFeature = processor.currentFeature;
   twin.userFeatures = processor.userFeatures;
   twin.direction = processor.direction;
@@ -659,15 +680,47 @@ function applyLookupList(this: Processor, records: LookupRecord[], inputLength: 
   return done;
 }
 
-/** Counts each step of a processor as it is done. */
-function meterSteps(processor: Processor, scale: Scale, meter: ShapingMeter): void {
+/** How deep the twin's calls are: while it works, each walk of the iterator is counted (`countWalks`). */
+let twinWork = 0;
+/** The iterators whose walks are counted while the twin works. */
+const walksCounted = new WeakSet<GlyphIterator>();
+
+/**
+ * Has each walk of `iterator` counted, glyph for glyph, while the twin works: every walk of fontkit's iterator, past the
+ * glyphs a lookup ignores, is a `move`, and each is at most the run, so it is counted once it is done.
+ */
+function countWalks(iterator: GlyphIterator): void {
+  if (walksCounted.has(iterator)) return;
+  const { move } = iterator;
+  if (typeof move !== 'function') throw unmeteredLayout();
+  iterator.move = function (direction) {
+    const from = this.index;
+    const glyph = move.call(this, direction);
+    if (twinWork > 0) running?.add(Math.abs(this.index - from) || 0);
+    return glyph;
+  };
+  walksCounted.add(iterator);
+}
+
+/**
+ * Counts each step of a processor as it is done, into the meter of the run being laid out when it is done (a twin is
+ * kept with its processor, which may serve another render).
+ */
+function meterSteps(processor: Processor, scale: Scale): void {
   const { applyLookup, applyLookupList, coverageIndex, getClassID, match } = processor;
   const { positioning } = scale;
 
   processor.applyLookup = function (type, table) {
+    const meter = running!;
     meter.add(1);
     meter.first = undefined;
-    const done = applyLookup.call(this, type, table);
+    twinWork += 1;
+    let done;
+    try {
+      done = applyLookup.call(this, type, table);
+    } finally {
+      twinWork -= 1;
+    }
     if (positioning) {
       // Walked in one go by the step just done.
       if ((type === 4 || type === 5) && meter.first !== undefined && meter.first !== -1) meter.add(this.glyphIterator.index + 1 - markBase(this.glyphs, this.glyphIterator.index));
@@ -676,6 +729,7 @@ function meterSteps(processor: Processor, scale: Scale, meter: ShapingMeter): vo
   };
 
   processor.applyLookupList = function (records, inputLength) {
+    const meter = running!;
     meter.enter();
     // Each record walks to its place in the run, also past the end of it.
     let steps = inputLength;
@@ -685,12 +739,19 @@ function meterSteps(processor: Processor, scale: Scale, meter: ShapingMeter): vo
       scale.at(lookupListIndex, 0);
     }
     meter.add(steps);
-    const done = applyLookupList.call(this, records, inputLength);
+    twinWork += 1;
+    let done;
+    try {
+      done = applyLookupList.call(this, records, inputLength);
+    } finally {
+      twinWork -= 1;
+    }
     meter.nesting -= 1;
     return done;
   };
 
   processor.coverageIndex = function (coverage, glyph) {
+    const meter = running!;
     meter.add(((coverage.version === 1 ? coverage.glyphs?.length : coverage.rangeRecords?.length) ?? 0) + 1);
     const index = coverageIndex.call(this, coverage, glyph);
     meter.first ??= index;
@@ -698,11 +759,12 @@ function meterSteps(processor: Processor, scale: Scale, meter: ShapingMeter): vo
   };
 
   processor.getClassID = function (glyph, classes) {
-    meter.add(classes.version === 2 ? (classes.classRangeRecord?.length ?? 0) : 1);
+    running!.add(classes.version === 2 ? (classes.classRangeRecord?.length ?? 0) : 1);
     return getClassID.call(this, glyph, classes);
   };
 
   processor.match = function (sequenceIndex, sequence, fn, matched) {
+    const meter = running!;
     meter.add(1 + Math.abs(sequenceIndex));
     const done = match.call(this, sequenceIndex, sequence, fn, matched);
     if (matched !== undefined) meter.add(matched.length);
