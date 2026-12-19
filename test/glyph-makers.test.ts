@@ -148,10 +148,11 @@ describe('every glyph object of a render', () => {
     const face = book.face('Inter', 400, false);
     book.measure(face, TEXT, 10);
     const font = face._font as { getGlyph(id: number, codePoints?: number[]): { id: number } };
-    // A glyph made without code points, then asked for with some: a second object, made by `_getGlyphForCharacters`.
-    const plain = font.getGlyph(glyphOf(INTER, 0x41));
+    // A glyph made for some code points, then asked for with others: a second object, made by `_getGlyphForCharacters`.
+    const plain = font.getGlyph(glyphOf(INTER, 0x41), [0x41]);
     const withCodePoints = font.getGlyph(plain.id, [0x41, 0x41]);
     expect(withCodePoints).not.toBe(plain);
+    expect(font.getGlyph(plain.id, [0x41, 0x41])).toBe(withCodePoints);
     expect(madeByGuard(withCodePoints)).toBe(true);
     const doc = new PDFDocument();
     doc.registerFont('face', (face._draw ?? face.data) as never);
