@@ -93,18 +93,29 @@ export function guardFont(font: Font, owner: FontOwner, meterLayout: (font: Font
   // The one own `getGlyph` of the font and its copies: checks the glyph (rows 8 to 10), then records the call for the
   // text memory (`recordGlyphs`), then makes the glyph as fontkit does, counted for the render.
   const outlines = new Map<number, Outline | undefined>();
+  // By glyph id, for this object alone: the path commands of a glyph found sound (as `owner.programs` has them), and
+  // the glyph object last given and already charged. A glyph asked for again takes these two looks and no more.
+  const sound: (number | undefined)[] = [];
+  const charged: (Glyph | undefined)[] = [];
   const guarded = function (this: Inside, id: number, characters?: number[]): Glyph | null {
     const now: FontSession = session();
     if (characters !== undefined && characters.length > 16) now.tick(characters.length);
-    let found = owner.programs.get(id);
+    // Only a whole glyph number is kept in the two arrays; anything else is looked up as the first time, each time.
+    const small = id >= 0 && id < 65536 && (id | 0) === id;
+    let found: number | string | undefined = small ? sound[id] : undefined;
     if (found === undefined) {
-      found = check(kept, owner, outlines, id);
-      owner.programs.set(id, found);
+      found = owner.programs.get(id);
+      if (found === undefined) {
+        found = check(kept, owner, outlines, id);
+        owner.programs.set(id, found);
+      }
+      if (typeof found === 'string') now.refuse(owner, found);
+      if (small) sound[id] = found as number;
     }
-    if (typeof found === 'string') now.refuse(owner, found);
     recorders.get(this)?.(id, characters);
     const glyph = library.getGlyph.call(this, id, characters) as Glyph | null;
-    if (glyph !== null && !seen.has(glyph)) {
+    if (glyph !== null && !(small && charged[id] === glyph) && !seen.has(glyph)) {
+      if (small) charged[id] = glyph;
       seen.add(glyph);
       now.hold(CHARGES.glyph + 16 * (characters?.length ?? 0) + found * CHARGES.pathCommand);
       if (kept.directory.tables['CFF ']) holdSubroutines(kept, owner, id);

@@ -293,11 +293,17 @@ export function unmeteredLayout(): RenderError {
 
 /** The glyph class ranges of the font's `GDEF`, which each glyph made or changed is looked up among. */
 export const classRanges = (font: Font): number => {
-  const inside = font as Inside;
-  const ranges = (inside.GDEF?.glyphClassDef?.classRangeRecord?.length ?? 0) + (inside.GDEF?.markAttachClassDef?.classRangeRecord?.length ?? 0);
+  let ranges = rangesOf.get(font);
+  if (ranges === undefined) {
+    const inside = font as Inside;
+    ranges = (inside.GDEF?.glyphClassDef?.classRangeRecord?.length ?? 0) + (inside.GDEF?.markAttachClassDef?.classRangeRecord?.length ?? 0);
+    rangesOf.set(font, ranges);
+  }
   most('classRanges', ranges);
   return ranges;
 };
+/** The class ranges of each font object: its GDEF table, read once, does not change. */
+const rangesOf = new WeakMap<Font, number>();
 
 /**
  * Puts the meter of this file on fontkit's own processors of a layout engine it has just made, for a font object the
