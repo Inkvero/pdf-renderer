@@ -52,7 +52,7 @@ export class FontSession {
   readonly #loose: boolean;
 
   constructor(maxInputBytes: number, checkpoint: () => void = () => {}, loose = false) {
-    this.#max = loose ? Number.MAX_SAFE_INTEGER : Math.min(CHARGES.budget * maxInputBytes, Number.MAX_SAFE_INTEGER);
+    this.#max = loose ? Number.MAX_SAFE_INTEGER : Math.min(Math.max(CHARGES.budgetFloor, CHARGES.budget * maxInputBytes), Number.MAX_SAFE_INTEGER);
     this.left = this.#max;
     this.checkpoint = checkpoint;
     this.#loose = loose;

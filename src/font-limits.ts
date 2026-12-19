@@ -20,6 +20,7 @@ export const CHARGES: Readonly<{
   setEntry: number;
   fixed: number;
   budget: number;
+  budgetFloor: number;
 }> = Object.freeze({
   /** A number read while a table is decoded: an array slot or a field. */
   number: 16,
@@ -42,12 +43,16 @@ export const CHARGES: Readonly<{
   /** A glyph id of a mark set. */
   setEntry: 40,
   /** What a font holds besides what is counted of its tables: its objects and the directory. */
-  fixed: 1_000_000,
-  /** Times `maxInputBytes`: the memory the tables of the fonts of one render may be counted for. */
+  fixed: 1_600_000,
+  /**
+   * The memory the fonts of one render may be counted for: `budget` times `maxInputBytes`, and never less than
+   * `budgetFloor` bytes, so that a low input limit does not refuse a font every render with a larger limit reads.
+   */
   budget: 32,
+  budgetFloor: 256_000_000,
 });
 
-/** The bounds. Those of the layout of text (`nesting` to `markDistances`) are counted, and enforced only once `ENFORCE_LAYOUT` is set. */
+/** The bounds. Those of the layout of text (`nesting` to `markDistances`) are enforced while `ENFORCE_LAYOUT` is set. */
 export const CAPS: Readonly<{
   tables: number;
   readsPerByte: number;
@@ -93,8 +98,8 @@ export const CAPS: Readonly<{
   clockSteps: 262_144,
 });
 
-/** Whether the bounds of the layout of text refuse a run that passes them; until then they are counted only. */
-export const ENFORCE_LAYOUT = false;
+/** Whether the bounds of the layout of text refuse a run that passes them; else they are counted only. */
+export const ENFORCE_LAYOUT = true;
 
 /**
  * What a measuring host reads: an object it sets as `globalThis.__fontCounts` before a render. While it is set, every
