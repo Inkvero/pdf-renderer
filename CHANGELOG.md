@@ -1,5 +1,16 @@
 # @inkvero/pdf-renderer
 
+## 0.20.0
+
+### Minor Changes
+
+- 8ee2ce8: New render option `rememberText`: with `rememberText: true`, a render keeps the texts it shapes, and a later render in the same process that sets the same text in the same font file with the same features uses them instead of shaping it again, which makes runs of similar documents (letters from one sender, say) faster. The result is the same bytes as without it. Like the faster font tables, it needs fontkit exactly as published: with another version or a bundled or minified copy, renders keep no texts. It is off by default, because it keeps the text of the documents in memory: at most 4,000,000 bytes, the least recently used forgotten first, and a render keeps and looks up texts only until it has kept half of that since it last found one.
+  
+  New function `clearMemory()`: empties what renders keep across renders in the process, the parsed fonts included; `clearMemory({ fonts: false })` keeps the fonts and empties the rest, for example between the documents of two clients.
+  
+  New function `fontLookups()`: tells whether `render` lays text out with the faster font tables, `{ fast: true }`, or why not: `{ fast: false, reason: 'version' }` when the installed fontkit's code is not that of the version this package depends on (another version, or a copy rewritten by a bundler or a minifier), `'shape'` when its code is that version's but its functions are not where that version has them. Renders say nothing of it, so an application that counts on the speed can assert `fontLookups().fast` in its own tests. It does not tell how a given font file is laid out: one past the bounds of the tables is laid out as before.
+- a1a35ac: Keep PNG pictures across renders when `rememberPictures: true` is passed: a later render with the same PNG file takes what was read and compressed from it before instead of decoding and compressing its pixels again. The result is the same bytes, and every limit and error is as without it. At most 8 files and 32,000,000 bytes are kept, the one used longest ago forgotten first; `clearMemory()` empties it. Off by default.
+
 ## 0.19.2
 
 ### Patch Changes
