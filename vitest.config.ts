@@ -11,6 +11,9 @@ const config: ViteUserConfig = defineConfig({
     // Every test renders as one fixed version, so that pinned bytes do not move with a release.
     setupFiles: ['test/support/fixed-version.ts'],
   },
+  // The tests run the source as a measuring build, with counting mode: the published build has none
+  // (`test/counting-build.test.ts`).
+  define: { __FONT_COUNTS__: 'true' },
 });
 
 export default config;

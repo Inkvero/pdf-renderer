@@ -102,10 +102,18 @@ export const CAPS: Readonly<{
 export const ENFORCE_LAYOUT = true;
 
 /**
- * What a measuring host reads: an object it sets as `globalThis.__fontCounts` before a render. While it is set, every
- * count is written into it (the largest value seen of each, and the tables of the last render) and **no bound
- * refuses anything** (counting mode); the clock is still read. Each field is the largest value seen since the object
- * was set.
+ * Replaced when the package is built: `false` in the published build, which then has no counting mode at all (the code
+ * below folds away). Only a measuring build, made from the same source with `true`, has it. Left undefined (as when
+ * the source runs as it is) it counts as `false`.
+ */
+declare const __FONT_COUNTS__: boolean | undefined;
+const COUNTING: boolean = typeof __FONT_COUNTS__ !== 'undefined' && __FONT_COUNTS__ === true;
+
+/**
+ * What a measuring build reads: an object a host sets as `globalThis.__fontCounts` before a render. In a measuring
+ * build alone (`COUNTING`), while it is set, every count is written into it (the largest value seen of each, and the
+ * tables of the last render) and **no bound refuses anything** (counting mode); the clock is still read. Each field
+ * is the largest value seen since the object was set. The published build ignores it.
  */
 export interface FontCounts {
   /** Per table of each font of the last render, by `family/tag`: numbers read, positions asked, bytes copied, length. */
@@ -145,6 +153,7 @@ export interface FontCounts {
 
 /** The counts object while counting mode is on, else `undefined`. */
 export const counts = (): FontCounts | undefined => {
+  if (!COUNTING) return undefined;
   const seen = (globalThis as { __fontCounts?: unknown }).__fontCounts;
   return typeof seen === 'object' && seen !== null ? (seen as FontCounts) : undefined;
 };
