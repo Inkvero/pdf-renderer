@@ -437,7 +437,7 @@ describe('kept runs belong to the render that shaped them', () => {
     fontsKept: number;
   }
 
-  it('lets go of every kept run when the render ends, and after a warm-up a further large render raises the peak by no more than noise', { timeout: 300_000 }, async () => {
+  it('lets go of every kept run when the render ends, and three large renders in a row leave the heap and the array buffers where the first left them', { timeout: 300_000 }, async () => {
     const output = await new Promise<string>((resolve, reject) => {
       execFile(process.execPath, [...flags, '--expose-gc', script], { encoding: 'utf8', maxBuffer: 1 << 20 }, (error, stdout, stderr) => {
         if (error) reject(new Error(`${error.message}\n${stderr}`));
@@ -462,11 +462,10 @@ describe('kept runs belong to the render that shaped them', () => {
     // And at once, in the turn the render resolved in, while the document of the writer is still finishing its output.
     expect(report.bookAliveNow).toBe(false);
 
-    // The memory in use after a collection, once each render is over, and the peak of the process, which a render
-    // that starts from what the one before left would raise. A kept bound is about 15 MB at most (about 50 bytes a
-    // glyph at 262,144). Without any kept run, three renders of this document leave the heap within 1 MB of each
-    // other after a collection and the peak, from the second render on, where it was (measured). The
-    // margin of the heap is a fraction of one bound over that: 4 MB, the sharp check. The peak has its own margin below.
+    // The memory in use after a collection, once each render is over. A kept bound is about 15 MB at most (about 50
+    // bytes a glyph at 262,144). Without any kept run, three renders of this document leave the heap within 1 MB of
+    // each other after a collection (measured). The margin of the heap is a fraction of one bound over that: 4 MB,
+    // the sharp check.
     // Straight after a render resolves, with no turn in between and a collection at once, the document of the writer
     // is still finishing its output and is reachable. Nothing it reaches may lead to the kept runs: the heap then is
     // within a few MB of what it is once the process has settled (about 5 MB measured, from the document itself),
@@ -476,16 +475,10 @@ describe('kept runs belong to the render that shaped them', () => {
     const [first, second, third] = report.heap as [number, number, number];
     expect(second - first).toBeLessThan(4 * 2 ** 20);
     expect(third - first).toBeLessThan(4 * 2 ** 20);
-    // The peak is the highest resident memory the process has reached so far, so it only rises, and the first render
-    // alone sometimes peaks about 40 MB below where every later one does (the allocator has not grown yet), which
-    // makes "second minus first" a measure of that, not of what is kept. The first render is therefore a warm-up
-    // and is not compared. The reading is the rise the third render causes above the highest of the first two: if
-    // a render kept what it made for the next one, the third would peak higher than the second by that. Without
-    // any kept run it is within a few MB of nothing (measured: 0 to 5 MB). The margin is 20 MB: more than the noise
-    // of the allocator and of a loaded machine over a render that has already warmed up. It is coarse on purpose:
-    // the heap checks above are the sharp ones.
-    const peaks = report.peak as [number, number, number];
-    expect(peaks[2] - peaks[1]).toBeLessThan(20 * 2 ** 20);
+    // The peak resident memory of the process is in the log line above and is not checked. It only rises, and it
+    // includes memory that a collection gives back after the render: one late collection can raise it by tens of MB
+    // (45 MB seen once) with nothing kept. What a render keeps is held by its runs, its font book or their typed
+    // arrays, which the checks above and below see sharply.
 
     // The positions of the kept runs are typed arrays, whose memory (`arrayBuffers`) is not in the heap, so the
     // heap checks above do not see it. A render that keeps its font book alive keeps those too: the settled figure then

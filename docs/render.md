@@ -69,6 +69,8 @@ The first renders in a new process are slower than later ones, with or without k
 
 On a small share of a CPU (half a core, for example), the tables that make laying out text faster (see [Fonts kept across renders](#fonts-kept-across-renders)) make the documents after the first in a freshly started process somewhat slower than without them, up to about the tenth; from a few dozen documents on, the process is faster than without them. A process that needs its first real documents fast on such a share can render a few documents with its fonts when it starts.
 
+With `rememberText: true` on such a share, the early documents of a freshly started process are slower for longer: in a run of one-page letters, the first 30 and the first 60 documents together took longer than without it, and from about 150 documents on the total was less. It pays in a long-lived process and in large runs.
+
 ## Pictures kept across renders
 
 A PNG costs a render most when it is embedded with transparency: the writer decodes its pixels and compresses its colour and alpha again, every time. With `rememberPictures: true`, a render keeps what it read and compressed of each PNG asset, and a later render with `rememberPictures: true` in the same process that is given the same file takes that instead of reading, decoding and compressing it again. Off by default.
