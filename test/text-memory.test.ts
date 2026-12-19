@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fontkit from 'fontkit';
 import type { Font } from 'fontkit';
-import { FontBook, FontMemory, MAX_TEXT_MEMORY_BYTES, TextMemory, fontMemory, textMemory, textMemoryOpen } from '../src/fonts.ts';
+import { FontBook, FontMemory, MAX_TEXT_MEMORY_BYTES, TextMemory, fontMemory, recordsGlyphs, textMemory, textMemoryOpen } from '../src/fonts.ts';
 import type { Face, FontInput } from '../src/fonts.ts';
 import * as entry from '../src/index.ts';
 import { A4, RenderError, clearMemory, heading, paragraph, render, table, text } from '../src/index.ts';
@@ -358,15 +358,15 @@ describe('the font objects after a kept text', () => {
     expect([...run.positions]).toEqual([...shaped.positions]);
   });
 
-  it('leaves the font objects as fontkit makes them when the memory is off', () => {
+  it('records no glyph of the font objects when the memory is off', () => {
     const book = new FontBook(regular(), { memory: fontMemory });
     const face = book.face('Inter', 400, false);
     book.measure(face, 'Invoice', 10);
-    expect(Object.hasOwn(face._font as object, 'getGlyph')).toBe(false);
+    expect(recordsGlyphs(face._font as object)).toBe(false);
     expect(textMemory.size).toBe(0);
   });
 
-  it('leaves the font objects of renders without the memory with no getGlyph of their own', { timeout: 60_000 }, async () => {
+  it('records no glyph of the font objects of renders without the memory', { timeout: 60_000 }, async () => {
     const made = new Set<unknown>();
     const measure = FontBook.prototype.measure;
     vi.spyOn(FontBook.prototype, 'measure').mockImplementation(function (this: FontBook, face, ...rest) {
@@ -376,9 +376,9 @@ describe('the font objects after a kept text', () => {
     for (const with_ of [options(), options({ rememberText: false }), kept({ rememberFonts: false })]) await render(letter(1), with_);
     made.delete(undefined);
     expect(made.size).toBeGreaterThan(4);
-    expect([...made].filter((font) => Object.hasOwn(font as object, 'getGlyph'))).toEqual([]);
+    expect([...made].filter((font) => recordsGlyphs(font as object))).toEqual([]);
     await render(letter(1), kept());
-    expect([...made].some((font) => font !== undefined && Object.hasOwn(font as object, 'getGlyph'))).toBe(true);
+    expect([...made].some((font) => font !== undefined && recordsGlyphs(font as object))).toBe(true);
   });
 });
 

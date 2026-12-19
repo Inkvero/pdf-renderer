@@ -530,12 +530,12 @@ describe('renders with rememberText: true', () => {
     expect(fonts.textMemory.size).toBeGreaterThan(0);
     const warm = await entry.render(document, { ...options, rememberText: true });
     expect(fonts.textMemory.hits).toBeGreaterThan(0);
-    expect([...made].some((font) => Object.hasOwn(font, 'getGlyph'))).toBe(true);
+    expect([...made].some((font) => fonts.recordsGlyphs(font))).toBe(true);
     expect([cold.sha256, warm.sha256]).toEqual([off.sha256, off.sha256]);
   });
 
   for (const { name, fake } of FAKES) {
-    it(`when ${name}: keep nothing, find nothing, put no getGlyph on a font object, and give the bytes of rememberText: false`, { timeout: 60_000 }, async () => {
+    it(`when ${name}: keep nothing, find nothing, record no glyph of a font object, and give the bytes of rememberText: false`, { timeout: 60_000 }, async () => {
       const undo = fake();
       try {
         const { entry, fonts } = await fresh();
@@ -545,7 +545,7 @@ describe('renders with rememberText: true', () => {
         const warm = await entry.render(document, { ...options, rememberText: true });
         expect(made.size).toBeGreaterThan(4);
         expect([fonts.textMemory.size, fonts.textMemory.hits, fonts.textMemory.misses]).toEqual([0, 0, 0]);
-        expect([...made].filter((font) => Object.hasOwn(font, 'getGlyph'))).toEqual([]);
+        expect([...made].filter((font) => fonts.recordsGlyphs(font))).toEqual([]);
         expect([cold.sha256, warm.sha256]).toEqual([off.sha256, off.sha256]);
       } finally {
         undo();

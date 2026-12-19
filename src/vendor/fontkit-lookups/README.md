@@ -31,6 +31,22 @@ text faster, with exactly the glyphs and positions fontkit gives.
   point below U+10000 without a variation selector remembered in a table of 65,536 entries for each character map
   subtable.
 
+`counted.ts` holds, in TypeScript, fontkit's own functions changed only to count the work they do and to check it:
+
+- **`GSUBProcessor.applyLookup` and `GPOSProcessor.applyLookup`** (fontkit's `src/opentype/GSUBProcessor.js` and
+  `GPOSProcessor.js`), case for case. Each step they take over the run, each glyph they put in it and each distance
+  between a mark and its base is counted before it is taken; the glyphs of a multiple substitution are counted before
+  they are made. In GPOS, the fall-through from a pair adjustment of an unknown format to the cursive attachment is
+  written as a call of the same code.
+- **`OTProcessor.applyLookupList`**, with its depth of nesting counted, a step for each record and each subtable,
+  and the width of a mark filtering set counted before fontkit makes the set.
+- **`OTProcessor.coverageIndex`** and **`OTProcessor.match`**, with the glyphs and ranges each search looks at counted.
+
+The counts go to a meter of the render (`src/text/shaping-meter.ts`), which also ticks the render's clock. The copied
+functions call fontkit's for the rest (`applyContext`, `applyChainingContext`, `applyPositionValue`, `applyAnchor`,
+`getAnchor` and the matching of sequences); like the functions above, their code is checked to be 3.0.0's before any
+copy is put in place, and the copy stands aside otherwise.
+
 Nothing else of fontkit is copied. The original functions are called for everything the changes do not cover. Like
 the other copied sources, this directory is not linted (`.oxlintrc.json`); it is type-checked with the rest.
 

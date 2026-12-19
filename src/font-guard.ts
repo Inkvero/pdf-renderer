@@ -37,6 +37,11 @@ const seen = new WeakSet<object>();
  * Has a guarded font object record each call of `getGlyph` with `record`, made after the glyph is checked and before
  * fontkit makes it. `false`, and nothing set, for a font object whose own `getGlyph` is not the guard's.
  */
+/** Whether the glyphs `font` gives are recorded for the text memory (its own `getGlyph` is always the guard's). */
+export function recordsGlyphs(font: object): boolean {
+  return recorders.has(font);
+}
+
 export function recordGlyphs(font: Font, record: Recorder): boolean {
   const own = Object.getOwnPropertyDescriptor(font, 'getGlyph')?.value as unknown;
   if (typeof own !== 'function' || !guardedGetGlyph.has(own)) return false;
@@ -51,8 +56,9 @@ export function recordGlyphs(font: Font, record: Recorder): boolean {
  */
 export function guardFont(font: Font, owner: FontOwner, meterLayout: (font: Font, meter: ShapingMeter) => void): void {
   const kept = font as Inside;
-  const { _getTableStream, _decodeTable, getGlyph, layout } = Object.getPrototypeOf(font) as Inside;
-  for (const method of [_getTableStream, _decodeTable, getGlyph, layout]) {
+  // fontkit's methods are looked up on its class at each call, as a font object without the guard finds them.
+  const library = Object.getPrototypeOf(font) as Inside;
+  for (const method of [library._getTableStream, library._decodeTable, library.getGlyph, library.layout]) {
     if (typeof method !== 'function') throw new Error('internal error: the font library is not the one this is written for');
   }
   const put = (name: string, value: unknown): void => void Object.defineProperty(font, name, { value, configurable: true, writable: true });
@@ -74,7 +80,7 @@ export function guardFont(font: Font, owner: FontOwner, meterLayout: (font: Font
     if (kept.directory.tables[table.tag] !== table) return undefined;
     let read: unknown;
     try {
-      read = _decodeTable.call(kept, table);
+      read = library._decodeTable.call(kept, table);
     } catch (error) {
       // A stop of ours says nothing of the table. Anything else does: it counts as absent, once and for all.
       if (session().stop) throw error;
@@ -98,7 +104,7 @@ export function guardFont(font: Font, owner: FontOwner, meterLayout: (font: Font
     }
     if (typeof found === 'string') now.refuse(owner, found);
     recorders.get(this)?.(id, characters);
-    const glyph = getGlyph.call(this, id, characters) as Glyph | null;
+    const glyph = library.getGlyph.call(this, id, characters) as Glyph | null;
     if (glyph !== null && !seen.has(glyph)) {
       seen.add(glyph);
       now.hold(CHARGES.glyph + 16 * (characters?.length ?? 0) + found * CHARGES.pathCommand);
@@ -117,7 +123,7 @@ export function guardFont(font: Font, owner: FontOwner, meterLayout: (font: Font
     meter.begin(owner, typeof text === 'string' ? text.length : Array.isArray(text) ? text.length : 0, classRanges(this));
     let glyphs = 0;
     try {
-      const run = layout.apply(this, given);
+      const run = library.layout.apply(this, given);
       glyphs = run.glyphs.length;
       return run;
     } finally {

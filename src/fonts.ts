@@ -7,6 +7,7 @@ import { refuseCharacter, RenderError } from './errors.ts';
 import { FontRefusal, readContainer } from './font-file.ts';
 import type { Contained } from './font-file.ts';
 import { guardFont, recordGlyphs } from './font-guard.ts';
+export { recordsGlyphs } from './font-guard.ts';
 import { fontKey } from './font-key.ts';
 import { tally } from './font-limits.ts';
 import { FontOwner, FontSession, session } from './font-reader.ts';
@@ -496,7 +497,7 @@ export const fasterLookups: { expected: Readonly<Record<string, string>>; instal
 };
 
 /** A short fingerprint of a text, and its length: enough to tell one release's code from another's. */
-const fingerprint = (text: string): string => {
+export const fingerprint = (text: string): string => {
   let h1 = 0xdeadbeef;
   let h2 = 0x41c6ce57;
   for (let i = 0; i < text.length; i += 1) {

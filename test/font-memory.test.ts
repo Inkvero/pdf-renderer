@@ -235,7 +235,8 @@ describe('what the font memory keeps', () => {
     const book = new FontBook(formFonts(), { memory });
     expect(memory.size).toBe(5);
     expect(book.face('Inter', 400, false)._draw).toBeDefined();
-    expect(new FontBook(formFonts()).face('Inter', 400, false)._draw).toBeUndefined();
+    // Drawn from the checked font object also without the memory, so that embedding reads it as the layout did.
+    expect(new FontBook(formFonts()).face('Inter', 400, false)._draw).toBeDefined();
   });
 });
 
@@ -414,7 +415,7 @@ describe('a font broken past what reading it checks', () => {
   };
 
   it('is kept once accepted, and fails alike on the first render, a later one and without the memory', { timeout: 60_000 }, async () => {
-    for (const broken of [headGone, gposBroken]) {
+    for (const broken of [gposBroken]) {
       const fonts = (): FontInput[] => {
         const list = formFonts();
         list[0] = { ...list[0]!, data: broken(loadFont('Inter-Regular.ttf')) };
@@ -432,6 +433,24 @@ describe('a font broken past what reading it checks', () => {
       // The whole fonts give their bytes after it.
       expect(await run(formDocument(1), formOptions())).toBe(ONE_PAGE);
     }
+  });
+
+  it('is refused where it is read when a table lies past the end of the file, alike with and without the memory', { timeout: 60_000 }, async () => {
+    const fonts = (): FontInput[] => {
+      const list = formFonts();
+      list[0] = { ...list[0]!, data: headGone(loadFont('Inter-Regular.ttf')) };
+      return list;
+    };
+    const off = await failure(document, { ...formOptions(fonts()), rememberFonts: false });
+    expect(off).toEqual({
+      code: 'DOCUMENT_INVALID',
+      message: 'Font "Inter" cannot be used: the table "head" passes the end of the file.',
+      details: { family: 'Inter', reason: 'the table "head" passes the end of the file' },
+    });
+    fontMemory.clear();
+    expect(await failure(document, formOptions(fonts()))).toEqual(off);
+    expect(await failure(document, formOptions(fonts()))).toEqual(off);
+    expect(await run(formDocument(1), formOptions())).toBe(ONE_PAGE);
   });
 });
 

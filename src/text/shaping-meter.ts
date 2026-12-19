@@ -493,8 +493,10 @@ interface Metered extends Processor {
  * step (`meterSteps`).
  */
 function meterProcessor(processor: Processor, ranges: number): void {
+  // Found by name on the library's class: the counts call the class's methods, and an own one of the same name is put aside.
+  const ofClass = Object.getPrototypeOf(processor) as Partial<Processor> | null;
   for (const method of METHODS) {
-    if (typeof processor[method] !== 'function' || Object.hasOwn(processor, method)) throw unmeteredLayout();
+    if (typeof ofClass?.[method] !== 'function') throw unmeteredLayout();
   }
   let scale = scales.get(processor.table);
   if (scale === undefined) {
