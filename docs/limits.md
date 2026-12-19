@@ -10,7 +10,7 @@ Every render runs within limits on its work and memory. Each has a default; pass
 const strict = await render(document, { fonts, limits: { maxPages: 20, maxInputBytes: 2_000_000 }, timeoutMs: 5_000 });
 ```
 
-Each limit is a whole number of at least 0. Misspelt names are not ignored: an unknown name, or a value that is not a whole number, is `DOCUMENT_INVALID` with the path `options.limits.<name>`. Past a limit, `render` rejects with `LIMIT_EXCEEDED` and `details` `{ limit, value }`: the name of the limit and the value in force. `details.limit` may also be `maxFonts` or `maxAssets`, two fixed bounds that are not fields of `Limits` (see below). One limit is reported differently: a PNG over `maxImagePixels` is `ASSET_INVALID` naming the asset.
+Each limit is a whole number of at least 0. Misspelt names are not ignored: an unknown name, or a value that is not a whole number, is `DOCUMENT_INVALID` with the path `options.limits.<name>`. Past a limit, `render` rejects with `LIMIT_EXCEEDED` and `details` `{ limit, value }`: the name of the limit and the value in force. `details.limit` may also be `maxFonts`, `maxAssets` or `maxFontTables`, fixed bounds that are not fields of `Limits` (see below). One limit is reported differently: a PNG over `maxImagePixels` is `ASSET_INVALID` naming the asset.
 
 | Limit | Default | What it counts |
 | --- | --- | --- |
@@ -44,6 +44,8 @@ These cannot be changed:
 | --- | --- |
 | At most 64 fonts per render | `LIMIT_EXCEEDED`, `{ limit: 'maxFonts', value: 64 }` |
 | At most 256 assets per render | `LIMIT_EXCEEDED`, `{ limit: 'maxAssets', value: 256 }` |
+| The tables read from the fonts of one render, estimated, take at most 32 times `maxInputBytes`, and at least 256,000,000 bytes whatever `maxInputBytes` is (256,000,000 bytes at the default); see [Font files](#font-files) | `LIMIT_EXCEEDED`, `{ limit: 'maxFontTables', value }`, `value` the bound in force |
+| Font files within the rules listed in [Font files](#font-files) | `DOCUMENT_INVALID`, naming the family and the reason |
 | At most 8 fallback font families per render | `DOCUMENT_INVALID`, with the path `options.fallbackFonts` |
 | Lengths, font sizes, counts, strings and language tags of the document tree within the bounds listed in [document-tree.md](document-tree.md#bounds) | `DOCUMENT_INVALID` |
 | QR code modules of at least 0.1 point | `DOCUMENT_INVALID`, with the path of the QR code's `size` |
@@ -55,6 +57,18 @@ These cannot be changed:
 | A paragraph with [right-to-left text](document-tree.md#right-to-left-text) has at most 65,536 UTF-16 code units | `LIMIT_EXCEEDED`, `{ limit: 'maxBidiParagraphLength', value: 65536 }` |
 | Isolates and embeddings in such a paragraph are nested at most 16 deep, together | `LIMIT_EXCEEDED`, `{ limit: 'maxBidiNesting', value: 16 }` |
 | Such a paragraph opens at most 1,024 isolates and embeddings, together (LRE, RLE, LRI, RLI and FSI; a closing PDF or PDI opens nothing), counted over the whole text of the paragraph, heading or cell, before its order is computed. The time of that computation grows with the number of isolates: at this bound and 65,536 code units it took 8 ms (at most 30 ms, the first time in a process) on an Apple M1, as for text without them | `LIMIT_EXCEEDED`, `{ limit: 'maxBidiInitiators', value: 1024 }` |
+
+### Font files
+
+A font file is read within bounds that follow from its size and from `maxInputBytes`, before and while the font library uses it; a file outside them is refused with `DOCUMENT_INVALID`, naming the family and the reason, and `timeoutMs` and `signal` hold while a font is read and while a text is laid out in it.
+
+- **Kinds of file.** TrueType and OpenType files are read, and WOFF files, which are unpacked first; the unpacked file counts against `maxInputBytes`. WOFF2 files, font collections and other kinds are refused (`a WOFF2 file is not read; pass the TrueType or OpenType file`).
+- **Tables.** At most 64 tables, each inside the file, with the tables that size each other in agreement (the glyph offsets ascend and end inside the outlines, there are no more widths than glyphs). Tables that no render uses are left out and never read. The numbers read from a table are bounded by its length.
+- **Glyphs.** A glyph is checked before it is first used: its outline has at most 150,000,000 points times contours; a glyph put together from parts has parts that are in the font, at most 16 levels deep and with at most 65,535 points together; a CFF glyph program runs at most 65,536 operators, with subroutines at most 10 deep and a stack of at most 48 values. At most 64 kerning tables.
+- **Laying out a text.** Lookups that call lookups are nested at most 16 deep; a run of text gives at most 16 glyphs a character plus 64, and never more than 16,384 (or the characters of the run, if more); the work of layout is counted and bounded at 2,000,000 steps a character; one set of marks holds at most 262,144 glyphs, and the distances, in glyphs, from the marks of a run to the glyphs they are placed on add up to at most 50,000,000. The time limit is checked at least every 262,144 counted steps and every 1,024 numbers read from a table.
+- **Memory.** What the font library holds for the tables read and the glyphs made is estimated as they are read, plus 1,600,000 bytes a font; for the fonts of one render together it is at most 32 times `maxInputBytes`, and never less than 256,000,000 bytes, so that a low `maxInputBytes` does not refuse fonts that a render with the default reads. Past it the render rejects with `LIMIT_EXCEEDED`, `{ limit: 'maxFontTables', value }`.
+
+These bounds hold the same with and without the faster layout tables (see [`fontLookups`](render.md#fontlookups)) and with and without the font memory. A damaged font that is accepted may still be drawn with wrong or missing glyphs. To bound the memory of the whole process as well, run the renderer in a process or container of its own with a memory limit.
 
 ## Time limit and abort
 
@@ -76,10 +90,10 @@ Long documents are slow (see the timings in the [README](../README.md#timings)).
 
 | Code | When | `details` |
 | --- | --- | --- |
-| `DOCUMENT_INVALID` | The document tree or the options are malformed or outside their bounds, or the options have an unknown key; a font cannot be read, is a variable font or a collection, or is registered twice; no face is registered for a family, weight and style that the text uses; a QR payload cannot be encoded, or its modules would be smaller than 0.1 point. | `path`: in the tree relative to the document (`meta.title`, `content[0].rows[1][0]`, `page.header.content[0]`), in the options starting with `options.` (`options.limits.maxPages`, `options.fonts[0].data`, `options.assets.logo.data`, `options.timeoutMs`, `options.signal`). `family` and `reason` for a font file; `family`, `weight` and `italic` for a missing face. |
+| `DOCUMENT_INVALID` | The document tree or the options are malformed or outside their bounds, or the options have an unknown key; a font cannot be read, is a variable font, a collection or a WOFF2 file, is outside the [bounds on font files](#font-files), or is registered twice; no face is registered for a family, weight and style that the text uses; a QR payload cannot be encoded, or its modules would be smaller than 0.1 point. | `path`: in the tree relative to the document (`meta.title`, `content[0].rows[1][0]`, `page.header.content[0]`), in the options starting with `options.` (`options.limits.maxPages`, `options.fonts[0].data`, `options.assets.logo.data`, `options.timeoutMs`, `options.signal`). `family` and `reason` for a font file; `family`, `weight` and `italic` for a missing face. |
 | `MISSING_GLYPH` | A character that is drawn is not in the font of its text, nor in any of the [fallback fonts](render.md#fallback-fonts); or it is refused by rule, whatever the fonts have (a private-use character, see [characters refused by rule](render.md#characters-refused-by-rule)). | `char` (for example `U+20AC`) and `font`, the face of the text (for example `Inter-400-normal`); for a character refused by rule also `reason` (type `CharacterRefusal`), for example `private use`. |
 | `ASSET_INVALID` | An asset is malformed, outside the accepted PNG or SVG subset, over `maxImagePixels`, or named by an image but not passed; or an SVG drawing is too large or too small for the image block that places it. | `asset` and `reason`; for an SVG refused where it is placed, also the `path` of the image block; for an SVG refused for a filter, live text or a blend mode, also `feature` (see [Refusals with a feature](#refusals-with-a-feature)). |
-| `LIMIT_EXCEEDED` | A limit or a fixed bound is passed. | `limit` (a field of `Limits`, or the fixed bounds `maxFonts`, `maxAssets`, `maxBidiParagraphLength` or `maxBidiNesting`) and `value`. |
+| `LIMIT_EXCEEDED` | A limit or a fixed bound is passed. | `limit` (a field of `Limits`, or the fixed bounds `maxFonts`, `maxAssets`, `maxFontTables`, `maxBidiParagraphLength` or `maxBidiNesting`) and `value`. |
 | `TIMEOUT` | The render took longer than `timeoutMs`. | `timeoutMs`. |
 | `ABORTED` | The signal was aborted. | none. |
 | `LAYOUT_IMPOSSIBLE` | The content cannot be laid out: a piece taller than the page body, content kept together that does not fit on a page (a group with `keepTogether: 'ifFits'` never is, for its own height), content wider than its column, a band that reaches into the page body, also when it does so only with the real page numbers and count, and a band that does not fit with three digits, even where the real numbers would fit; a page number or count in a band wider than its column or than the band is refused too. | `path` of the block. |

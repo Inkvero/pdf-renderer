@@ -4,6 +4,7 @@
 // Fonts built at run time from the fonts in `test/fonts`, for the tests of the limits a font is read and laid out
 // within: glyphs rewritten in place, tables replaced or added, and layout tables of a chosen size.
 
+import { deflateSync } from 'node:zlib';
 import { tableOf, withTable } from './font-tables.ts';
 
 /** The font with each table of `tables` holding its bytes, in place of its own table of that name or as a new one. */
@@ -78,3 +79,48 @@ export const glyphOf = (font: Uint8Array, codePoint: number): number => {
 
 /** A table of `length` zero bytes, for a table whose presence alone is what a test looks at. */
 export const zeros = (length: number): Uint8Array => new Uint8Array(length);
+
+/**
+ * The font as a WOFF file: each table deflated where that makes it smaller, else stored as it is, in the order of the
+ * font's directory.
+ */
+export const woff = (font: Uint8Array): Uint8Array => {
+  const source = Buffer.from(font);
+  const count = source.readUInt16BE(4);
+  const tables: { tag: string; checksum: number; plain: Buffer; packed: Buffer }[] = [];
+  let sfntSize = 12 + 16 * count;
+  for (let i = 0; i < count; i += 1) {
+    const entry = 12 + 16 * i;
+    const offset = source.readUInt32BE(entry + 8);
+    const plain = source.subarray(offset, offset + source.readUInt32BE(entry + 12));
+    const deflated = deflateSync(plain);
+    tables.push({ tag: source.toString('latin1', entry, entry + 4), checksum: source.readUInt32BE(entry + 4), plain, packed: deflated.length < plain.length ? deflated : plain });
+    sfntSize += (plain.length + 3) & ~3;
+  }
+  const head = Buffer.alloc(44 + 20 * count);
+  head.write('wOFF', 0, 'latin1');
+  source.copy(head, 4, 0, 4);
+  head.writeUInt16BE(count, 12);
+  head.writeUInt32BE(sfntSize, 16);
+  head.writeUInt16BE(1, 20);
+  const parts: Buffer[] = [head];
+  let at = head.length;
+  tables.forEach(({ tag, checksum, plain, packed }, i) => {
+    const entry = 44 + 20 * i;
+    head.write(tag, entry, 'latin1');
+    head.writeUInt32BE(at, entry + 4);
+    head.writeUInt32BE(packed.length, entry + 8);
+    head.writeUInt32BE(plain.length, entry + 12);
+    head.writeUInt32BE(checksum, entry + 16);
+    const padded = Buffer.alloc((packed.length + 3) & ~3);
+    packed.copy(padded);
+    parts.push(padded);
+    at += padded.length;
+  });
+  head.writeUInt32BE(at, 8);
+  return new Uint8Array(Buffer.concat(parts));
+};
+
+/** The font with its `name` table followed by `extra` bytes, each `fill`, that nothing reads: a larger file. */
+export const withLargerName = (font: Uint8Array, extra: number, fill: number): Uint8Array =>
+  withTable(font, 'name', Buffer.concat([tableOf(font, 'name'), Buffer.alloc(extra, fill)]));
