@@ -4,6 +4,7 @@
 import type PDFDocument from 'pdfkit';
 import type { DocumentOptions, PDFGradient, PDFImage, PDFStructureElement } from 'pdfkit';
 import { RenderError } from './errors.ts';
+import type { FontSession } from './font-reader.ts';
 import type { Face, FontBook, KeptRun, Shaping } from './fonts.ts';
 import type { Font } from 'fontkit';
 import type { Guard } from './guard.ts';
@@ -493,6 +494,8 @@ interface Shared {
   observe: ((text: string, glyphs: number[], width: number) => void) | undefined;
   /** The transparency groups of the document. */
   transparency: Transparency;
+  /** Where the calls of the fonts are made (`FontSession.enter`), if the fonts are read by a render's font book. */
+  session: FontSession | undefined;
 }
 
 /**
@@ -524,6 +527,11 @@ const drawnFeatures = (doc: PDFDocument, shared: Shared, item: Extract<Item, { k
 };
 
 const draw = (doc: PDFDocument, shared: Shared, item: Item | Shape): void => {
+  if (item.kind === 'text' && shared.session) shared.session.enter(() => drawItem(doc, shared, item));
+  else drawItem(doc, shared, item);
+};
+
+const drawItem = (doc: PDFDocument, shared: Shared, item: Item | Shape): void => {
   switch (item.kind) {
     case 'text':
       if (item.text === '') return;
@@ -633,6 +641,7 @@ export class PdfkitWriter implements Writer {
   private readonly observe: ((text: string, glyphs: number[], width: number) => void) | undefined;
   private readonly runs: KeptRuns | undefined;
   private readonly features: FontFeatures;
+  private readonly session: FontSession | undefined;
   private readonly pictures: PictureSession | undefined;
 
   /**
@@ -656,6 +665,7 @@ export class PdfkitWriter implements Writer {
       observe?: (text: string, glyphs: number[], width: number) => void;
       runs?: KeptRuns;
       features?: FontFeatures;
+      session?: FontSession;
       pictures?: PictureSession;
     } = {},
   ) {
@@ -667,6 +677,7 @@ export class PdfkitWriter implements Writer {
     this.observe = options.observe;
     this.runs = options.runs;
     this.features = options.features ?? new FontFeatures(options.guard?.checkpoint);
+    this.session = options.session;
     this.pictures = options.pictures;
   }
 
@@ -741,7 +752,11 @@ export class PdfkitWriter implements Writer {
       for (const item of page.items) if (item.kind === 'text') faces.set(item.face.key, item.face);
     }
     // A face read once for the writer is drawn with that font, so pdfkit does not read the file again.
-    for (const face of faces.values()) doc.registerFont(face.key, face._draw ?? face.data);
+    const register = (): void => {
+      for (const face of faces.values()) doc.registerFont(face.key, face._draw ?? face.data);
+    };
+    if (this.session) this.session.enter(register);
+    else register();
 
     // The whole structure tree up front, so marked content on any page can join its element:
     // one element may collect pieces from several pages.
@@ -770,7 +785,7 @@ export class PdfkitWriter implements Writer {
     try {
       for (const page of laidOut.pages) {
         doc.addPage({ size: [page.width, page.height], margin: 0 });
-        const shared: Shared = { images, gradients: new Map(), budget, checkpoint, layouts, features: this.features, remember: this.reuseLayouts, observe: this.observe, transparency };
+        const shared: Shared = { images, gradients: new Map(), budget, checkpoint, layouts, features: this.features, remember: this.reuseLayouts, observe: this.observe, transparency, session: this.session };
         for (const group of groupByRef(page.items)) {
           const ref = group[0]!;
           if (readsTyped(ref)) {
@@ -816,6 +831,8 @@ export class PdfkitWriter implements Writer {
     }
 
     for (const tag of laidOut.tags) if (tag.parent === null) elements.get(tag.id)!.element.end();
-    doc.end();
+    // Embeds the fonts, reading their glyphs.
+    if (this.session) this.session.enter(() => doc.end());
+    else doc.end();
   }
 }

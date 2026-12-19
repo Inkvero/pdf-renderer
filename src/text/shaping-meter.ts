@@ -1,0 +1,738 @@
+// Copyright 2026 The Inkvero Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// The work of laying out text, counted for one render (`ShapingMeter`, bounds of row 13 of the font rules): by the
+// copied lookup code (`src/vendor/fontkit-lookups/`) where it is installed; by the meter of this file on fontkit's own
+// processors where that copy stands aside (another fontkit); and on the processor of Apple's tables (`morx`), which the
+// copy does not cover. Everything is put on the processors of one font object as own properties, never on their
+// prototypes.
+
+import type { Font } from 'fontkit';
+import { RenderError } from '../errors.ts';
+import { CAPS, CHARGES, ENFORCE_LAYOUT, enforced, most } from '../font-limits.ts';
+import type { FontOwner, FontSession } from '../font-reader.ts';
+
+interface Info {
+  isMark: boolean;
+  markAttachment: number | null;
+}
+interface Coverage {
+  version: number;
+  glyphs?: unknown[];
+  rangeRecords?: { start: number; end: number }[];
+}
+type Sequence = readonly unknown[];
+/** A rule of a context, plain (`classes` where it is by classes) or chained. */
+interface Rule {
+  backtrack?: Sequence;
+  input?: Sequence;
+  classes?: Sequence;
+  lookahead?: Sequence;
+}
+interface ClassDef {
+  version: number;
+  classRangeRecord?: unknown[];
+}
+interface LookupRecord {
+  sequenceIndex: number;
+  lookupListIndex: number;
+}
+interface Lazy<T> {
+  get(index: number): T | null | undefined;
+}
+type RuleSets = readonly (readonly Rule[] | null)[];
+interface Subtable {
+  version?: number;
+  coverage?: Coverage;
+  /** Of an extension: the type of what it stands for, and that itself. */
+  lookupType?: number;
+  extension?: Subtable;
+  /** Of contexts. */
+  ruleSets?: RuleSets;
+  chainRuleSets?: RuleSets;
+  classSet?: RuleSets;
+  chainClassSet?: RuleSets;
+  classDef?: ClassDef;
+  backtrackClassDef?: ClassDef;
+  inputClassDef?: ClassDef;
+  lookaheadClassDef?: ClassDef;
+  coverages?: readonly Coverage[];
+  backtrackCoverage?: readonly Coverage[];
+  inputCoverage?: readonly Coverage[];
+  lookaheadCoverage?: readonly Coverage[];
+  /** Of positioning. */
+  classDef1?: ClassDef;
+  classDef2?: ClassDef;
+  markCoverage?: Coverage;
+  baseCoverage?: Coverage;
+  ligatureCoverage?: Coverage;
+  mark1Coverage?: Coverage;
+  mark2Coverage?: Coverage;
+  sequences?: Lazy<Sequence>;
+  ligatureSets?: Lazy<Sequence>;
+  pairSets?: Lazy<Sequence>;
+}
+interface Lookup {
+  lookupType: number;
+  subTables: readonly Subtable[];
+  flags: { flags: { useMarkFilteringSet?: boolean; ignoreMarks?: boolean; ignoreBaseGlyphs?: boolean; ignoreLigatures?: boolean }; markAttachmentType?: number };
+  markFilteringSet?: number;
+}
+interface LookupEntry {
+  feature: string;
+  index: number;
+  lookup: Lookup;
+}
+interface GlyphIterator {
+  index: number;
+  readonly cur: { features: object };
+  move(direction: number): unknown;
+  reset(options: unknown, index: number, markFilteringSet: Set<number> | null): void;
+}
+/** fontkit's `OTProcessor`, as far as it is counted. */
+interface Processor {
+  font: Font;
+  table: { lookupList: Lazy<Lookup> | null };
+  glyphs: Info[];
+  positions: unknown;
+  glyphIterator: GlyphIterator;
+  currentFeature: string | null;
+  userFeatures: unknown;
+  direction: string;
+  ligatureID: number;
+  isReverseLookup(lookup: Lookup): boolean;
+  features: Record<string, { lookupListIndexes: number[] } | undefined>;
+  lookupsForFeatures(features?: string[], exclude?: number[]): LookupEntry[];
+  applyLookups(lookups: LookupEntry[], glyphs: Info[], positions: unknown): void;
+  applyLookup(type: number, table: Subtable): unknown;
+  applyLookupList(records: LookupRecord[], inputLength: number): unknown;
+  coverageIndex(coverage: Coverage, glyph?: number): number;
+  getClassID(glyph: number, classes: ClassDef): number;
+  match(sequenceIndex: number, sequence: unknown[], fn: unknown, matched?: number[]): unknown;
+  getMarkFilteringSet(lookup: Lookup): Set<number> | null;
+  fixAttachments?(glyphs: Info[], positions: unknown): void;
+}
+interface Limits {
+  ops: number;
+  len: number;
+}
+interface AppleProcessor {
+  limits: Limits;
+  process(glyphs: unknown[], features?: unknown): unknown;
+  processSubtable(subtable: unknown, glyphs: unknown[]): unknown;
+  glyphs: unknown[];
+  _insertGlyphs(index: number, action: number, count: number, before: boolean): number;
+  /** Its own property, bound to it: the name is the library's. */
+  processIndicRearragement(glyph: unknown, entry: { flags: number }, index: number): unknown;
+}
+interface Inside extends Font {
+  _variationProcessor?: unknown;
+  _layoutEngine: { engine?: { GSUBProcessor?: Processor | null; GPOSProcessor?: Processor | null; morxProcessor?: AppleProcessor } };
+  GDEF?: {
+    glyphClassDef?: ClassDef | null;
+    markAttachClassDef?: ClassDef | null;
+    markGlyphSetsDef?: { coverage?: (Coverage | null)[] } | null;
+  };
+}
+
+const TOO_MUCH = 'its layout rules take too much work';
+
+/**
+ * The work of laying out the runs of one render, counted where it is done, with the clock read every
+ * `CAPS.clockSteps` steps at most and before each piece counted ahead. The run being laid out is the one `begin`
+ * started: one at a time, and nothing in it waits.
+ */
+export class ShapingMeter {
+  readonly session: FontSession;
+  /** The font the run is laid out with. */
+  owner: FontOwner | undefined;
+  /** Steps of the run so far, and its characters. */
+  steps = 0;
+  characters = 0;
+  nesting = 0;
+  /** The bound of the steps of the run, and the steps up to which what the tables say is a good enough count (the fallback). */
+  mostSteps = 0;
+  roughly = 0;
+  mostGlyphs = 0;
+  /** Class ranges looked through for each glyph that is made or changed. */
+  ranges = 0;
+  /** The glyphs of the run, as the lookups change them (the fallback). */
+  run: readonly Info[] = [];
+  /** The result of the first coverage looked up since it was cleared (the fallback). */
+  first: number | undefined;
+  /** The distances of marks to what they are placed on, so far in the run. */
+  distances = 0;
+  /** Steps until the clock is read. */
+  #untilClock: number = CAPS.clockSteps;
+  /** Whether a bound refuses the run that passes it. */
+  #enforce = false;
+
+  constructor(session: FontSession) {
+    this.session = session;
+  }
+
+  /** Starts counting a run of `characters` laid out with the font of `owner`, whose glyph class tables have `ranges`. */
+  begin(owner: FontOwner | undefined, characters: number, ranges: number): void {
+    this.owner = owner;
+    this.steps = 0;
+    this.nesting = 0;
+    this.distances = 0;
+    this.characters = characters;
+    this.ranges = ranges;
+    this.mostSteps = CAPS.stepsPerCharacter * (characters + 16);
+    this.roughly = this.mostSteps / 4;
+    this.mostGlyphs = Math.min(CAPS.runGlyphsPerCharacter * characters + CAPS.runGlyphsBase, Math.max(CAPS.runGlyphs, characters));
+    this.#enforce = ENFORCE_LAYOUT && enforced();
+    // oxlint-disable-next-line no-this-alias -- the meter of the run being laid out, for the counts of the fallback
+    running = this;
+    // Each character is looked up among the classes when its glyph is set up.
+    this.add(characters * (1 + ranges));
+  }
+
+  /** Ends the run: its counts are noted. */
+  end(glyphs: number): void {
+    if (running === this) running = undefined;
+    this.run = [];
+    if (this.characters > 0) {
+      most('steps', this.steps);
+      most('stepsPerCharacter', this.steps / this.characters);
+      most('runGlyphs', glyphs);
+      most('runGlyphsOverCap', glyphs / this.mostGlyphs);
+    }
+  }
+
+  /** Counts `steps` about to be done (or, where they are known only then, just done), and reads the clock when it is time. */
+  add(steps: number): void {
+    this.steps += steps;
+    if ((this.#untilClock -= steps) < 0) this.#clock();
+    if (this.steps > this.mostSteps && this.#enforce) this.refuse(TOO_MUCH);
+  }
+
+  /** Reads the clock without counting a step: for work on the font's tables rather than on the run. */
+  tick(steps: number): void {
+    if ((this.#untilClock -= steps) < 0) this.#clock();
+  }
+
+  #clock(): void {
+    this.#untilClock = CAPS.clockSteps;
+    this.session.ticks = -1;
+    this.session.attend(this.owner);
+  }
+
+  /** Begins a list of lookups that another one calls. */
+  enter(): void {
+    this.nesting += 1;
+    most('nesting', this.nesting);
+    if (this.nesting > CAPS.nesting && this.#enforce) this.refuse(`its layout rules are nested more than ${CAPS.nesting} deep`);
+  }
+
+  leave(): void {
+    this.nesting -= 1;
+  }
+
+  /** Before the run gets `count` glyphs. */
+  glyphs(count: number): void {
+    most('runGlyphsOverCap', count / this.mostGlyphs);
+    if (count > this.mostGlyphs && this.#enforce) this.refuse('its layout rules make too many glyphs of a text');
+  }
+
+  /** Before a set of marks of `width` glyphs is made. */
+  markSet(width: number): void {
+    most('markSetWidth', width);
+    if (width > CAPS.markSetWidth && this.#enforce) this.refuse('it has a set of marks that is too large');
+    this.add(width);
+    this.session.hold(Math.min(width, 65_536) * CHARGES.setEntry);
+  }
+
+  /** A mark placed `distance` glyphs from what it is placed on. */
+  markDistance(distance: number): void {
+    this.distances += distance;
+    most('markDistances', this.distances);
+    if (this.distances > CAPS.markDistances && this.#enforce) this.refuse('its layout rules place marks too far away');
+  }
+
+  refuse(reason: string): never {
+    if (this.owner === undefined) throw new Error(`internal error: ${reason}`);
+    return this.session.refuse(this.owner, reason);
+  }
+}
+
+/** The meter of the run being laid out, if any. */
+let running: ShapingMeter | undefined;
+const currentMeter = (): ShapingMeter | undefined => running;
+
+/**
+ * The one error of a render that would lay text out with a font's layout tables where nothing can count that work:
+ * the font library is not the version this package depends on, and has not the methods the counts need.
+ */
+export function unmeteredLayout(): RenderError {
+  return new RenderError(
+    'DOCUMENT_INVALID',
+    'Text cannot be laid out with the layout tables of a font: the font library (fontkit) is not the version this package depends on.',
+    { reason: 'font library version' },
+  );
+}
+
+/** The glyph class ranges of the font's `GDEF`, which each glyph made or changed is looked up among. */
+export const classRanges = (font: Font): number => {
+  const inside = font as Inside;
+  const ranges = (inside.GDEF?.glyphClassDef?.classRangeRecord?.length ?? 0) + (inside.GDEF?.markAttachClassDef?.classRangeRecord?.length ?? 0);
+  most('classRanges', ranges);
+  return ranges;
+};
+
+/**
+ * Puts the meter of this file on fontkit's own processors of a layout engine it has just made, for a font object the
+ * copied lookup code is not on: the fallback by method name, and on Apple's tables. Throws `unmeteredLayout()` when
+ * a processor lacks a method the counts need.
+ */
+export function meterEngine(engine: unknown, font: Font, meter: ShapingMeter, fallback: boolean): void {
+  const inner = (engine as { engine?: { GSUBProcessor?: Processor | null; GPOSProcessor?: Processor | null; morxProcessor?: AppleProcessor } } | null)?.engine;
+  if (typeof inner !== 'object' || inner === null) return;
+  if (inner.morxProcessor) meterApple(inner.morxProcessor, meter);
+  if (!fallback) return;
+  const ranges = classRanges(font);
+  for (const processor of [inner.GSUBProcessor, inner.GPOSProcessor]) if (processor) meterProcessor(processor, ranges);
+}
+
+/** The methods a processor must have, and has from its prototype. */
+const METHODS = ['lookupsForFeatures', 'applyLookups', 'applyLookup', 'applyLookupList', 'coverageIndex', 'getClassID', 'match', 'getMarkFilteringSet'] as const;
+
+/**
+ * What one place of the run costs in a lookup at most: `steps`, as the counted twin would count them and more, and
+ * `walks`, how often it may walk over the run past glyphs it ignores. Both hold without the lists of lookups a context
+ * calls, which are counted when they are.
+ */
+interface Weight {
+  steps: number;
+  walks: number;
+}
+
+/** The most steps done on one count. What may take more is done by the twin, which counts each step of it. */
+const UNCOUNTED = 262_144;
+
+/** The most steps of one count for the glyphs that one glyph becomes, which cannot be counted one at a time. */
+const MADE = 1 << 26;
+/** The most lookups put in order in one go. */
+const LISTED = 4096;
+
+/** What the tables say a lookup costs at most. `Infinity` where they do not, or only once more of them is read. */
+class Scale {
+  readonly positioning: boolean;
+  readonly ranges: number;
+  readonly #weights: (Weight | undefined)[] = [];
+  readonly #lookups: Lazy<Lookup> | null;
+
+  constructor(processor: Processor, ranges: number) {
+    this.positioning = typeof processor.fixAttachments === 'function';
+    this.ranges = ranges;
+    this.#lookups = processor.table.lookupList;
+  }
+
+  /** The steps of the lookup at `index` of the list, at one place of a run of `length` glyphs. */
+  at(index: number, length: number): number {
+    const { steps, walks } = (this.#weights[index] ??= this.#weigh(this.#lookups?.get(index)));
+    return walks === 0 ? steps : steps + walks * length;
+  }
+
+  #weigh(lookup: Lookup | null | undefined): Weight {
+    // The library fails there: the twin does too.
+    if (!lookup) return { steps: Infinity, walks: 0 };
+    const { flags, markAttachmentType } = lookup.flags;
+    const skips = flags.ignoreMarks || flags.ignoreBaseGlyphs || flags.ignoreLigatures || flags.useMarkFilteringSet || markAttachmentType;
+    const weight = { steps: 1, walks: 0 };
+    let walks = 0;
+    for (const table of lookup.subTables) {
+      running!.tick(1);
+      walks += this.#subtable(lookup.lookupType, table, weight);
+    }
+    if (skips) weight.walks += walks;
+    return weight;
+  }
+
+  /** Adds what a subtable costs to `weight`; returns how often it walks over the run, if its lookup ignores glyphs. */
+  #subtable(type: number, table: Subtable | null | undefined, weight: Weight): number {
+    weight.steps += 1;
+    const context = this.positioning ? type - 2 : type;
+    if (table && (context === 5 || context === 6)) return this.#context(table, weight);
+    if (table && context === 7) {
+      // One level, as fonts have it.
+      if (table.lookupType !== type) return this.#subtable(table.lookupType!, table.extension, weight);
+    } else if (table && this.positioning) {
+      if (type === 1) return covered(weight, [table.coverage]);
+      if (type === 2 && table.version === 1) {
+        countLists(table.pairSets!, () => 1);
+        return 1 + covered(weight, [table.coverage]);
+      }
+      if (type === 2 && table.version === 2) {
+        weight.steps += 1 + classes(table.classDef1) + classes(table.classDef2);
+        return 1 + covered(weight, [table.coverage]);
+      }
+      if (type === 3) return 1 + covered(weight, [table.coverage, table.coverage]);
+      // The way back to the glyph a mark is placed on, whatever the lookup ignores.
+      if (type === 4 || type === 5) weight.walks += 1;
+      if (type === 4) return covered(weight, [table.markCoverage, table.baseCoverage]);
+      if (type === 5) return covered(weight, [table.markCoverage, table.ligatureCoverage]);
+      if (type === 6) return 1 + covered(weight, [table.mark1Coverage, table.mark2Coverage]);
+    } else if (table) {
+      weight.steps += this.ranges;
+      if (type === 1 || type === 3) return covered(weight, [table.coverage]);
+      if (type === 2) {
+        const { ranges } = this;
+        countLists(table.sequences!, () => 1 + ranges, true);
+        return covered(weight, [table.coverage]);
+      }
+      if (type === 4) {
+        // A ligature is put in its place, and what follows is moved up.
+        weight.walks += 2;
+        countLists(table.ligatureSets!, (ligature) => 2 + ((ligature as { components?: Sequence } | null)?.components?.length ?? 0));
+        return 1 + covered(weight, [table.coverage]);
+      }
+      if (type === 8) {
+        weight.steps += 4 + 3 * table.backtrackCoverage!.length + table.lookaheadCoverage!.length;
+        return 4 + covered(weight, [table.coverage]) + covered(weight, table.backtrackCoverage!) + covered(weight, table.lookaheadCoverage!);
+      }
+    }
+    // Nothing the library knows.
+    weight.steps = Infinity;
+    return 0;
+  }
+
+  #context(table: Subtable, weight: Weight): number {
+    const { backtrackCoverage, lookaheadCoverage } = table;
+    const inputs = table.coverages ?? table.inputCoverage;
+    if (inputs) {
+      const back = backtrackCoverage?.length ?? 0;
+      weight.steps += 4 + 4 * back + 2 * inputs.length + (lookaheadCoverage?.length ?? 0);
+      for (const list of [inputs, backtrackCoverage, lookaheadCoverage]) covered(weight, list ?? []);
+      return 6;
+    }
+    // By glyphs, or by classes, each looked up again for each glyph of each rule.
+    const sets = table.ruleSets ?? table.chainRuleSets ?? table.classSet ?? table.chainClassSet;
+    const input = classes(table.classDef ?? table.inputClassDef);
+    const back = classes(table.backtrackClassDef);
+    const ahead = classes(table.lookaheadClassDef);
+    weight.steps += covers(table.coverage) + input;
+    let most = 0;
+    let rules = 0;
+    for (const set of sets ?? []) {
+      let steps = 0;
+      for (const rule of set ?? []) {
+        const backtrack = rule.backtrack?.length ?? 0;
+        const inputLength = (rule.input ?? rule.classes ?? []).length;
+        steps += 4 + backtrack * (4 + back) + inputLength * (2 + input) + (rule.lookahead?.length ?? 0) * (1 + ahead);
+      }
+      running!.tick(1 + (set?.length ?? 0));
+      most = Math.max(most, steps);
+      rules = Math.max(rules, set?.length ?? 0);
+    }
+    weight.steps += most;
+    return 6 * rules;
+  }
+}
+
+/**
+ * Has the lists of a subtable that are read when they are used counted then: each as a whole before it is gone through,
+ * a long one as the library gets to each of its items. `made`: its items are glyphs put in the run for one.
+ */
+function countLists(lists: Lazy<Sequence>, cost: (item: unknown) => number, made = false): void {
+  // Done already, by a render that was stopped before the lookup was weighed.
+  if (Object.hasOwn(lists, 'get')) return;
+  const costs: number[] = [];
+  const { get } = lists;
+  lists.get = function (index) {
+    const list = get.call(this, index);
+    // A table kept in the memory may be used by a render that counts nothing.
+    const meter = currentMeter();
+    if (!list || meter === undefined) return list;
+    const steps = (costs[index] ??= list.reduce<number>((sum, item) => sum + cost(item), 1));
+    if (made) {
+      meter.glyphs(meter.run.length + list.length - 1);
+      // Each of them is looked up among the classes, all in one go.
+      if (steps > MADE) meter.refuse(TOO_MUCH);
+    }
+    if (steps <= UNCOUNTED || made) {
+      meter.add(steps);
+      return list;
+    }
+    return {
+      *[Symbol.iterator]() {
+        for (const item of list) {
+          meter.add(cost(item));
+          yield item;
+        }
+      },
+    } as unknown as Sequence;
+  };
+}
+
+/** Adds the coverages a subtable looks through; that walks nowhere. */
+const covered = (weight: Weight, coverages: readonly (Coverage | null | undefined)[]): number => {
+  for (const coverage of coverages) weight.steps += covers(coverage);
+  return 0;
+};
+const covers = (coverage: Coverage | null | undefined): number => 1 + (coverage?.glyphs?.length ?? coverage?.rangeRecords?.length ?? 0);
+const classes = (definition: ClassDef | null | undefined): number => 1 + (definition?.classRangeRecord?.length ?? 0);
+
+/** The scale of each table, kept with it: the copies of a font share what is read of it. */
+const scales = new WeakMap<object, Scale>();
+
+/** A processor whose work is counted. */
+interface Metered extends Processor {
+  scale: Scale;
+  /** The most steps on one count. */
+  limit: number;
+  twin: Processor | undefined;
+  /** The sets of marks made so far, by what they are made from. */
+  markSets: Set<Coverage>;
+}
+
+/**
+ * Counts the work of a processor before it is done, a lookup at a time, from what its tables say it costs at most. A
+ * lookup of which they do not say it, or too much for one count, is done by a twin of the processor that counts every
+ * step (`meterSteps`).
+ */
+function meterProcessor(processor: Processor, ranges: number): void {
+  for (const method of METHODS) {
+    if (typeof processor[method] !== 'function' || Object.hasOwn(processor, method)) throw unmeteredLayout();
+  }
+  let scale = scales.get(processor.table);
+  if (scale === undefined) {
+    scale = new Scale(processor, ranges);
+    scales.set(processor.table, scale);
+  }
+  library ??= Object.getPrototypeOf(processor) as Processor;
+  const metered = processor as Metered;
+  metered.scale = scale;
+  // With variations a position is worked out from as many numbers as the font likes.
+  metered.limit = (processor.font as Inside)._variationProcessor ? 0 : UNCOUNTED;
+  metered.twin = undefined;
+  metered.markSets = new Set();
+  metered.lookupsForFeatures = lookupsForFeatures;
+  metered.applyLookups = applyLookups;
+  metered.applyLookupList = applyLookupList;
+  metered.getMarkFilteringSet = getMarkFilteringSet;
+  if (scale.positioning) metered.fixAttachments = fixAttachments;
+}
+
+/** The library's own methods: those used of it here are the same for both processors. */
+let library: Processor | undefined;
+
+/** The twin of a processor, where the processor is now. */
+function twinOf(processor: Metered): Processor {
+  let { twin } = processor;
+  if (twin === undefined) {
+    twin = Object.create(Object.getPrototypeOf(processor) as object) as Processor;
+    twin.font = processor.font;
+    twin.table = processor.table;
+    twin.getMarkFilteringSet = (lookup) => processor.getMarkFilteringSet(lookup);
+    meterSteps(twin, processor.scale, running!);
+    processor.twin = twin;
+  }
+  twin.glyphs = processor.glyphs;
+  twin.positions = processor.positions;
+  twin.glyphIterator = processor.glyphIterator;
+  twin.currentFeature = processor.currentFeature;
+  twin.userFeatures = processor.userFeatures;
+  twin.direction = processor.direction;
+  twin.ligatureID = processor.ligatureID;
+  return twin;
+}
+
+function lookupsForFeatures(this: Processor, features: string[] = [], exclude?: number[]): LookupEntry[] {
+  let lists = 0;
+  for (const tag of features) lists += this.features[tag]?.lookupListIndexes.length ?? 0;
+  running!.add(lists * (1 + (exclude?.length ?? 0)));
+  if (lists <= LISTED || features.length === 1) return library!.lookupsForFeatures.call(this, features, exclude);
+  // Long lists a feature at a time, so that the clock is read between them. The order of equal indexes stays.
+  const all: LookupEntry[] = [];
+  for (const tag of features) for (const entry of this.lookupsForFeatures([tag], exclude)) all.push(entry);
+  return all.sort((a, b) => a.index - b.index);
+}
+
+/** As the library does it, but for the counts and the twin. */
+function applyLookups(this: Processor, lookups: LookupEntry[], glyphs: Info[], positions: unknown): void {
+  library!.applyLookups.call(this, [], glyphs, positions);
+  const { scale, limit: most } = this as Metered;
+  const meter = running!;
+  meter.run = glyphs;
+  const iterator = this.glyphIterator;
+  for (const { feature, index, lookup } of lookups) {
+    this.currentFeature = feature;
+    const direction = this.isReverseLookup(lookup) ? -1 : 1;
+    iterator.reset(lookup.flags, direction === -1 ? glyphs.length - 1 : 0, this.getMarkFilteringSet(lookup));
+    let { length } = glyphs;
+    let each = scale.at(index, length);
+    // From a quarter of what the run may take each step is counted, so that no font is refused for work it does not do.
+    const limit = meter.steps + each * length > meter.roughly ? 0 : most;
+    let whole = each * length <= limit;
+    meter.add(whole ? (1 + each) * length : length);
+    let worker = each <= limit ? this : twinOf(this as Metered);
+    while (iterator.index >= 0 && iterator.index < glyphs.length) {
+      // A lookup it called made more glyphs.
+      if (glyphs.length > length) {
+        meter.add(glyphs.length - length);
+        length = glyphs.length;
+        each = scale.at(index, length);
+        whole = false;
+        if (each > limit) worker = twinOf(this as Metered);
+      }
+      if (feature in iterator.cur.features) {
+        if (!whole && worker === this) meter.add(each);
+        for (const table of lookup.subTables) if (worker.applyLookup(lookup.lookupType, table)) break;
+      }
+      iterator.move(direction);
+    }
+    if (worker !== this) this.ligatureID = worker.ligatureID;
+  }
+}
+
+function applyLookupList(this: Processor, records: LookupRecord[], inputLength: number): unknown {
+  const { scale, limit: most } = this as Metered;
+  const limit = running!.steps > running!.roughly ? 0 : most;
+  const { length } = this.glyphs;
+  let steps = inputLength + length;
+  for (const { sequenceIndex, lookupListIndex } of records) {
+    steps += 1 + sequenceIndex + length + scale.at(lookupListIndex, length);
+    if (steps > limit) break;
+  }
+  if (steps > limit) {
+    const twin = twinOf(this as Metered);
+    const done = twin.applyLookupList(records, inputLength);
+    this.ligatureID = twin.ligatureID;
+    return done;
+  }
+  running!.enter();
+  running!.add(steps);
+  const done = library!.applyLookupList.call(this, records, inputLength);
+  running!.nesting -= 1;
+  return done;
+}
+
+/** Counts each step of a processor as it is done. */
+function meterSteps(processor: Processor, scale: Scale, meter: ShapingMeter): void {
+  const { applyLookup, applyLookupList, coverageIndex, getClassID, match } = processor;
+  const { positioning } = scale;
+
+  processor.applyLookup = function (type, table) {
+    meter.add(1);
+    meter.first = undefined;
+    const done = applyLookup.call(this, type, table);
+    if (positioning) {
+      // Walked in one go by the step just done.
+      if ((type === 4 || type === 5) && meter.first !== undefined && meter.first !== -1) meter.add(this.glyphIterator.index + 1 - markBase(this.glyphs, this.glyphIterator.index));
+    } else if (done && type !== 5 && type !== 6 && type !== 7) meter.add(meter.ranges);
+    return done;
+  };
+
+  processor.applyLookupList = function (records, inputLength) {
+    meter.enter();
+    // Each record walks to its place in the run, also past the end of it.
+    let steps = inputLength;
+    for (const { sequenceIndex, lookupListIndex } of records) {
+      steps += 1 + sequenceIndex;
+      // Not for what it says: it has the lists of the lookup counted.
+      scale.at(lookupListIndex, 0);
+    }
+    meter.add(steps);
+    const done = applyLookupList.call(this, records, inputLength);
+    meter.nesting -= 1;
+    return done;
+  };
+
+  processor.coverageIndex = function (coverage, glyph) {
+    meter.add(((coverage.version === 1 ? coverage.glyphs?.length : coverage.rangeRecords?.length) ?? 0) + 1);
+    const index = coverageIndex.call(this, coverage, glyph);
+    meter.first ??= index;
+    return index;
+  };
+
+  processor.getClassID = function (glyph, classes) {
+    meter.add(classes.version === 2 ? (classes.classRangeRecord?.length ?? 0) : 1);
+    return getClassID.call(this, glyph, classes);
+  };
+
+  processor.match = function (sequenceIndex, sequence, fn, matched) {
+    meter.add(1 + Math.abs(sequenceIndex));
+    const done = match.call(this, sequenceIndex, sequence, fn, matched);
+    if (matched !== undefined) meter.add(matched.length);
+    else if (done) meter.add(sequence.length);
+    return done;
+  };
+}
+
+/** Counts a set of marks when it is made, once for each copy of the font. */
+function getMarkFilteringSet(this: Processor, lookup: Lookup): Set<number> | null {
+  if (!lookup.flags.flags.useMarkFilteringSet) return null;
+  const { markSets } = this as Metered;
+  const coverage = (this.font as Inside).GDEF?.markGlyphSetsDef?.coverage?.[lookup.markFilteringSet!];
+  if (coverage && !markSets.has(coverage)) {
+    let width = coverage.glyphs?.length ?? 0;
+    for (const { start, end } of coverage.rangeRecords ?? []) width += Math.max(0, end - start + 1);
+    markSets.add(coverage);
+    running!.markSet(width);
+  }
+  return library!.getMarkFilteringSet.call(this, lookup);
+}
+
+function fixAttachments(this: Processor, glyphs: Info[], positions: unknown): void {
+  let distances = 0;
+  for (let i = 0; i < glyphs.length; i++) {
+    const { markAttachment } = glyphs[i]!;
+    if (markAttachment !== null) distances += Math.abs(i - markAttachment);
+  }
+  running!.markDistance(distances);
+  running!.add(glyphs.length + distances);
+  (Object.getPrototypeOf(this) as Processor).fixAttachments!.call(this, glyphs, positions);
+}
+
+/** The glyph a mark at `index` is placed on, at most: the first one before it that is no mark. */
+const markBase = (glyphs: readonly Info[], index: number): number => {
+  let base = index - 1;
+  while (base >= 0 && glyphs[base]!.isMark) base -= 1;
+  return base;
+};
+
+/**
+ * The state machines of Apple's tables: the library counts their steps and glyphs itself, against caps of its own, in
+ * `limits`. The steps are counted here as they are taken, and the glyphs held to the cap of every other run.
+ */
+function meterApple(processor: AppleProcessor, meter: ShapingMeter): void {
+  if (typeof processor.processSubtable !== 'function' || typeof processor._insertGlyphs !== 'function' || !Object.hasOwn(processor, 'processIndicRearragement')) throw unmeteredLayout();
+  const { processSubtable, _insertGlyphs, processIndicRearragement } = processor;
+  let limits: Limits | undefined;
+  Object.defineProperty(processor, 'limits', {
+    configurable: true,
+    get: () => limits,
+    set(given: Limits) {
+      let { ops } = given;
+      limits = {
+        get ops() {
+          return ops;
+        },
+        set ops(left: number) {
+          meter.add(Math.max(1, ops - left));
+          ops = left;
+        },
+        len: given.len,
+      };
+    },
+  });
+  // A step with a verb moves the glyphs from there on, up to all of the run: 16 moved count as a step.
+  processor.processIndicRearragement = (glyph, entry, index) => {
+    if ((entry.flags & 0xf) !== 0) meter.add(processor.glyphs.length >> 4);
+    return processIndicRearragement(glyph, entry, index);
+  };
+  processor._insertGlyphs = function (index, action, count, before) {
+    most('sequence', count);
+    meter.glyphs(this.glyphs.length + count);
+    return _insertGlyphs.call(this, index, action, count, before);
+  };
+  processor.processSubtable = function (subtable, glyphs) {
+    meter.add(1 + glyphs.length);
+    const done = processSubtable.call(this, subtable, glyphs);
+    most('runGlyphs', glyphs.length);
+    return done;
+  };
+}
+

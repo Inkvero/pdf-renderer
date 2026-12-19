@@ -7,7 +7,10 @@
 
 import { asCheck } from './check.ts';
 import { RenderError } from './errors.ts';
+import { tally } from './font-limits.ts';
+import { FontSession } from './font-reader.ts';
 import { FontBook, fontMemory } from './fonts.ts';
+import type { FontBookOptions, FontInput } from './fonts.ts';
 import { createGuard } from './guard.ts';
 import { readInput } from './input.ts';
 import { documentStyle } from './layout/style.ts';
@@ -82,15 +85,36 @@ export async function createTextChecker(options: Omit<RenderOptions, 'assets' | 
     const { signal, timeoutMs, limits, fonts, fallbackFonts, rememberFonts, inputBytes } = readCheckerOptions(options);
     const guard = createGuard({ signal, timeoutMs, started });
     // As `render` builds it, but for the bound on shaped text: a check shapes nothing.
-    const book = new FontBook(fonts, {
-      checkpoint: guard.checkpoint,
-      fallbackFonts,
-      ...(rememberFonts ? { memory: fontMemory } : {}),
-    });
+    const bookOptions: FontBookOptions = { checkpoint: guard.checkpoint, fallbackFonts, maxInputBytes: limits.maxInputBytes };
+    let book = openBook(fonts, bookOptions, rememberFonts);
     const bounds: CheckerBounds = { inputBytes, maxInputBytes: limits.maxInputBytes, maxItems: limits.maxItems };
-    return { check: (paragraph, checkOptions) => checkText(book, bounds, paragraph, checkOptions) };
+    return {
+      check: (paragraph, checkOptions) => {
+        try {
+          checkText(book, bounds, paragraph, checkOptions);
+        } catch (error) {
+          // As in a render: what others read of the fonts does not count.
+          if (!book.session.stop || !book.session.counted || !book.session.shared) throw error;
+          tally('secondRuns');
+          book = openBook(fonts, { ...bookOptions, checkpoint: () => {} }, false);
+          checkText(book, bounds, paragraph, checkOptions);
+        }
+      },
+    };
   } catch (error) {
     throw asCheck(typed(error));
+  }
+}
+
+/** The font book of a checker; as in `render`, on fonts read for it alone when what others read of them passes a bound. */
+function openBook(fonts: FontInput[], options: FontBookOptions, remember: boolean): FontBook {
+  const session = new FontSession(options.maxInputBytes ?? Infinity, options.checkpoint);
+  try {
+    return new FontBook(fonts, { ...options, session, ...(remember ? { memory: fontMemory } : {}) });
+  } catch (error) {
+    if (error !== session.stop || !session.counted || !session.shared || !remember) throw error;
+    tally('secondRuns');
+    return openBook(fonts, options, false);
   }
 }
 
@@ -100,6 +124,7 @@ function checkText(book: FontBook, bounds: CheckerBounds, paragraph: unknown, op
     const started = performance.now();
     const { signal, timeoutMs, style, lang } = readTextCheckOptions(options);
     const guard = createGuard({ signal, timeoutMs, started });
+    book.session.renew(guard.checkpoint);
     // The caller's objects are read here, once, within what the fonts leave of `maxInputBytes`; everything after
     // works on this copy (except `signal.aborted`).
     const copy = readInput({ paragraph, options: { style, lang } }, bounds.inputBytes, bounds.maxInputBytes, guard.checkpoint)

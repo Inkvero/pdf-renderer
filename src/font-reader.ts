@@ -1,0 +1,373 @@
+// Copyright 2026 The Inkvero Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// How a render reads its fonts: the tables through readers of our own, each of which sees one table and counts what is
+// read of it, within the budget and on the clock of the render that reads (`FontSession`).
+
+import { RenderError } from './errors.ts';
+import { CAPS, CHARGES, counts, enforced, most, tally } from './font-limits.ts';
+import { ShapingMeter } from './text/shaping-meter.ts';
+
+/** Steps of work between two looks at the clock. */
+const CLOCK_EVERY = 1024;
+
+/** What is known of one parsed font, shared by every render that uses it. */
+export class FontOwner {
+  /** The memory its tables are counted for, in bytes (row 12): a fixed part, and what is read of them. */
+  charge: number = CHARGES.fixed;
+  /** Set once the font passed a cap on reading it: from then on every read of it fails. */
+  failed: string | undefined;
+  /** Renders and checkers that were given the font. */
+  uses = 0;
+  readonly readers: Map<string, TableReader> = new Map();
+  /** What was found of the glyphs used so far (`font-program.ts`): the path commands of each, or why it is refused. */
+  readonly programs: Map<number, number | string> = new Map();
+  /** Takes the font out of the font memory. */
+  forget: () => void = () => {};
+}
+
+/**
+ * The fonts of one render (or one checker) while they are read: whose clock and whose budget count. Every call of a
+ * font goes through `enter`. The font library swallows errors while it reads a table, so a stop is noted here, makes
+ * every further read fail, and is thrown on leaving.
+ */
+export class FontSession {
+  /** Why the work on fonts stopped; thrown by `enter`. */
+  stop: Error | undefined;
+  /** Whether the stop may not be one on fonts read for this render alone: it came from a count kept on a font. */
+  counted = false;
+  /** What is left of the budget, in bytes, and steps until the clock is read. Below 0: something is to be done (`attend`). */
+  left: number;
+  ticks: number = CLOCK_EVERY;
+  /** The part of the budget used by what the render itself holds: glyphs and sets of them. */
+  programs = 0;
+  checkpoint: () => void;
+  /** The lists of subroutines counted so far (see `font-guard.ts`). */
+  readonly subroutines: Set<unknown> = new Set();
+  /** The work of laying out text, counted for this render. */
+  readonly meter: ShapingMeter;
+  readonly #owners = new Map<FontOwner, string>();
+  readonly #max: number;
+  /** Whether this is the session of no render: no budget, no clock, nothing kept stopped. */
+  readonly #loose: boolean;
+
+  constructor(maxInputBytes: number, checkpoint: () => void = () => {}, loose = false) {
+    this.#max = loose ? Number.MAX_SAFE_INTEGER : Math.min(CHARGES.budget * maxInputBytes, Number.MAX_SAFE_INTEGER);
+    this.left = this.#max;
+    this.checkpoint = checkpoint;
+    this.#loose = loose;
+    this.meter = new ShapingMeter(this);
+  }
+
+  /** Adds a font of the render, under the family it is registered as. */
+  adopt(owner: FontOwner, family: string): void {
+    if (this.#owners.has(owner)) return;
+    owner.uses += 1;
+    this.#owners.set(owner, family);
+    if (last === this) last = undefined;
+  }
+
+  /** The family a font was adopted under. */
+  familyOf(owner: FontOwner): string {
+    return this.#owners.get(owner) ?? '';
+  }
+
+  /** Whether another render or checker uses, or used, one of the fonts: what was counted on it may not be ours. */
+  get shared(): boolean {
+    for (const owner of this.#owners.keys()) if (owner.uses > 1) return true;
+    return false;
+  }
+
+  /** The charge of the fonts, whoever caused it, and of what this render holds. */
+  get charge(): number {
+    let sum = this.programs;
+    for (const owner of this.#owners.keys()) sum += owner.charge;
+    return sum;
+  }
+
+  /** The memory the fonts of the render may be counted for. */
+  get budget(): number {
+    return this.#max;
+  }
+
+  /** Runs `work`, all of whose reads of fonts are counted here; nothing in it may wait. Throws what stopped the reading. */
+  enter<T>(work: () => T): T {
+    if (active === this) return work();
+    if (this.stop) throw this.stop;
+    const outer = active;
+    // oxlint-disable-next-line no-this-alias -- the module's pointer to the session whose reads count now
+    active = this;
+    try {
+      // Another render may have read more of a font the two share.
+      if (last !== this) {
+        // oxlint-disable-next-line no-this-alias -- the session whose `left` is up to date
+        last = this;
+        this.left = this.#max - this.charge;
+        if (this.left < 0) this.attend();
+      }
+      const result = work();
+      // Set by a read inside `work`, whatever became of the error there.
+      if (this.stop as Error | undefined) throw this.stop;
+      return result;
+    } catch (error) {
+      throw this.stop ?? error;
+    } finally {
+      active = outer;
+    }
+  }
+
+  /** Counts `bytes` held by the render itself. */
+  hold(bytes: number): void {
+    this.programs += bytes;
+    if ((this.left -= bytes) < 0) this.attend();
+  }
+
+  /** Counts `steps` of work about to be done, or just done, and reads the clock when it is time. */
+  tick(steps: number): void {
+    if ((this.ticks -= steps) < 0) this.attend();
+  }
+
+  /** Looks at what ran out. */
+  attend(owner?: FontOwner): void {
+    if (this.stop) throw this.stop;
+    if (this.left < 0) {
+      if (enforced()) this.#overBudget();
+      this.left = Number.MAX_SAFE_INTEGER;
+    }
+    if (this.ticks < 0) {
+      this.ticks = CLOCK_EVERY;
+      try {
+        this.checkpoint();
+      } catch (error) {
+        // What was being read is dropped half read, but stays counted on the font.
+        owner?.forget();
+        this.#halt(error as Error);
+      }
+    }
+  }
+
+  /** Stops the render for what the font is. `counted`: for a count that renders before this one may have added to. */
+  refuse(owner: FontOwner, reason: string, counted = false): never {
+    owner.forget();
+    const family = this.#owners.get(owner) ?? '';
+    this.counted = counted;
+    return this.#halt(new RenderError('DOCUMENT_INVALID', `Font "${family}" cannot be used: ${reason}.`, { family, reason }));
+  }
+
+  /** Stops the render with `error`, which says what is wrong with something other than a font. */
+  fail(error: Error): never {
+    return this.#halt(error);
+  }
+
+  #overBudget(): never {
+    for (const owner of this.#owners.keys()) owner.forget();
+    this.counted = true;
+    return this.#halt(
+      new RenderError('LIMIT_EXCEEDED', `the tables read from the fonts take more than ${this.#max} bytes`, { limit: 'maxFontTables', value: this.#max }),
+    );
+  }
+
+  #halt(error: Error): never {
+    // The session of no render is never kept stopped: the next read starts afresh.
+    if (this.#loose) throw error;
+    this.stop = error;
+    this.left = -1;
+    this.ticks = -1;
+    throw error;
+  }
+
+  /** For a checker, whose checks have a clock each: a check that was stopped by its clock does not stop the next. */
+  renew(checkpoint: () => void): void {
+    this.checkpoint = checkpoint;
+    if (this.stop instanceof RenderError && (this.stop.code === 'TIMEOUT' || this.stop.code === 'ABORTED')) {
+      this.stop = undefined;
+      this.ticks = CLOCK_EVERY;
+      last = undefined;
+    }
+  }
+
+  /** Writes what was counted of the fonts into the counts object of counting mode, if it is set. */
+  report(): void {
+    const seen = counts();
+    if (!seen) return;
+    seen.budget = this.#max;
+    seen.charge = this.charge;
+    seen.programs = this.programs;
+    seen.tables = {};
+    for (const [owner, family] of this.#owners) {
+      for (const [tag, reader] of owner.readers) {
+        seen.tables[`${family}/${tag}`] = { reads: reader.reads, positions: reader.positions, copied: reader.copied, programReads: reader.programReads, length: reader.length };
+      }
+    }
+  }
+}
+
+/** Whoever reads a font outside `enter` (a font book made directly, a test): counted, without a budget or a clock. */
+const loose: FontSession = new FontSession(Infinity, () => {}, true);
+
+let active: FontSession = loose;
+/** The session that counted last: only then is its `left` up to date. */
+let last: FontSession | undefined;
+
+/** The session whose work runs now. */
+export const session = (): FontSession => active;
+
+/**
+ * One table of a font as the font library reads it: a stream like the one it makes itself, over the bytes of the table
+ * alone, its positions from 0. A number past its end fails, a range of bytes is cut there.
+ */
+export class TableReader {
+  readonly buffer: Uint8Array;
+  readonly view: DataView;
+  readonly length: number;
+  /** Where the next read begins. */
+  at = 0;
+  reads = 0;
+  /** Numbers read while glyph programs run. */
+  programReads = 0;
+  positions = 0;
+  copied = 0;
+  /** Set when what is read from now on are glyph programs, run by each render again and held by none of the tables. */
+  #programs: boolean;
+  readonly #cap: number;
+  readonly #times: number;
+  #perNumber: number;
+  #perPosition: number;
+  readonly #owner: FontOwner;
+
+  constructor(owner: FontOwner, tag: string, bytes: Uint8Array) {
+    this.#owner = owner;
+    this.length = bytes.length;
+    // The one table read past its end in fonts that are sound: its short form is read as if it were the long one.
+    this.buffer = tag === 'maxp' ? padded(bytes, 26) : bytes;
+    this.view = new DataView(this.buffer.buffer, this.buffer.byteOffset, this.buffer.byteLength);
+    this.#programs = false;
+    this.#cap = CAPS.readsPerByte * bytes.length + CAPS.readsBase;
+    this.#times = tag === 'GPOS' ? CHARGES.timesGPOS : tag === 'GDEF' ? CHARGES.timesGDEF : tag === 'CFF ' ? CHARGES.timesCFF : 1;
+    this.#perNumber = 0;
+    this.#perPosition = 0;
+    this.runPrograms(tag === 'glyf');
+  }
+
+  /** Whether the table is read for glyph programs from now on: counted for the render, not for the table. */
+  runPrograms(on: boolean): void {
+    this.#programs = on;
+    this.#perNumber = on ? CHARGES.programNumber : Math.round(CHARGES.number * this.#times);
+    this.#perPosition = on ? 0 : Math.round(CHARGES.position * this.#times);
+  }
+
+  get pos(): number {
+    this.positions += 1;
+    if (this.#perPosition !== 0) this.#spend(this.#perPosition);
+    return this.at;
+  }
+  set pos(at: number) {
+    this.at = at;
+  }
+
+  #spend(bytes: number): void {
+    const now = active;
+    if (this.#programs) now.programs += bytes;
+    else this.#owner.charge += bytes;
+    if ((now.left -= bytes) < 0) now.attend(this.#owner);
+  }
+
+  /** Counts a number about to be read, `size` bytes long, and gives its place. */
+  #next(size: number): number {
+    const at = this.at;
+    const now = active;
+    const bytes = this.#perNumber;
+    if (this.#programs) {
+      this.programReads += 1;
+      now.programs += bytes;
+    } else {
+      this.reads += 1;
+      this.#owner.charge += bytes;
+    }
+    if (now === loose) tally('outsideReads');
+    now.ticks -= 1;
+    if ((now.left -= bytes) < 0 || now.ticks < 0) now.attend(this.#owner);
+    if (this.reads > this.#cap) this.#tooMuch();
+    this.at = at + size;
+    return at;
+  }
+
+  #tooMuch(): void {
+    if (!enforced()) {
+      most('readsOverCap', this.reads / this.#cap);
+      return;
+    }
+    this.#owner.failed ??= 'its tables refer to the same data too often';
+    active.refuse(this.#owner, this.#owner.failed, true);
+  }
+
+  readUInt8(): number {
+    return this.view.getUint8(this.#next(1));
+  }
+  readInt8(): number {
+    return this.view.getInt8(this.#next(1));
+  }
+  readUInt16BE(): number {
+    return this.view.getUint16(this.#next(2));
+  }
+  readInt16BE(): number {
+    return this.view.getInt16(this.#next(2));
+  }
+  readUInt24BE(): number {
+    const at = this.#next(3);
+    return (this.view.getUint16(at) << 8) + this.view.getUint8(at + 2);
+  }
+  readInt24BE(): number {
+    const at = this.#next(3);
+    return (this.view.getInt16(at) << 8) + this.view.getUint8(at + 2);
+  }
+  readUInt32BE(): number {
+    return this.view.getUint32(this.#next(4));
+  }
+  readInt32BE(): number {
+    return this.view.getInt32(this.#next(4));
+  }
+  readUInt16LE(): number {
+    return this.view.getUint16(this.#next(2), true);
+  }
+  readUInt32LE(): number {
+    return this.view.getUint32(this.#next(4), true);
+  }
+
+  readBuffer(length: number): Uint8Array {
+    // Never more than the table, whatever `length` is; counted before it is copied.
+    const bytes = Math.max(0, Math.min(length, this.buffer.length)) || 0;
+    this.#next(0);
+    this.copied += bytes;
+    this.#spend(CHARGES.copy + CHARGES.copyByte * bytes);
+    active.tick(bytes >> 6);
+    return this.buffer.slice(this.at, (this.at += length));
+  }
+
+  readString(length: number, encoding = 'ascii'): string | Uint8Array {
+    const bytes = this.readBuffer(length);
+    try {
+      return decoderFor(ENCODINGS[encoding] ?? encoding).decode(bytes);
+    } catch {
+      return bytes;
+    }
+  }
+}
+
+const ENCODINGS: Readonly<Record<string, string>> = { utf16le: 'utf-16le', ucs2: 'utf-16le', utf16be: 'utf-16be' };
+const decoders = new Map<string, InstanceType<typeof TextDecoder>>();
+/** A decoder for the encoding, which keeps nothing from one text to the next. Throws for an unknown one. */
+function decoderFor(encoding: string): InstanceType<typeof TextDecoder> {
+  let decoder = decoders.get(encoding);
+  if (decoder === undefined) {
+    decoder = new TextDecoder(encoding);
+    decoders.set(encoding, decoder);
+  }
+  return decoder;
+}
+
+function padded(bytes: Uint8Array, more: number): Uint8Array {
+  const out = new Uint8Array(bytes.length + more);
+  out.set(bytes);
+  return out;
+}

@@ -4,11 +4,19 @@
 import * as fontkit from 'fontkit';
 import type { Font, Glyph, GlyphRun } from 'fontkit';
 import { refuseCharacter, RenderError } from './errors.ts';
+import { FontRefusal, readContainer } from './font-file.ts';
+import type { Contained } from './font-file.ts';
+import { guardFont, recordGlyphs } from './font-guard.ts';
 import { fontKey } from './font-key.ts';
+import { tally } from './font-limits.ts';
+import { FontOwner, FontSession, session } from './font-reader.ts';
 import { registerMemory } from './memory.ts';
 import { FontFeatures } from './text/features.ts';
 import type { NeutralScript } from './text/neutral-script.ts';
 import { shapeRun } from './text/shape.ts';
+import { meterEngine, unmeteredLayout } from './text/shaping-meter.ts';
+import type { ShapingMeter } from './text/shaping-meter.ts';
+import { glyphInfoOf } from './vendor/fontkit-lookups/counted.ts';
 import { accountOf, cmapLookup, holdFile, keepFile, processorMethods, releaseFile } from './vendor/fontkit-lookups/lookups.ts';
 import type { FileAccount, GlyphIterator } from './vendor/fontkit-lookups/lookups.ts';
 
@@ -264,10 +272,27 @@ const capHeightOf = (font: Font): number => {
   return font.ascent;
 };
 
-const parse = (input: FontInput): Font => {
+/** What bounds the reading of a font file: the bytes it may have once unpacked, the error past them, and the clock. */
+interface Room {
+  bytes: number;
+  tooLarge: () => Error;
+  checkpoint: () => void;
+}
+const NO_BOUND: Room = { bytes: Infinity, tooLarge: () => new Error('internal error: no bound is set'), checkpoint: () => {} };
+
+/** The file in the form a render reads (`readContainer`): what the font library is given, and the tables it reads. */
+const contained = (input: FontInput, room: Room): Contained => {
+  try {
+    return readContainer(input.data, room.bytes, room.tooLarge, room.checkpoint);
+  } catch (error) {
+    throw error instanceof FontRefusal ? invalid(input.family, error.message) : error;
+  }
+};
+
+const parse = (input: FontInput, data: Uint8Array = input.data): Font => {
   let parsed: ReturnType<typeof fontkit.create>;
   try {
-    parsed = fontkit.create(input.data);
+    parsed = fontkit.create(data);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     throw invalid(input.family, `the file could not be read (${detail})`);
@@ -285,6 +310,8 @@ export const MAX_KEPT_FONTS = 64;
  * large layout tables.
  */
 export const MAX_KEPT_FONT_BYTES = 16_000_000;
+/** The most memory the tables read from the fonts a font memory keeps are counted for, in all (`FontOwner.charge`). */
+export const MAX_KEPT_CHARGE = 256_000_000;
 
 /** A font file parsed once: the font that holds its tables, and the properties every copy of it starts with. */
 interface Kept {
@@ -293,6 +320,8 @@ interface Kept {
   readonly bytes: number;
   /** The file's number (`FontMemory.open`), once a memory keeps it. */
   readonly file?: number;
+  /** What is counted of the font's tables and glyphs. */
+  readonly owner: FontOwner;
 }
 
 /**
@@ -345,9 +374,38 @@ export const isKeepable = (font: Font): boolean => {
   return true;
 };
 
-/** What `parse` gave, ready to be copied; `undefined` when it cannot be kept (see `isKeepable`). */
-const keep = (font: Font, bytes: number): Kept | undefined =>
-  isKeepable(font) ? { font, properties: Object.getOwnPropertyDescriptors(font) as PropertyDescriptorMap, bytes } : undefined;
+/**
+ * What `parse` gave of a file in the form (`readContainer`), guarded and ready to be copied: its directory holds only
+ * the tables read (`kept`), and it reads them through the guard (`guardFont`). Every such font is plain, so one that
+ * cannot be kept (`isKeepable`) means a font library this is not written for: it is never used unguarded.
+ */
+const keep = (font: Font, bytes: number, kept: ReadonlySet<string>): Kept => {
+  if (!isKeepable(font)) throw new Error('internal error: the font library is not the one this is written for');
+  const directory = font.directory as unknown as { tables: Record<string, unknown> };
+  if (Object.keys(directory.tables).some((tag) => !kept.has(tag))) {
+    const tables = Object.fromEntries(Object.entries(directory.tables).filter(([tag]) => kept.has(tag)));
+    (font as unknown as { directory: unknown }).directory = { ...directory, tables };
+  }
+  const owner = new FontOwner();
+  guardFont(font, owner, meterLayout);
+  return { font, properties: Object.getOwnPropertyDescriptors(font) as PropertyDescriptorMap, bytes, owner };
+};
+
+/** A font opened for one render: to lay out with, to draw with, the file's number in a memory, its bytes and its owner. */
+interface Opened {
+  font: Font;
+  draw: Font;
+  file: number | undefined;
+  bytes: number;
+  owner: FontOwner;
+}
+const opened = (kept: Kept): Opened => ({ font: copyOf(kept), draw: copyOf(kept), file: kept.file, bytes: kept.bytes, owner: kept.owner });
+
+/** Opens a font for one render alone: drawn with the same parse it is laid out with, so that no other reads its bytes. */
+const openAlone = (input: FontInput, room: Room): Opened => {
+  const { data, kept } = contained(input, room);
+  return opened(keep(parse(input, data), data.length, kept));
+};
 
 /**
  * A new font object for one use, as fontkit itself makes one for a variation of a font: it shares the
@@ -384,11 +442,19 @@ export const FONTKIT_LOOKUP_CODE: Readonly<Record<string, string>> = Object.free
   'OTProcessor.getMarkFilteringSet': '03200c3eb7141c:613',
   'OTProcessor.selectScript': '12ec4cad27e919:1316',
   'OTProcessor.substituteFeatureForVariations': '083bd66cc3c06a:382',
+  'OTProcessor.applyLookupList': '0afc7fac2af1c6:907',
+  'OTProcessor.sequenceMatches': '1f906b02edd417:137',
+  'OTProcessor.sequenceMatchIndices': '0152767ec45249:226',
+  'OTProcessor.classSequenceMatches': '1822e69bb5a71a:175',
   'GSUB.applyLookup': '077710467ebf6e:4592',
   'GSUB.isReverseLookup': '1a641783085f61:62',
   'GPOS.applyLookup': '0dae0d175ded53:5333',
   'GPOS.isReverseLookup': '1c06f8a18ac82f:44',
+  'GPOS.applyPositionValue': '0f70ce0eaf41cb:1103',
+  'GPOS.applyAnchor': '009c50d761c065:462',
+  'GPOS.getAnchor': '0e9a86191da2e0:541',
   'GlyphIterator': '0865c64895fa60:1515',
+  'GlyphInfo': '159a04a5635fc6:1373',
   'CmapProcessor.lookup': '087bdd7cc1f8d1:342',
   'CmapProcessor._lookupCode': '1687cba321a7d8:1504',
 });
@@ -408,8 +474,14 @@ const PROCESSOR_CODE = [
   'getMarkFilteringSet',
   'selectScript',
   'substituteFeatureForVariations',
+  'applyLookupList',
+  'sequenceMatches',
+  'sequenceMatchIndices',
+  'classSequenceMatches',
 ] as const;
 const OWN_PROCESSOR_CODE = ['applyLookup', 'isReverseLookup'] as const;
+/** The further functions of the GPOS processor the copied `applyLookup` calls. */
+const GPOS_CODE = ['applyPositionValue', 'applyAnchor', 'getAnchor'] as const;
 const CMAP_CODE = ['lookup', '_lookupCode'] as const;
 
 /**
@@ -509,6 +581,24 @@ const iteratorOf = (applyLookups: (...args: never[]) => unknown): IteratorClass 
   return Iterator;
 };
 
+type GlyphInfoClass = NonNullable<ReturnType<typeof glyphInfoOf>>;
+/**
+ * fontkit's glyph info class, as the checked GSUB `applyLookup` makes one (`glyphInfoOf`), run on a stand-in that reads
+ * nothing of a font. Else why not: `'shape'` when it makes none, `'version'` when its code is not fontkit 3.0.0's.
+ */
+const glyphInfos = new WeakMap<object, GlyphInfoClass>();
+const glyphInfoClassOf = (applyLookup: (...args: never[]) => unknown): GlyphInfoClass | Aside => {
+  let GlyphInfo = glyphInfos.get(applyLookup);
+  if (GlyphInfo === undefined) {
+    const made = glyphInfoOf(applyLookup as unknown as (this: unknown, lookupType: number, table: unknown) => unknown);
+    if (made === undefined) return 'shape';
+    if (codeOf(made) !== fasterLookups.expected.GlyphInfo) return 'version';
+    GlyphInfo = made;
+    glyphInfos.set(applyLookup, GlyphInfo);
+  }
+  return GlyphInfo;
+};
+
 const putMethod = (owner: object, name: string, value: unknown): void => {
   Object.defineProperty(owner, name, { value, writable: true, enumerable: false, configurable: true });
 };
@@ -518,11 +608,11 @@ const putMethod = (owner: object, name: string, value: unknown): void => {
  * each is fontkit 3.0.0's OpenType processor of that font with the code expected; else none, and why (`reasonAmong`).
  * An engine without them (a font with neither table, or with Apple's `morx`) gives none and no reason.
  */
-function processorsOf(font: object, layoutEngine: unknown): { processors: [object, boolean, IteratorClass][]; aside?: Aside } {
+function processorsOf(font: object, layoutEngine: unknown): { processors: [object, boolean, IteratorClass, GlyphInfoClass | undefined][]; aside?: Aside } {
   const engine = (layoutEngine as { engine?: unknown } | null | undefined)?.engine;
   if (typeof engine !== 'object' || engine === null) return { processors: [] };
   const { GSUBProcessor: gsub, GPOSProcessor: gpos } = engine as { GSUBProcessor?: unknown; GPOSProcessor?: unknown };
-  const processors: [object, boolean, IteratorClass][] = [];
+  const processors: [object, boolean, IteratorClass, GlyphInfoClass | undefined][] = [];
   const asides: (Aside | undefined)[] = [];
   for (const [processor, isGpos] of [[gsub, false], [gpos, true]] as const) {
     if (processor === null || processor === undefined) continue;
@@ -534,32 +624,81 @@ function processorsOf(font: object, layoutEngine: unknown): { processors: [objec
       (processor as { font?: unknown }).font === font ? undefined : 'shape',
       asideOf(processor, 'OTProcessor', PROCESSOR_CODE),
       asideOf(processor, isGpos ? 'GPOS' : 'GSUB', OWN_PROCESSOR_CODE),
+      isGpos ? asideOf(processor, 'GPOS', GPOS_CODE) : undefined,
     ]);
     const Iterator = aside ?? iteratorOf(inherited(processor, 'applyLookups')!);
+    // The GSUB copy makes glyphs of fontkit's class.
+    const GlyphInfo = typeof Iterator === 'string' || isGpos ? undefined : glyphInfoClassOf(inherited(processor, 'applyLookup')!);
     if (typeof Iterator === 'string') asides.push(Iterator);
-    else processors.push([processor, isGpos, Iterator]);
+    else if (typeof GlyphInfo === 'string') asides.push(GlyphInfo);
+    else processors.push([processor, isGpos, Iterator, GlyphInfo]);
   }
   const aside = reasonAmong(asides);
   return aside === undefined ? { processors } : { processors: [], aside };
 }
 
+/** The layout engines whose work is counted (`meterLayout`), or the error a layout with them ends with. */
+const meteredEngines = new WeakMap<object, true | Error>();
+
 /**
- * Puts the faster methods on the GSUB and GPOS processors of a layout engine fontkit has just made for `font`, if each
- * is fontkit 3.0.0's OpenType processor of that font with the code expected; else on neither (`processorsOf`).
+ * Puts the faster methods, which count their work into `meter`, on the GSUB and GPOS processors of a layout engine
+ * fontkit has just made for `font`, if each is fontkit 3.0.0's OpenType processor of that font with the code
+ * expected; else on neither (`processorsOf`), and the meter of `shaping-meter.ts` on fontkit's own processors
+ * instead, which counts by method name. Apple's tables are counted on their processor either way. Throws
+ * `unmeteredLayout()` when the work cannot be counted. `faster`: whether the tables of `account` are used and the
+ * counts of `fasterLookups` kept (a render's font book); otherwise the copied code runs without tables.
  */
-function installOnEngine(font: object, layoutEngine: unknown, account: FileAccount): void {
-  const { processors, aside } = processorsOf(font, layoutEngine);
-  if (aside !== undefined) return void (fasterLookups.declined += 1);
-  for (const [processor, isGpos, Iterator] of processors) {
-    const methods = processorMethods(account, isGpos, Iterator, {
-      lookupsForFeatures: inherited(processor, 'lookupsForFeatures') as unknown as (this: unknown, userFeatures?: unknown[], exclude?: unknown[]) => unknown,
-      getClassID: inherited(processor, 'getClassID') as unknown as (this: unknown, glyph: number, classDef: unknown) => number,
-    });
-    putMethod(processor, 'applyLookups', methods.applyLookups);
-    putMethod(processor, 'lookupsForFeatures', methods.lookupsForFeatures);
-    putMethod(processor, 'getClassID', methods.getClassID);
-    fasterLookups.installed += 1;
+function installOnEngine(font: object, layoutEngine: unknown, account: FileAccount, meter: ShapingMeter, faster: boolean): void {
+  const engine = layoutEngine as object;
+  try {
+    const { processors, aside } = processorsOf(font, layoutEngine);
+    if (aside !== undefined) {
+      if (faster) fasterLookups.declined += 1;
+      tally('layoutsFallback');
+      meterEngine(layoutEngine, font as Font, meter, true);
+    } else {
+      for (const [processor, isGpos, Iterator, GlyphInfo] of processors) {
+        const methods = processorMethods(
+          account,
+          isGpos,
+          Iterator,
+          {
+            lookupsForFeatures: inherited(processor, 'lookupsForFeatures') as unknown as (this: unknown, userFeatures?: unknown[], exclude?: unknown[]) => unknown,
+            getClassID: inherited(processor, 'getClassID') as unknown as (this: unknown, glyph: number, classDef: unknown) => number,
+          },
+          meter,
+          GlyphInfo!,
+        );
+        for (const name of ['applyLookups', 'lookupsForFeatures', 'getClassID', 'applyLookup', 'applyLookupList', 'coverageIndex', 'match'] as const) {
+          putMethod(processor, name, methods[name]);
+        }
+        if (faster) fasterLookups.installed += 1;
+      }
+      if (processors.length > 0) tally('layoutsCopied');
+      meterEngine(layoutEngine, font as Font, meter, false);
+    }
+  } catch (error) {
+    meteredEngines.set(engine, error instanceof RenderError ? error : unmeteredLayout());
+    throw meteredEngines.get(engine);
   }
+  meteredEngines.set(engine, true);
+}
+
+/** The account of no file: no table is made with it, so the copied code runs at fontkit's speed. */
+const NO_TABLES: FileAccount = { glyphs: -1, bytes: 0, steps: 0, lists: 0, listsClosed: true, made: { filter: 0, classes: 0, list: 0, cmap: 0 }, refused: { filter: 0, classes: 0, list: 0, cmap: 0 }, holders: 0, kept: false, closed: true };
+
+/**
+ * Makes sure the layout engine of a guarded font object counts its work into `meter` before the object lays anything
+ * out: through `installFasterLookups` on a render's font book, else here, with the copied code without tables. Throws
+ * the error a layout with an engine whose work cannot be counted ends with.
+ */
+function meterLayout(font: Font, meter: ShapingMeter): void {
+  const engine = (font as unknown as { _layoutEngine?: unknown })._layoutEngine;
+  if (typeof engine !== 'object' || engine === null) return;
+  const known = meteredEngines.get(engine);
+  if (known === true) return;
+  if (known !== undefined) throw known;
+  installOnEngine(font, engine, NO_TABLES, meter, false);
 }
 
 /** Puts the faster `lookup` on a character map processor fontkit has just made, if its code is as expected. */
@@ -581,7 +720,7 @@ function installOnCmap(processor: unknown, account: FileAccount): void {
  * has a getter of its own for each, which gives way to fontkit's own property as soon as fontkit has made it.
  * `account` counts the tables of the object's parse.
  */
-function installFasterLookups(font: Font, account: FileAccount): void {
+function installFasterLookups(font: Font, account: FileAccount, meter: ShapingMeter): void {
   const target = font as unknown as object;
   if (asideOf(target, 'TTFFont', FONT_CODE) !== undefined) return void (fasterLookups.declined += 1);
   const on = (name: (typeof FONT_CODE)[number], install: (made: unknown) => void): void => {
@@ -601,7 +740,8 @@ function installFasterLookups(font: Font, account: FileAccount): void {
       },
     });
   };
-  on('_layoutEngine', (engine) => installOnEngine(target, engine, account));
+  // An engine whose work cannot be counted is known as such (`meteredEngines`): every layout with it ends there.
+  on('_layoutEngine', (engine) => installOnEngine(target, engine, account, meter, true));
   on('_cmapProcessor', (processor) => installOnCmap(processor, account));
 }
 
@@ -612,13 +752,13 @@ function installFasterLookups(font: Font, account: FileAccount): void {
  * made (no `directory`).
  * @internal
  */
-export function withFasterLookups(font: Font, draw?: Font): FileAccount | undefined {
+export function withFasterLookups(font: Font, draw?: Font, meter: ShapingMeter = session().meter): FileAccount | undefined {
   const file = (font as unknown as { directory?: unknown }).directory;
   if (typeof file !== 'object' || file === null) return undefined;
   const account = accountOf(file);
   holdFile(account);
-  installFasterLookups(font, account);
-  if (draw !== undefined && (draw as unknown as { directory?: unknown }).directory === file) installFasterLookups(draw, account);
+  installFasterLookups(font, account, meter);
+  if (draw !== undefined && (draw as unknown as { directory?: unknown }).directory === file) installFasterLookups(draw, account, meter);
   return account;
 }
 
@@ -1250,33 +1390,51 @@ export class FontMemory {
    * the same each time it is found again, and never given to another file in the process, so a file forgotten and
    * read again gets a new one. `undefined` for a file the memory does not keep.
    */
-  open(input: FontInput): { font: Font; draw: Font | undefined; file: number | undefined } {
+  open(input: FontInput, room: Room = NO_BOUND): Opened {
     const key = fontKey(input.data);
     let kept = this.#kept.get(key);
     if (kept) {
       this.hits += 1;
       this.#kept.delete(key);
       this.#kept.set(key, kept);
-      return { font: copyOf(kept), draw: copyOf(kept), file: kept.file };
+      return opened(kept);
     }
     this.misses += 1;
-    const font = parse(input);
-    kept = keep(font, input.data.length);
-    if (!kept) return { font, draw: undefined, file: undefined };
+    const { data, kept: tables } = contained(input, room);
+    kept = keep(parse(input, data), data.length, tables);
     if (kept.bytes <= this.maxBytes && this.maxFonts > 0) {
-      kept = { ...kept, file: nextFile };
+      const mine: Kept = { ...kept, file: nextFile };
+      kept = mine;
       nextFile += 1;
-      this.#kept.set(key, kept);
-      this.#bytes += kept.bytes;
-      keepFile(accountOf(kept.font.directory), true);
-      for (const [oldest, gone] of this.#kept) {
-        if (this.#kept.size <= this.maxFonts && this.#bytes <= this.maxBytes) break;
-        this.#kept.delete(oldest);
-        this.#bytes -= gone.bytes;
-        dropped(gone);
-      }
+      this.#kept.set(key, mine);
+      this.#bytes += mine.bytes;
+      keepFile(accountOf(mine.font.directory), true);
+      // A font that passed a bound, or was stopped half read, is not kept: the next render reads it anew.
+      mine.owner.forget = () => {
+        if (this.#kept.get(key) !== mine) return;
+        this.#kept.delete(key);
+        this.#bytes -= mine.bytes;
+        dropped(mine);
+      };
+      this.trim();
     }
-    return { font: copyOf(kept), draw: copyOf(kept), file: kept.file };
+    return opened(kept);
+  }
+
+  /**
+   * Forgets the fonts used least recently until the rest is within the bounds: files, their bytes, and the memory
+   * what was read of them is counted for (`MAX_KEPT_CHARGE`).
+   */
+  trim(): void {
+    let charge = 0;
+    for (const { owner } of this.#kept.values()) charge += owner.charge;
+    for (const [oldest, gone] of this.#kept) {
+      if (this.#kept.size <= this.maxFonts && this.#bytes <= this.maxBytes && charge <= MAX_KEPT_CHARGE) break;
+      this.#kept.delete(oldest);
+      this.#bytes -= gone.bytes;
+      charge -= gone.owner.charge;
+      dropped(gone);
+    }
   }
 
   /** Fonts kept. */
@@ -1580,6 +1738,10 @@ export interface FontBookOptions {
    * @internal
    */
   lookupTables?: boolean;
+  /** The bound on the input, which the plain form of a packed font counts against, and by which the memory for tables goes. */
+  maxInputBytes?: number;
+  /** Where the reading of the fonts and the work of laying out text are counted; without one, the book makes its own. */
+  session?: FontSession;
 }
 
 /** The most fallback font families a render takes. */
@@ -1653,8 +1815,11 @@ export class FontBook {
   #recordable = false;
   /** The accounts of the lookup tables of the parses this book holds (`lookupTables`), until `release`. */
   readonly #files = new Set<FileAccount>();
+  /** Where every call of a font of this book is made (`FontSession.enter`). @internal */
+  readonly session: FontSession;
 
   constructor(fonts: FontInput[], options: FontBookOptions = {}) {
+    this.session = options.session ?? new FontSession(options.maxInputBytes ?? Infinity, options.checkpoint);
     this.features = new FontFeatures(options.checkpoint);
     // Asked only of a book that would use the memory: with fontkit's layout code not as published, it goes without.
     this.#textMemory = options.memory && options.textMemory !== undefined && textMemoryOpen() ? options.textMemory : undefined;
@@ -1684,6 +1849,11 @@ export class FontBook {
 
   /** Reads the fonts and the fallback families into the book (see the constructor); returns the families. */
   #register(fonts: FontInput[], options: FontBookOptions): string[] {
+    const maxInputBytes = options.maxInputBytes ?? Infinity;
+    const tooLarge = (): RenderError =>
+      new RenderError('LIMIT_EXCEEDED', `the input is larger than ${maxInputBytes} bytes`, { limit: 'maxInputBytes', value: maxInputBytes });
+    // The bytes of the fonts as they are read (a WOFF file unpacked), counted against `maxInputBytes`.
+    let plainBytes = 0;
     for (const input of fonts) {
       options.checkpoint?.();
       const key = keyOf(input.family, input.weight, input.style === 'italic');
@@ -1693,27 +1863,32 @@ export class FontBook {
           reason: 'duplicate face',
         });
       }
-      const { font, draw, file } = options.memory ? options.memory.open(input) : { font: parse(input), draw: undefined, file: undefined };
+      const room: Room = { bytes: maxInputBytes - plainBytes, tooLarge, checkpoint: options.checkpoint ?? (() => {}) };
+      const { font, draw, file, bytes, owner } = options.memory ? options.memory.open(input, room) : openAlone(input, room);
+      // A packed font found in the memory is held to the bound here.
+      plainBytes += bytes;
+      if (plainBytes > maxInputBytes) throw tooLarge();
+      this.session.adopt(owner, input.family);
       // Held at once, before the next file is opened, so that a file the memory drops meanwhile is still counted.
       if (options.lookupTables) {
-        const account = withFasterLookups(font, draw);
+        const account = withFasterLookups(font, draw, this.session.meter);
         if (account !== undefined && this.#files.has(account)) releaseFile(account);
         else if (account !== undefined) this.#files.add(account);
       }
-      const upem = font.unitsPerEm;
+      const upem = this.#enter(() => font.unitsPerEm);
       // Read when first asked for: only the line-distance model between lines needs it.
       let cap: number | undefined;
       const face: Face = {
         key,
         data: input.data,
-        ascent: (size) => (font.ascent / upem) * size,
-        descent: (size) => (Math.abs(font.descent) / upem) * size,
+        ascent: (size) => (this.#enter(() => font.ascent) / upem) * size,
+        descent: (size) => (Math.abs(this.#enter(() => font.descent)) / upem) * size,
         capHeight: (size) => {
-          cap ??= capHeightOf(font);
+          cap ??= this.#enter(() => capHeightOf(font));
           return (cap / upem) * size;
         },
         _font: font,
-        ...(draw ? { _draw: draw } : {}),
+        _draw: draw,
       };
       this.#faces.set(key, face);
       this.#names.set(face, { family: input.family, weight: input.weight, italic: input.style === 'italic' });
@@ -1756,7 +1931,12 @@ export class FontBook {
 
   /** Whether the face has a glyph for the code point. */
   has(face: Face, codePoint: number): boolean {
-    return (face._font as Font).glyphForCodePoint(codePoint).id !== 0;
+    return this.#enter(() => (face._font as Font).glyphForCodePoint(codePoint).id !== 0);
+  }
+
+  /** Runs `work`, which calls a font of this book, where its reading is counted (see `FontSession.enter`). */
+  #enter<T>(work: () => T): T {
+    return this.session.enter(work);
   }
 
   face(family: string, weight: number, italic: boolean): Face {
@@ -1780,7 +1960,7 @@ export class FontBook {
   ownFeatures(face: Face, features: readonly string[], length = 0): string[] {
     const font = face._font as Font;
     if (features.length > 0 && !this.features.knows(font) && this.#shaped + length > this.#maxShaped) throw this.#tooMuchShaped();
-    return this.features.of(font, features);
+    return this.#enter(() => this.features.of(font, features));
   }
 
   #tooMuchShaped(): RenderError {
@@ -1795,7 +1975,7 @@ export class FontBook {
    * direction, in the order they are drawn.
    */
   shape(face: Face, text: string, features: string[], shaping: Shaping): ShapedRun {
-    return shapeRun(face._font as Font, this.drawnText(text, shaping), this.ownFeatures(face, features), shaping);
+    return this.#enter(() => shapeRun(face._font as Font, this.drawnText(text, shaping), this.ownFeatures(face, features), shaping));
   }
 
   /**
@@ -1805,6 +1985,10 @@ export class FontBook {
    * (`Run.script`).
    */
   measure(face: Face, text: string, size: number, features: string[] = [], shaping?: Shaping, script?: NeutralScript): number {
+    return this.#enter(() => this.#measure(face, text, size, features, shaping, script));
+  }
+
+  #measure(face: Face, text: string, size: number, features: string[], shaping: Shaping | undefined, script: NeutralScript | undefined): number {
     const visible = shaping ? this.drawnText(text, shaping) : this.visibleText(text);
     if (visible === '') return 0;
     if (visible.length > MAX_SHAPED) {
@@ -1920,20 +2104,11 @@ export class FontBook {
    * another way, and for a font object that has an own `getGlyph` already.
    */
   #watch(font: Font): boolean {
-    const getGlyph = font.getGlyph;
-    if (typeof getGlyph !== 'function' || Object.hasOwn(font, 'getGlyph') || Object.hasOwn(font.directory.tables, 'morx')) return false;
-    const record = (glyph: number, characters: readonly number[] | undefined): void => {
+    if (Object.hasOwn(font.directory.tables, 'morx')) return false;
+    // The font's own `getGlyph` is the guard's (`guardFont`), which checks the glyph and then makes this call: no other.
+    return recordGlyphs(font, (glyph, characters) => {
       if (this.#recording !== undefined) this.#record(this.#recording, glyph, characters);
-    };
-    Object.defineProperty(font, 'getGlyph', {
-      configurable: true,
-      writable: true,
-      value: function (this: Font, glyph: number, characters?: number[]): Glyph {
-        record(glyph, characters);
-        return getGlyph.call(this, glyph, characters);
-      },
     });
-    return true;
   }
 
   /**
@@ -2103,7 +2278,7 @@ export class FontBook {
    * @internal
    */
   measuresFinite(face: Face): boolean {
-    return (face._font as Font).unitsPerEm > 0;
+    return this.#enter(() => (face._font as Font).unitsPerEm) > 0;
   }
 
   /**
@@ -2192,6 +2367,10 @@ export class FontBook {
    * use'`, whether or not the face has a glyph for it) or that the face has no glyph for.
    */
   assertGlyphs(face: Face, text: string): void {
+    this.#enter(() => this.#assertGlyphs(face, text));
+  }
+
+  #assertGlyphs(face: Face, text: string): void {
     for (const ch of text) {
       const codePoint = ch.codePointAt(0) as number;
       if (NEVER_DRAWN.has(codePoint)) continue;

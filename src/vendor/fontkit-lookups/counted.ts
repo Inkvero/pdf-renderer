@@ -1,0 +1,529 @@
+// Parts of fontkit 3.0.0 (https://github.com/foliojs/fontkit), Copyright (c) 2014-present Devon Govett, under the
+// MIT License in LICENSE.txt beside this file: `GSUBProcessor.applyLookup`, `GPOSProcessor.applyLookup`,
+// `OTProcessor.applyLookupList`, `OTProcessor.coverageIndex` and `OTProcessor.match`, line for line, changed for this
+// library only to count the work they do and to check it against bounds: see README.md beside this file.
+// The changes are Copyright 2026 The Inkvero Authors, under the Apache License 2.0 of this library.
+
+/**
+ * Where the copied code counts its work: the work of laying out the run being laid out, with its bounds and the clock
+ * (`ShapingMeter` in `src/text/shaping-meter.ts`). Each method may throw to stop the layout.
+ */
+export interface LayoutMeter {
+  /** Steps about to be done, or just done where only then known. */
+  add(steps: number): void;
+  /** Reads the clock when it is time, without counting a step of the run. */
+  tick(steps: number): void;
+  /** A list of lookups called by a context begins, and ends. */
+  enter(): void;
+  leave(): void;
+  /** The run is about to have `count` glyphs. */
+  glyphs(count: number): void;
+  /** A set of marks of `width` glyphs is about to be made. */
+  markSet(width: number): void;
+  /** A mark is placed `distance` glyphs from what it is placed on. */
+  markDistance(distance: number): void;
+  /** The glyph class ranges each glyph made or changed is looked up among. */
+  readonly ranges: number;
+}
+
+/** fontkit's glyph iterator, as the copied code uses it. */
+interface Iterator {
+  index: number;
+  options: unknown;
+  flags: { rightToLeft?: unknown };
+  markFilteringSet: unknown;
+  readonly cur: GlyphInfo;
+  reset(options: unknown, index: number, markFilteringSet: unknown): void;
+  move(direction: number): unknown;
+  next(): GlyphInfo | null;
+  increment(count: number): GlyphInfo | undefined;
+}
+interface GlyphInfo {
+  id: number;
+  codePoints: number[];
+  features: Record<string, unknown>;
+  ligatureID: number | null;
+  ligatureComponent: number | null;
+  isLigated: boolean;
+  isMark: boolean;
+  shaperInfo: unknown;
+  substituted: boolean;
+  isMultiplied: boolean;
+  cursiveAttachment: number | null;
+  markAttachment: number | null;
+}
+type GlyphInfoClass = new (font: unknown, id: number, codePoints: number[] | undefined, features: unknown) => GlyphInfo;
+// The tables are as fontkit decodes them; what is read of them is fontkit's code, unchanged.
+// oxlint-disable-next-line no-explicit-any
+type Table = any;
+interface Lookup {
+  flags: { flags: { useMarkFilteringSet?: unknown } };
+  markFilteringSet?: number;
+  lookupType: number;
+  subTables: Iterable<Table>;
+}
+interface Processor {
+  font: Table;
+  table: { lookupList: { get(index: number): Lookup } };
+  glyphs: GlyphInfo[];
+  positions: { xAdvance: number; yAdvance: number; xOffset: number; yOffset: number }[];
+  glyphIterator: Iterator;
+  currentFeature: string;
+  userFeatures: Record<string, unknown> | undefined;
+  direction: string;
+  ligatureID: number;
+  _coverageSetCache?: Map<unknown, unknown>;
+  applyLookup(lookupType: number, table: Table): boolean;
+  applyLookupList(lookupRecords: Iterable<{ sequenceIndex: number; lookupListIndex: number }>, inputLength: number): boolean;
+  coverageIndex(coverage: Table, glyph?: number | null): number;
+  match(sequenceIndex: number, sequence: ArrayLike<unknown>, fn: (item: unknown, glyph: GlyphInfo) => unknown, matched?: number[]): unknown;
+  getMarkFilteringSet(lookup: Lookup): unknown;
+  getClassID(glyph: number, classDef: Table): number;
+  sequenceMatchIndices(sequenceIndex: number, sequence: ArrayLike<unknown>): number[] | false;
+  coverageSequenceMatches(sequenceIndex: number, sequence: ArrayLike<unknown>): unknown;
+  applyContext(table: Table): boolean;
+  applyChainingContext(table: Table): boolean;
+  applyPositionValue(sequenceIndex: number, value: Table): void;
+  applyAnchor(markRecord: Table, baseAnchor: Table, baseGlyphIndex: number): void;
+  getAnchor(anchor: Table): { x: number; y: number };
+}
+
+/**
+ * Counts the glyphs of a set of marks before fontkit's `getMarkFilteringSet` makes it (once a processor, as fontkit
+ * keeps it): the width of its coverage, read without making anything. fontkit's own function makes it after.
+ */
+export function countMarkSet(processor: Processor, lookup: Lookup, meter: LayoutMeter): void {
+  if (!lookup?.flags?.flags?.useMarkFilteringSet) return;
+  const coverage: Table = processor.font?.GDEF?.markGlyphSetsDef?.coverage?.[lookup.markFilteringSet as number];
+  if (!coverage || processor._coverageSetCache?.has(coverage)) return;
+  let width = 0;
+  if (Array.isArray(coverage.glyphs)) width = coverage.glyphs.length;
+  else if (Array.isArray(coverage.rangeRecords)) {
+    meter.tick(coverage.rangeRecords.length);
+    for (const range of coverage.rangeRecords) {
+      const span = (range?.end ?? 0) - (range?.start ?? 0) + 1;
+      if (span > 0) width += span;
+    }
+  }
+  meter.markSet(width);
+}
+
+/**
+ * The copied methods for one GSUB (`gpos` false) or GPOS processor, counting into `meter`. `GlyphInfo` is fontkit's
+ * glyph info class, as checked by the caller.
+ * @internal
+ */
+export function countedMethods(
+  meter: LayoutMeter,
+  gpos: boolean,
+  GlyphInfo: GlyphInfoClass,
+): Pick<Processor, 'applyLookup' | 'applyLookupList' | 'coverageIndex' | 'match'> {
+  // A walk of the iterator from `from` to where it is now, counted once it is done: it is at most the run.
+  const walked = (iterator: Iterator, from: number): void => {
+    meter.add(Math.abs(iterator.index - from) || 0);
+  };
+
+  // fontkit 3.0.0's `OTProcessor.coverageIndex`, counting the glyphs or ranges looked through.
+  function coverageIndex(this: Processor, coverage: Table, glyph?: number | null): number {
+    if (glyph == null) glyph = this.glyphIterator.cur.id;
+    switch (coverage.version) {
+      case 1: {
+        const index = coverage.glyphs.indexOf(glyph);
+        meter.add(index === -1 ? 1 + coverage.glyphs.length : 1 + index);
+        return index;
+      }
+      case 2: {
+        let looked = 1;
+        for (let range of coverage.rangeRecords) {
+          looked += 1;
+          if (range.start <= glyph && glyph <= range.end) {
+            meter.add(looked);
+            return range.startCoverageIndex + glyph - range.start;
+          }
+        }
+        meter.add(looked);
+      }
+    }
+    return -1;
+  }
+
+  // fontkit 3.0.0's `OTProcessor.match`, counting each glyph compared and each glyph walked past.
+  function match(this: Processor, sequenceIndex: number, sequence: ArrayLike<unknown>, fn: (item: unknown, glyph: GlyphInfo) => unknown, matched?: number[]): unknown {
+    let pos = this.glyphIterator.index;
+    meter.add(1 + (Math.abs(sequenceIndex) || 0));
+    let glyph: GlyphInfo | null | undefined = this.glyphIterator.increment(sequenceIndex);
+    walked(this.glyphIterator, pos + sequenceIndex);
+    let idx = 0;
+    while (idx < sequence.length && glyph && fn(sequence[idx], glyph)) {
+      if (matched) matched.push(this.glyphIterator.index);
+      idx++;
+      const at = this.glyphIterator.index;
+      glyph = this.glyphIterator.next();
+      walked(this.glyphIterator, at);
+    }
+    this.glyphIterator.index = pos;
+    if (idx < sequence.length) return false;
+    return matched || true;
+  }
+
+  // fontkit 3.0.0's `OTProcessor.applyLookupList`, counting the nesting, the walks and the subtables tried.
+  function applyLookupList(this: Processor, lookupRecords: Iterable<{ sequenceIndex: number; lookupListIndex: number }>, inputLength: number): boolean {
+    meter.enter();
+    let options = this.glyphIterator.options;
+    let markFilteringSet = this.glyphIterator.markFilteringSet;
+    let glyphIndex = this.glyphIterator.index;
+    meter.add(1 + (Math.abs(inputLength - 1) || 0));
+    // `peekIndex`, inline: the same walk, counted.
+    this.glyphIterator.increment(inputLength - 1);
+    walked(this.glyphIterator, glyphIndex + inputLength - 1);
+    let end = this.glyphIterator.index + 1;
+    this.glyphIterator.index = glyphIndex;
+    for (let lookupRecord of lookupRecords) {
+      this.glyphIterator.reset(options, glyphIndex, markFilteringSet);
+      meter.add(1 + (Math.abs(lookupRecord.sequenceIndex) || 0));
+      this.glyphIterator.increment(lookupRecord.sequenceIndex);
+      walked(this.glyphIterator, glyphIndex + lookupRecord.sequenceIndex);
+      let index = this.glyphIterator.index;
+      let lookup = this.table.lookupList.get(lookupRecord.lookupListIndex);
+      countMarkSet(this, lookup, meter);
+      this.glyphIterator.reset(lookup.flags, index, this.getMarkFilteringSet(lookup));
+      let length = this.glyphs.length;
+      for (let table of lookup.subTables) {
+        meter.add(1);
+        if (this.applyLookup(lookup.lookupType, table)) break;
+      }
+      end = Math.max(end + this.glyphs.length - length, index);
+    }
+    this.glyphIterator.reset(options, end - 1, markFilteringSet);
+    meter.leave();
+    return true;
+  }
+
+  // fontkit 3.0.0's `GSUBProcessor.applyLookup`, counting; a glyph is counted against the run's bound before it is made.
+  function applyGsub(this: Processor, lookupType: number, table: Table): boolean {
+    switch (lookupType) {
+      case 1: {
+        let index = this.coverageIndex(table.coverage);
+        if (index === -1) return false;
+        let glyph = this.glyphIterator.cur;
+        meter.add(meter.ranges);
+        switch (table.version) {
+          case 1:
+            glyph.id = (glyph.id + table.deltaGlyphID) & 65535;
+            break;
+          case 2:
+            glyph.id = table.substitute.get(index);
+        }
+        return true;
+      }
+      case 2: {
+        let index = this.coverageIndex(table.coverage);
+        if (index !== -1) {
+          let sequence = table.sequences.get(index);
+          if (sequence.length === 0) {
+            meter.add(1 + this.glyphs.length);
+            this.glyphs.splice(this.glyphIterator.index, 1);
+            this.glyphIterator.index--;
+            return true;
+          }
+          meter.glyphs(this.glyphs.length + sequence.length - 1);
+          meter.add(this.glyphs.length + sequence.length * (1 + meter.ranges));
+          this.glyphIterator.cur.id = sequence[0];
+          this.glyphIterator.cur.ligatureComponent = 0;
+          let features = this.glyphIterator.cur.features;
+          let curGlyph = this.glyphIterator.cur;
+          let replacement = sequence.slice(1).map((gid: number, i: number) => {
+            let glyph = new GlyphInfo(this.font, gid, undefined, features);
+            glyph.shaperInfo = curGlyph.shaperInfo;
+            glyph.isLigated = curGlyph.isLigated;
+            glyph.ligatureComponent = i + 1;
+            glyph.substituted = true;
+            glyph.isMultiplied = true;
+            return glyph;
+          });
+          this.glyphs.splice(this.glyphIterator.index + 1, 0, ...replacement);
+          this.glyphIterator.index += replacement.length;
+          return true;
+        }
+        return false;
+      }
+      case 3: {
+        let index = this.coverageIndex(table.coverage);
+        if (index !== -1) {
+          let alt = this.userFeatures && this.userFeatures[this.currentFeature];
+          let userIndex = Number.isInteger(alt) && (alt as number) > 0 ? (alt as number) - 1 : 0;
+          let alternates = table.alternateSet.get(index);
+          if (userIndex >= alternates.length) userIndex = 0;
+          meter.add(meter.ranges);
+          this.glyphIterator.cur.id = alternates[userIndex];
+          return true;
+        }
+        return false;
+      }
+      case 4: {
+        let index = this.coverageIndex(table.coverage);
+        if (index === -1) return false;
+        for (let ligature of table.ligatureSets.get(index)) {
+          meter.add(1);
+          let matched = this.sequenceMatchIndices(1, ligature.components);
+          if (!matched) continue;
+          let curGlyph = this.glyphIterator.cur;
+          let characters = curGlyph.codePoints.slice();
+          for (let index of matched) characters.push(...this.glyphs[index]!.codePoints);
+          // The ligature made, the glyphs up to its last part gone through, those after it with the same ligature,
+          // and each part taken out of the run.
+          meter.add(characters.length + meter.ranges + (1 + matched.length) * this.glyphs.length);
+          let ligatureGlyph = new GlyphInfo(this.font, ligature.glyph, characters, curGlyph.features);
+          ligatureGlyph.shaperInfo = curGlyph.shaperInfo;
+          ligatureGlyph.isLigated = true;
+          ligatureGlyph.substituted = true;
+          let isMarkLigature = curGlyph.isMark;
+          for (let i = 0; i < matched.length && isMarkLigature; i++) isMarkLigature = this.glyphs[matched[i]!]!.isMark;
+          ligatureGlyph.ligatureID = isMarkLigature ? null : this.ligatureID++;
+          let lastLigID = curGlyph.ligatureID;
+          let lastNumComps = curGlyph.codePoints.length;
+          let curComps = lastNumComps;
+          let idx = this.glyphIterator.index + 1;
+          for (let matchIndex of matched) {
+            if (isMarkLigature) idx = matchIndex;
+            else
+              while (idx < matchIndex) {
+                var ligatureComponent = curComps - lastNumComps + Math.min(this.glyphs[idx]!.ligatureComponent || 1, lastNumComps);
+                this.glyphs[idx]!.ligatureID = ligatureGlyph.ligatureID;
+                this.glyphs[idx]!.ligatureComponent = ligatureComponent;
+                idx++;
+              }
+            lastLigID = this.glyphs[idx]!.ligatureID;
+            lastNumComps = this.glyphs[idx]!.codePoints.length;
+            curComps += lastNumComps;
+            idx++;
+          }
+          if (lastLigID && !isMarkLigature)
+            for (let i = idx; i < this.glyphs.length; i++)
+              if (this.glyphs[i]!.ligatureID === lastLigID) {
+                var ligatureComponent = curComps - lastNumComps + Math.min(this.glyphs[i]!.ligatureComponent || 1, lastNumComps);
+                this.glyphs[i]!.ligatureComponent = ligatureComponent;
+              } else break;
+          for (let i = matched.length - 1; i >= 0; i--) this.glyphs.splice(matched[i]!, 1);
+          this.glyphs[this.glyphIterator.index] = ligatureGlyph;
+          return true;
+        }
+        return false;
+      }
+      case 5:
+        return this.applyContext(table);
+      case 6:
+        return this.applyChainingContext(table);
+      case 7:
+        meter.add(1);
+        return this.applyLookup(table.lookupType, table.extension);
+      case 8: {
+        let index = this.coverageIndex(table.coverage);
+        if (index === -1) return false;
+        if (this.coverageSequenceMatches(-table.backtrackGlyphCount, table.backtrackCoverage) && this.coverageSequenceMatches(1, table.lookaheadCoverage)) {
+          meter.add(meter.ranges);
+          this.glyphIterator.cur.id = table.substitute.get(index);
+          return true;
+        }
+        return false;
+      }
+      default:
+        throw new Error(`GSUB lookupType ${lookupType} is not supported`);
+    }
+  }
+
+  // Type 3 of fontkit 3.0.0's `GPOSProcessor.applyLookup`, counting.
+  function applyCursive(this: Processor, table: Table): boolean {
+    // `peekIndex()`
+    let at = this.glyphIterator.index;
+    this.glyphIterator.increment(1);
+    walked(this.glyphIterator, at);
+    let nextIndex = this.glyphIterator.index;
+    this.glyphIterator.index = at;
+    let nextGlyph = this.glyphs[nextIndex];
+    if (!nextGlyph) return false;
+    let curRecord = table.entryExitRecords[this.coverageIndex(table.coverage)];
+    if (!curRecord || !curRecord.exitAnchor) return false;
+    let nextRecord = table.entryExitRecords[this.coverageIndex(table.coverage, nextGlyph.id)];
+    if (!nextRecord || !nextRecord.entryAnchor) return false;
+    let entry = this.getAnchor(nextRecord.entryAnchor);
+    let exit = this.getAnchor(curRecord.exitAnchor);
+    let cur = this.positions[this.glyphIterator.index]!;
+    let next = this.positions[nextIndex]!;
+    let d;
+    switch (this.direction) {
+      case 'ltr':
+        cur.xAdvance = exit.x + cur.xOffset;
+        d = entry.x + next.xOffset;
+        next.xAdvance -= d;
+        next.xOffset -= d;
+        break;
+      case 'rtl':
+        d = exit.x + cur.xOffset;
+        cur.xAdvance -= d;
+        cur.xOffset -= d;
+        next.xAdvance = entry.x + next.xOffset;
+    }
+    if (this.glyphIterator.flags.rightToLeft) {
+      this.glyphIterator.cur.cursiveAttachment = nextIndex;
+      cur.yOffset = entry.y - exit.y;
+    } else {
+      nextGlyph.cursiveAttachment = this.glyphIterator.index;
+      cur.yOffset = exit.y - entry.y;
+    }
+    return true;
+  }
+
+  // fontkit 3.0.0's `GPOSProcessor.applyLookup`, counting; the iterator's `peek` and `peekIndex` written out, so that
+  // their walks are counted. The distance of each mark placed is counted against the run's bound.
+  function applyGpos(this: Processor, lookupType: number, table: Table): boolean {
+    switch (lookupType) {
+      case 1: {
+        let index = this.coverageIndex(table.coverage);
+        if (index === -1) return false;
+        switch (table.version) {
+          case 1:
+            this.applyPositionValue(0, table.value);
+            break;
+          case 2:
+            this.applyPositionValue(0, table.values.get(index));
+        }
+        return true;
+      }
+      case 2: {
+        // `peek()`
+        let at = this.glyphIterator.index;
+        let nextGlyph = this.glyphIterator.increment(1);
+        walked(this.glyphIterator, at);
+        this.glyphIterator.index = at;
+        if (!nextGlyph) return false;
+        let index = this.coverageIndex(table.coverage);
+        if (index === -1) return false;
+        switch (table.version) {
+          case 1:
+            let set = table.pairSets.get(index);
+            let looked = 1;
+            for (let pair of set) {
+              looked += 1;
+              if (pair.secondGlyph === nextGlyph.id) {
+                meter.add(looked);
+                this.applyPositionValue(0, pair.value1);
+                this.applyPositionValue(1, pair.value2);
+                return true;
+              }
+            }
+            meter.add(looked);
+            return false;
+          case 2:
+            let class1 = this.getClassID(this.glyphIterator.cur.id, table.classDef1);
+            let class2 = this.getClassID(nextGlyph.id, table.classDef2);
+            if (class1 === -1 || class2 === -1) return false;
+            var pair = table.classRecords.get(class1).get(class2);
+            this.applyPositionValue(0, pair.value1);
+            this.applyPositionValue(1, pair.value2);
+            return true;
+        }
+        // As in fontkit, which falls through to type 3 here.
+        return applyCursive.call(this, table);
+      }
+      case 3:
+        return applyCursive.call(this, table);
+      case 4: {
+        let markIndex = this.coverageIndex(table.markCoverage);
+        if (markIndex === -1) return false;
+        let baseGlyphIndex = this.glyphIterator.index;
+        while (--baseGlyphIndex >= 0 && (this.glyphs[baseGlyphIndex]!.isMark || this.glyphs[baseGlyphIndex]!.ligatureComponent! > 0));
+        meter.add(this.glyphIterator.index - baseGlyphIndex);
+        if (baseGlyphIndex < 0) return false;
+        let baseIndex = this.coverageIndex(table.baseCoverage, this.glyphs[baseGlyphIndex]!.id);
+        if (baseIndex === -1) return false;
+        let markRecord = table.markArray[markIndex];
+        let baseAnchor = table.baseArray[baseIndex][markRecord.class];
+        meter.markDistance(this.glyphIterator.index - baseGlyphIndex);
+        this.applyAnchor(markRecord, baseAnchor, baseGlyphIndex);
+        return true;
+      }
+      case 5: {
+        let markIndex = this.coverageIndex(table.markCoverage);
+        if (markIndex === -1) return false;
+        let baseGlyphIndex = this.glyphIterator.index;
+        while (--baseGlyphIndex >= 0 && this.glyphs[baseGlyphIndex]!.isMark);
+        meter.add(this.glyphIterator.index - baseGlyphIndex);
+        if (baseGlyphIndex < 0) return false;
+        let ligIndex = this.coverageIndex(table.ligatureCoverage, this.glyphs[baseGlyphIndex]!.id);
+        if (ligIndex === -1) return false;
+        let ligAttach = table.ligatureArray[ligIndex];
+        let markGlyph = this.glyphIterator.cur;
+        let ligGlyph = this.glyphs[baseGlyphIndex]!;
+        let compIndex =
+          ligGlyph.ligatureID && ligGlyph.ligatureID === markGlyph.ligatureID && markGlyph.ligatureComponent! > 0
+            ? Math.min(markGlyph.ligatureComponent!, ligGlyph.codePoints.length) - 1
+            : ligGlyph.codePoints.length - 1;
+        let markRecord = table.markArray[markIndex];
+        let baseAnchor = ligAttach[compIndex][markRecord.class];
+        meter.markDistance(this.glyphIterator.index - baseGlyphIndex);
+        this.applyAnchor(markRecord, baseAnchor, baseGlyphIndex);
+        return true;
+      }
+      case 6: {
+        let mark1Index = this.coverageIndex(table.mark1Coverage);
+        if (mark1Index === -1) return false;
+        // `peekIndex(-1)`
+        let at = this.glyphIterator.index;
+        this.glyphIterator.increment(-1);
+        walked(this.glyphIterator, at);
+        let prevIndex = this.glyphIterator.index;
+        this.glyphIterator.index = at;
+        let prev = this.glyphs[prevIndex];
+        if (!prev || !prev.isMark) return false;
+        let cur = this.glyphIterator.cur;
+        let good = false;
+        if (cur.ligatureID === prev.ligatureID) {
+          if (!cur.ligatureID) good = true;
+          else if (cur.ligatureComponent === prev.ligatureComponent) good = true;
+        } else if ((cur.ligatureID && !cur.ligatureComponent) || (prev.ligatureID && !prev.ligatureComponent)) good = true;
+        if (!good) return false;
+        let mark2Index = this.coverageIndex(table.mark2Coverage, prev.id);
+        if (mark2Index === -1) return false;
+        let markRecord = table.mark1Array[mark1Index];
+        let baseAnchor = table.mark2Array[mark2Index][markRecord.class];
+        meter.markDistance(this.glyphIterator.index - prevIndex);
+        this.applyAnchor(markRecord, baseAnchor, prevIndex);
+        return true;
+      }
+      case 7:
+        return this.applyContext(table);
+      case 8:
+        return this.applyChainingContext(table);
+      case 9:
+        meter.add(1);
+        return this.applyLookup(table.lookupType, table.extension);
+      default:
+        throw new Error(`Unsupported GPOS table: ${lookupType}`);
+    }
+  }
+
+  return { applyLookup: gpos ? applyGpos : applyGsub, applyLookupList, coverageIndex, match };
+}
+
+/**
+ * fontkit's glyph info class, as fontkit's GSUB `applyLookup` (`apply`) makes one, run on a stand-in that reads
+ * nothing of a font: `undefined` when it makes none.
+ * @internal
+ */
+export function glyphInfoOf(apply: (this: unknown, lookupType: number, table: unknown) => unknown): GlyphInfoClass | undefined {
+  const glyph = { id: 0, codePoints: [], features: {}, ligatureComponent: 0, shaperInfo: null, isLigated: false };
+  const stand = {
+    font: {},
+    glyphs: [glyph] as unknown[],
+    glyphIterator: { index: 0, cur: glyph },
+    coverageIndex: () => 0,
+  };
+  try {
+    apply.call(stand, 2, { coverage: {}, sequences: { get: () => [0, 1] } });
+  } catch {
+    return undefined;
+  }
+  const made = (stand.glyphs[1] as { constructor?: unknown } | undefined)?.constructor;
+  return typeof made === 'function' ? (made as GlyphInfoClass) : undefined;
+}
