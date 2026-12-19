@@ -80,7 +80,7 @@ describe('the lookup code with the font checks', () => {
     for (const [, name] of source.matchAll(/\bthis\.([A-Za-z_]\w*)\(/g)) called.add(name!);
     for (const [, name] of source.matchAll(/\boriginal\.([A-Za-z_]\w*)\b/g)) called.add(name!);
     // The methods the copy puts in fontkit's place.
-    for (const name of ['applyLookups', 'applyLookupList', 'coverageIndex', 'match', 'getClassID', 'lookupsForFeatures']) called.add(name);
+    for (const name of ['applyLookups', 'applyLookupList', 'applyChainingContext', 'coverageIndex', 'match', 'getClassID', 'lookupsForFeatures']) called.add(name);
     called.delete('call');
     const owners = classes();
     const keys: string[] = [];
