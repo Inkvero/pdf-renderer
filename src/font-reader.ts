@@ -15,7 +15,7 @@ const CLOCK_EVERY = 1024;
 export class FontOwner {
   /** The memory its tables are counted for, in bytes (row 12): a fixed part, and what is read of them. */
   charge: number = CHARGES.fixed;
-  /** Set once the font passed a cap on reading it: from then on every read of it fails. */
+  /** Why the font was refused at a bound on reading it, the first time: the reason given again if it is refused again. */
   failed: string | undefined;
   /** Renders and checkers that were given the font. */
   uses = 0;
