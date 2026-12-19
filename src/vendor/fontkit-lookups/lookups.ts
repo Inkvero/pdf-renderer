@@ -438,13 +438,15 @@ export function processorMethods(
         const first = filterOf(account, gpos, lookup, this.font, meter);
         const length = glyphs.length;
         meter.add(1 + length);
+        // The glyphs the lookup is tried at, counted when the pass is done (each try counts its own work as it goes).
+        let tried = 0;
         while (this.glyphIterator.index >= 0 && this.glyphIterator.index < glyphs.length) {
           const cur = this.glyphIterator.cur;
           if (feature in cur.features) {
             const id = cur.id;
             // A glyph the filter does not cover (a number at or past its glyphs) is tried, as fontkit does.
             if (first === null || !(id >= 0 && id < first.n && (id | 0) === id) || (first.bits[id >> 3]! & (1 << (id & 7))) !== 0) {
-              meter.add(1);
+              tried += 1;
               const { lookupType, subTables } = lookup as { lookupType: unknown; subTables: Iterable<unknown> };
               for (const table of subTables) if (this.applyLookup(lookupType, table)) break;
             }
@@ -452,7 +454,7 @@ export function processorMethods(
           this.glyphIterator.move(direction);
         }
         // Glyphs the lookup made, passed over too.
-        if (glyphs.length > length) meter.add(glyphs.length - length);
+        meter.add(tried + (glyphs.length > length ? glyphs.length - length : 0));
       }
     },
 

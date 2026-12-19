@@ -117,7 +117,22 @@ export function countedMethods(
   meter: LayoutMeter,
   gpos: boolean,
   GlyphInfo: GlyphInfoClass,
-): Pick<Processor, 'applyLookup' | 'applyLookupList' | 'coverageIndex' | 'match'> {
+): CountedMethods {
+  // The same functions for every processor with the same meter and glyph class, made once: so that the engine of each
+  // font object runs code that has already been run, rather than new functions of its own.
+  // GPOS makes no glyphs: its methods do not depend on the class.
+  let byClass = made.get(meter);
+  if (byClass === undefined) made.set(meter, (byClass = new Map()));
+  const key = gpos ? 'GPOS' : GlyphInfo;
+  let methods = byClass.get(key);
+  if (methods === undefined) byClass.set(key, (methods = makeCountedMethods(meter, gpos, GlyphInfo)));
+  return methods;
+}
+
+type CountedMethods = Pick<Processor, 'applyLookup' | 'applyLookupList' | 'coverageIndex' | 'match'>;
+const made = new WeakMap<LayoutMeter, Map<GlyphInfoClass | 'GPOS', CountedMethods>>();
+
+function makeCountedMethods(meter: LayoutMeter, gpos: boolean, GlyphInfo: GlyphInfoClass): CountedMethods {
   // A walk of the iterator from `from` to where it is now, counted once it is done: it is at most the run.
   const walked = (iterator: Iterator, from: number): void => {
     meter.add(Math.abs(iterator.index - from) || 0);
@@ -147,20 +162,23 @@ export function countedMethods(
     return -1;
   }
 
-  // fontkit 3.0.0's `OTProcessor.match`, counting each glyph compared and each glyph walked past.
+  // fontkit 3.0.0's `OTProcessor.match`, counting each glyph compared and each glyph walked past, in one count once the
+  // match is done: the first walk is of `sequenceIndex` glyphs and those passed over, and the loop takes at most
+  // `sequence.length` steps, each walking forward, so the sum of its walks is the distance from where the first step
+  // starts to where the last ends. All of it is at most the run.
   function match(this: Processor, sequenceIndex: number, sequence: ArrayLike<unknown>, fn: (item: unknown, glyph: GlyphInfo) => unknown, matched?: number[]): unknown {
     let pos = this.glyphIterator.index;
-    meter.add(1 + (Math.abs(sequenceIndex) || 0));
     let glyph: GlyphInfo | null | undefined = this.glyphIterator.increment(sequenceIndex);
-    walked(this.glyphIterator, pos + sequenceIndex);
+    const start = this.glyphIterator.index;
+    let walks = 1 + (Math.abs(sequenceIndex) || 0) + (Math.abs(start - (pos + sequenceIndex)) || 0);
     let idx = 0;
     while (idx < sequence.length && glyph && fn(sequence[idx], glyph)) {
       if (matched) matched.push(this.glyphIterator.index);
       idx++;
-      const at = this.glyphIterator.index;
       glyph = this.glyphIterator.next();
-      walked(this.glyphIterator, at);
     }
+    walks += Math.abs(this.glyphIterator.index - start) || 0;
+    meter.add(walks);
     this.glyphIterator.index = pos;
     if (idx < sequence.length) return false;
     return matched || true;
@@ -263,8 +281,10 @@ export function countedMethods(
       case 4: {
         let index = this.coverageIndex(table.coverage);
         if (index === -1) return false;
-        for (let ligature of table.ligatureSets.get(index)) {
-          meter.add(1);
+        const ligatures = table.ligatureSets.get(index);
+        // One step a ligature of the set, counted for the whole set before it is tried.
+        meter.add(ligatures?.length ?? 0);
+        for (let ligature of ligatures) {
           let matched = this.sequenceMatchIndices(1, ligature.components);
           if (!matched) continue;
           let curGlyph = this.glyphIterator.cur;
