@@ -231,17 +231,16 @@ export const gsubTable = (lookups: readonly GsubLookup[], feature = 'ccmp'): Uin
 };
 
 /**
- * A GPOS table whose reading takes about `references` x `size` reads of numbers, for the bound on the reads of a
- * table (8 times its length and 4,096): over it for many references, within it for one.
+ * A GPOS table for the tests of the bound on the reads of a table: at most 8 times its length, and 4,096.
  */
-export const gposOfManyReads = (references: number, size: number): Uint8Array => {
-  const scriptLength = 4 + 6 * references;
+export const gposOfManyReads = (scale: number, size: number): Uint8Array => {
+  const scriptLength = 4 + 6 * scale;
   const shared = Buffer.alloc(6 + 2 * size);
   shared.writeUInt16BE(0xffff, 2);
   shared.writeUInt16BE(size, 4);
   const script = Buffer.alloc(scriptLength);
-  script.writeUInt16BE(references, 2);
-  for (let i = 0; i < references; i += 1) {
+  script.writeUInt16BE(scale, 2);
+  for (let i = 0; i < scale; i += 1) {
     script.write(`L${String(i % 1000).padStart(3, '0')}`, 4 + 6 * i, 'latin1');
     script.writeUInt16BE(scriptLength, 8 + 6 * i);
   }

@@ -76,9 +76,9 @@ describe('the reads of the layout tables of a font', () => {
   };
 
   it('are refused past the limit on reads of a table, and laid out within it', async () => {
-    const font = (references: number): Uint8Array => withTable(INTER, 'GPOS', gposOfManyReads(references, 30_000));
+    const font = (scale: number): Uint8Array => withTable(INTER, 'GPOS', gposOfManyReads(scale, 1_000));
     await render(document, { fonts: [{ family: 'Inter', weight: 400, style: 'normal', data: font(1) }] });
-    const error = await render(document, { fonts: [{ family: 'Inter', weight: 400, style: 'normal', data: font(2_000) }] }).catch((caught: unknown) => caught);
+    const error = await render(document, { fonts: [{ family: 'Inter', weight: 400, style: 'normal', data: font(40) }] }).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(RenderError);
     expect((error as RenderError).message).toContain('its tables refer to the same data too often');
   });
