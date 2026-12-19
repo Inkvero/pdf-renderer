@@ -57,6 +57,49 @@ export const withoutFeature = (font: Uint8Array, tag: string): Uint8Array => {
 };
 
 /**
+ * The font with the script records of its GSUB and GPOS tables (those of `tables` it has) whose tags `names` has under
+ * the names it gives them, so that the font lists those scripts under other tags.
+ */
+export const withScriptsRenamed = (font: Uint8Array, names: Readonly<Record<string, string>>, tables: readonly string[] = ['GSUB', 'GPOS']): Uint8Array => {
+  const data = Buffer.from(font);
+  for (let entry = 12; entry < 12 + 16 * data.readUInt16BE(4); entry += 16) {
+    if (!tables.includes(data.toString('latin1', entry, entry + 4))) continue;
+    const table = data.readUInt32BE(entry + 8);
+    const list = table + data.readUInt16BE(table + 4);
+    for (let i = 0; i < data.readUInt16BE(list); i += 1) {
+      const record = list + 2 + 6 * i;
+      const name = names[data.toString('latin1', record, record + 4)];
+      if (name !== undefined) data.write(name, record, 'latin1');
+    }
+  }
+  return new Uint8Array(data);
+};
+
+/**
+ * The font with the script lists of its GSUB and GPOS tables (those of `tables` it has) absent (`'absent'`: the offset
+ * to the list 0) or empty (`'empty'`: a list of no script).
+ */
+export const withScriptList = (font: Uint8Array, list: 'absent' | 'empty', tables: readonly string[] = ['GSUB', 'GPOS']): Uint8Array => {
+  const data = Buffer.from(font);
+  for (let entry = 12; entry < 12 + 16 * data.readUInt16BE(4); entry += 16) {
+    if (!tables.includes(data.toString('latin1', entry, entry + 4))) continue;
+    const table = data.readUInt32BE(entry + 8);
+    if (list === 'absent') data.writeUInt16BE(0, table + 4);
+    else data.writeUInt16BE(0, table + data.readUInt16BE(table + 4));
+  }
+  return new Uint8Array(data);
+};
+
+/** The font with its tables `tags` under other names (the first letter `z`), so that a reader finds none of them. */
+export const withTablesRenamed = (font: Uint8Array, tags: readonly string[]): Uint8Array => {
+  const data = Buffer.from(font);
+  for (let entry = 12; entry < 12 + 16 * data.readUInt16BE(4); entry += 16) {
+    if (tags.includes(data.toString('latin1', entry, entry + 4))) data.write('z', entry, 'latin1');
+  }
+  return new Uint8Array(data);
+};
+
+/**
  * An Apple `morx` table that draws glyph `to` for glyph `from` where one of `settings` (feature type and setting) is
  * asked for, and changes nothing otherwise.
  */

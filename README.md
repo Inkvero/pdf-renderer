@@ -50,7 +50,7 @@ In TypeScript, `render` takes a `DocumentNode`. A tree you parsed from JSON goes
 | `timeoutMs` | A time limit in milliseconds; past it the render rejects with `TIMEOUT`. It measures wall time, so renders running at the same time count against each other's limits. |
 | `signal` | An `AbortSignal`; aborting it stops the render with `ABORTED`. |
 
-Any other key is refused, symbol and non-enumerable keys included, so a misspelt option cannot be ignored silently. A problem in the options is reported with a path that starts with `options.`, for example `options.fonts[0].data`. [docs/render.md](docs/render.md) describes the options and the result in full, with an example of passing images, and the other exports (`checkAsset`, `validateDocument`, `version`, `A4`, `mm`).
+Any other key is refused, symbol and non-enumerable keys included, so a misspelt option cannot be ignored silently. A problem in the options is reported with a path that starts with `options.`, for example `options.fonts[0].data`. [docs/render.md](docs/render.md) describes the options and the result in full, with an example of passing images, and the other exports (`checkAsset`, `clearMemory`, `fontLookups`, `validateDocument`, `version`, `A4`, `mm`).
 
 `checkAsset(data, options)` checks one PNG or SVG file the way `render` checks an asset, without a document, and resolves with `{ kind, width, height }` or rejects with the same `RenderError` as `render`: for example to check an uploaded logo at once. What depends on the document, such as the size of the image block and the limits of the whole document, is found by `render` only.
 

@@ -33,6 +33,11 @@ declare module 'fontkit' {
     descent: number;
     directory: { tables: Record<string, unknown> };
     glyphForCodePoint(codePoint: number): Glyph;
+    /**
+     * The glyph of an id, made for `codePoints` (absent: none) unless the font object made one of that id before:
+     * every glyph fontkit makes while it shapes comes from here, and is remembered on the font object.
+     */
+    getGlyph(id: number, codePoints?: number[]): Glyph;
     hasGlyphForCodePoint(codePoint: number): boolean;
     /** The OS/2 table; `capHeight` is absent before its version 2. */
     readonly 'OS/2'?: { capHeight?: number };

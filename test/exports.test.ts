@@ -15,7 +15,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 /** Every name the public entry exports, values and types, as the published declaration file has it. */
 const PUBLIC = [
   'A4', 'AutoShrink', 'Band', 'Block', 'CharacterRefusal', 'Column', 'DocumentNode', 'FontInput', 'Inline', 'Inset', 'Limits', 'PageSetup', 'ParagraphStyle', 'RefusedFeature', 'RenderError',
-  'RenderErrorCode', 'RenderOptions', 'RenderResult', 'Size', 'TableRules', 'TextChecker', 'TextStyle', 'beside', 'box', 'checkAsset', 'checkbox', 'choices', 'createTextChecker', 'grid', 'group', 'heading', 'image',
+  'RenderErrorCode', 'RenderOptions', 'RenderResult', 'Size', 'TableRules', 'TextChecker', 'TextStyle', 'beside', 'box', 'checkAsset', 'checkbox', 'choices', 'clearMemory', 'createTextChecker', 'fontLookups', 'grid', 'group', 'heading', 'image',
   'line', 'mm', 'pageBreak', 'pageCount', 'pageNumber', 'paragraph', 'placed', 'qr', 'render', 'section', 'spacer', 'table', 'text',
   'validateDocument', 'version',
 ];
@@ -59,7 +59,7 @@ describe('the public entry', () => {
 
   it('exports exactly these values at run time', () => {
     expect(Object.keys(entry).sort()).toEqual(PUBLIC.filter((name) => name in entry).sort());
-    expect(Object.keys(entry)).toHaveLength(27);
+    expect(Object.keys(entry)).toHaveLength(29);
   });
 
   it('declares exactly these names, values and types, in the published declarations', () => {
@@ -98,6 +98,18 @@ describe('the public entry', () => {
 
   it('publishes the reasons a character is refused by rule', () => {
     expect(dts).toContain('type CharacterRefusal = "private use" | "direction override" | "presentation form" | "script not accepted" | "not in Unicode 13" | "joining not supported";');
+  });
+
+  it('publishes clearMemory with its one option, and the options that allow each memory', () => {
+    expect(dts).toContain('declare function clearMemory(options?: {\n  fonts?: boolean;\n}): void;');
+    const options = /interface RenderOptions \{([\s\S]*?)\n\}/.exec(dts)?.[1] ?? '';
+    const fields = [...options.matchAll(/^ {2}(\w+)\??: /gm)].map((m) => m[1]);
+    expect(fields).toEqual(['fonts', 'fallbackFonts', 'assets', 'signal', 'timeoutMs', 'limits', 'rememberFonts', 'rememberText', 'rememberPictures']);
+    expect(dts).toContain('declare function createTextChecker(options: Omit<RenderOptions, "assets" | "rememberText" | "rememberPictures">): Promise<TextChecker>;');
+  });
+
+  it('publishes fontLookups with its answer', () => {
+    expect(dts).toContain('declare function fontLookups(): {\n  fast: boolean;\n  reason?: "version" | "shape";\n};');
   });
 
   it('publishes validateDocument with one argument', () => {

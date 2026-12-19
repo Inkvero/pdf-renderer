@@ -86,6 +86,12 @@ character map processor. A fontkit whose GPOS code is not the expected one, but 
 the faster character map and runs its OpenType lookups as they are (`test/lookup-tables.test.ts` shows this with a
 replaced method). Each function is read once per process.
 
+`fontLookups()` (in `src/fonts.ts`, exported by the package) makes the same checks on a small font of its own, with a
+character map and GSUB and GPOS tables, and tells whether every part would get the copied code: `{ fast: true }`, or
+`{ fast: false, reason }` with `'version'` when a function checked has other source text, `'shape'` when one is not
+found on fontkit's classes (or is on the object), a processor is not of its font or fontkit makes none; `'version'`
+when both. `test/font-lookups.test.ts` fakes each case.
+
 ## Updating
 
 fontkit is pinned exactly. On a new release of fontkit: read the changes to the functions above and to

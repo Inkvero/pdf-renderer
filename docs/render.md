@@ -24,6 +24,8 @@ const result = await render(document, { fonts });
 | `timeoutMs` | number, optional | A time limit in milliseconds, a finite number greater than 0. Past it, the render rejects with `TIMEOUT`. It measures wall time: renders running at the same time share one thread, so each one's time limit also counts the turns the others take (see [limits.md](limits.md#time-limit-and-abort)). |
 | `signal` | `AbortSignal`, optional | Aborting it stops the render with `ABORTED`; an already aborted signal stops it before any work. |
 | `rememberFonts` | boolean, optional | Default `true`: the render may use fonts parsed by earlier renders in the same process and keep the fonts it parses for later ones. `false` parses every font from its bytes and keeps nothing. Anything but `true`, `false` or absent is `DOCUMENT_INVALID`. The result is the same bytes either way. See [Fonts kept across renders](#fonts-kept-across-renders). |
+| `rememberText` | boolean, optional | Default `false`: the render shapes all its text itself. `true`: the render may use texts shaped by earlier renders with `rememberText: true` in the same process, and keep the texts it shapes for later ones; this keeps the text of the documents in memory. Needs `rememberFonts` (the default). Anything but `true`, `false` or absent is `DOCUMENT_INVALID`. The result is the same bytes either way. Asking for it costs the first document of a process a little (the font library's code is checked once, and that document's texts are recorded); from the second on, documents that share text with earlier ones render faster when that text fits in the memory. `createTextChecker` refuses it, as it refuses `assets`: a checker shapes no text. See [Texts kept across renders](#texts-kept-across-renders). |
+| `rememberPictures` | boolean, optional | Default `false`: the render reads, checks and compresses its PNG assets itself. `true`: the render may use PNG files read by earlier renders with `rememberPictures: true` in the same process, found by their bytes, and keep the ones it reads for later ones; this keeps the pictures of the documents in memory, at most 8 files and 32,000,000 bytes. Anything but `true`, `false` or absent is `DOCUMENT_INVALID`. The result is the same bytes either way.`createTextChecker` refuses it, as it refuses `assets`: a checker reads no picture. |
 
 The options, the fonts and the assets are read once, at the start of a render, and the bytes are copied; changing them afterwards has no effect on the render.
 
@@ -36,12 +38,36 @@ Reading a font file costs more than setting a short document in it: on a one-pag
 - What is kept is the font file (the render's own copy of the bytes) and the tables parsed from it. Nothing of a document is kept: each render gets its own font objects on top of the shared tables, with the glyphs and layouts it makes for itself, so a result never depends on what was rendered before or at the same time.
 - The bound is on the font files: at most 64 files and 16,000,000 bytes of them, the fonts of two renders at the default `maxInputBytes`; past either bound, the font used least recently is forgotten, and a single file larger than the bound is not kept. The parsed tables come on top of the files. For ordinary text fonts they are small: five fonts of 2.3 MB of files held about 2 MB in all after a document of over 100 pages. Fonts with large layout tables hold more: 32 such fonts of 7.8 MB of files held about 32 MB in all, about three times the files in tables. So in the worst case measured the memory holds up to about 16 MB of files and about 50 MB of tables.
 - Only static TrueType and OpenType files are kept; other formats (WOFF, WOFF2) are parsed in every render.
-- With each file the render also keeps the tables that make laying out text in it faster, within the bounds listed in [limits.md](limits.md#limits); without the memory they last as long as the render. They need the font library this package depends on (fontkit) exactly as it is published: a copy of it rewritten by a bundler or a minifier, or of another version, is used as it is, without these tables, more slowly and with the same output.
+- With each file the render also keeps the tables that make laying out text in it faster, within the bounds listed in [limits.md](limits.md#limits); without the memory they last as long as the render. They need the font library this package depends on (fontkit) exactly as it is published: a copy of it rewritten by a bundler or a minifier, or of another version, is used as it is, without these tables, more slowly and with the same output. [`fontLookups()`](#fontlookups) tells whether they are used.
 - A font is kept once it is accepted for a render. A file refused when it is read (not a font, a collection, a variable font) is read and refused again in every render with the same error. A file that is broken deeper, in a table that is read only when it is first used, is kept, and fails in every render exactly where it fails without the memory: a table that cannot be read is not kept. Limits count as without the memory: `maxShapedCharacters` counts the same characters in a later render as in the first.
 - A render that fails, times out or is aborted leaves the kept fonts as they were.
 - Pass `rememberFonts: false` to parse the fonts of that render alone and keep nothing; renders with and without it can run side by side.
 
 What a caller can notice: memory that stays after the render, within the bound above and the bounds of the layout tables; and the time of a render, which is shorter when the same font files were used recently in the same process. So the time of a render shows whether a font file was used recently; a server that renders for several tenants and treats that as sensitive can pass `rememberFonts: false`. For the same reason a time limit (`timeoutMs`) can be met or missed depending on earlier renders. Each worker thread, and each copy of the package loaded in a process, has a memory of its own.
+
+## Texts kept across renders
+
+Most of the time of a render goes to shaping its text: finding the glyphs of each word and line in the font, and their positions. Documents that are much alike shape many of the same texts again: in a run of one-page letters from one sender, with the same header, footer, greetings and labels, more than half of the text each letter shapes was shaped by an earlier one. With `rememberText: true`, a render keeps the texts it shapes, and a later render with `rememberText: true` that sets the same text takes what was kept instead of shaping it again.
+
+```ts
+const result = await render(letter, { fonts, rememberText: true });
+```
+
+- A text is found again by the font file it is set in (the file as the font memory knows it, by its bytes), the OpenType features of the text that the font has, the script of a piece of text that has none of its own, and the text itself, compared exactly, character by character. A text in another file, with other features or with another script is shaped again; two different texts are never taken for each other. The size is not part of it: the same text at another size is found too.
+- What is kept for each text: the text, and the glyphs and positions shaping gave for it. A text is kept once its shaping has finished, and only when its glyphs cover its characters in order, each glyph at least one (a ligature covers two or more), and its positions are whole numbers, as they are for most text in most fonts. Any other text is shaped in every render, as without the memory: for example a character drawn with several glyphs, marks put in another order, or text shaped right to left; so is a piece of a paragraph with [right-to-left text](document-tree.md#right-to-left-text) that is shaped as Hebrew or Arabic.
+- Texts are kept only for font files the font memory keeps (see [Fonts kept across renders](#fonts-kept-across-renders)): with `rememberFonts: false` nothing is kept or used, and neither for a file the font memory does not keep, nor for a font with Apple's layout table (`morx`), nor for a font with a layout table (GSUB or GPOS) that lists scripts but none of the default ones (`DFLT`, `dflt`) or Latin (`latn`), since the font library then lays out a text of a script the table does not list with the script of the text before it. Like the faster font tables, the text memory needs the font library this package depends on (fontkit) exactly as it is published: with another version of it, a copy rewritten by a bundler or a minifier, or a function of it replaced in the process before the first render with `rememberText: true`, renders keep and find no texts, with the same output.
+- The result is the same bytes as without it, whatever was rendered before and in whatever order, and also after a render that failed, timed out or was aborted. Limits count as without it: `maxShapedCharacters` counts a text found in the memory as if it were shaped, so a render stops at the same text either way.
+- The bound: at most 4,000,000 bytes, counted as 2 bytes for each character of a text (with its font file, features and script), 4 bytes for each number of its glyphs, positions and shaping steps, and 320 bytes for each text, which covers what holds it. It is kept in two generations of half as much each: new texts go into the newer one, which becomes the older one when it is full, the older one being forgotten then, and a text found in the older one moves into the newer one. So a text not used again is forgotten once two generations of other texts have been kept after it, and a single text larger than a generation is not kept.
+- A render that has kept texts filling half the bound since it last found one in the memory keeps and looks up no more texts until it ends, and shapes the rest as without the memory: its text is more than the memory holds for it, and keeping more would push out what it kept first. A later render of the same document can find the texts it kept.
+- The texts are kept as they are, so the memory holds the content of earlier documents, names, addresses and other personal data included, in the memory of the process, until they are forgotten or emptied. Nothing reads them but the shaping of the same text: no error, `details`, result or function of the library holds or returns anything of a kept text. It is off unless a render asks for it, and `clearMemory({ fonts: false })` empties it (`clearMemory()` empties the fonts too), for example between the documents of two clients.
+
+What a caller can notice: memory that stays after the render, within the bound above, until it is emptied; and the time of a render, which is shorter when its texts were shaped recently in the same process. So the time of a render can show whether another render with `rememberText: true` set the same text recently; a server that renders for several clients and treats that as sensitive leaves it off, or empties it between clients. A time limit (`timeoutMs`) can be met or missed depending on earlier renders. Each worker thread, and each copy of the package loaded in a process, has a memory of its own.
+
+### The first renders of a process
+
+The first renders in a new process are slower than later ones, with or without kept fonts and texts: the code is compiled while it runs, and the fonts are read on first use. A long-lived process can render one document with its fonts when it starts, so that the first real document does not pay for loading and compiling. Render it with the options the real documents use (`rememberText` included), so that what it keeps is what they use.
+
+On a small share of a CPU (half a core, for example), the tables that make laying out text faster (see [Fonts kept across renders](#fonts-kept-across-renders)) make the documents after the first in a freshly started process somewhat slower than without them, up to about the tenth; from a few dozen documents on, the process is faster than without them. A process that needs its first real documents fast on such a share can render a few documents with its fonts when it starts.
 
 ## Fallback fonts
 
@@ -153,7 +179,7 @@ try {
 ## createTextChecker
 
 ```ts
-createTextChecker(options: Omit<RenderOptions, 'assets'>): Promise<TextChecker>
+createTextChecker(options: Omit<RenderOptions, 'assets' | 'rememberText' | 'rememberPictures'>): Promise<TextChecker>
 
 interface TextChecker {
   check(
@@ -163,7 +189,7 @@ interface TextChecker {
 }
 ```
 
-Tells whether `render` would refuse the text of one paragraph or heading, and with which error, without a document and without laying anything out: for example while a person types an answer into a form, to say at once that a character cannot be printed. Make a checker once from the fonts, then call `check` for every text. The fonts are read, hashed and parsed when the checker is made, with the same refusals as `render` for them (`fonts`, `fallbackFonts`, `limits` and `rememberFonts` are read as `render` reads them, and `signal` and `timeoutMs` bound the reading of the fonts; any other key, `assets` included, is refused). A call to `check` is a linear scan of the text with no shaping.
+Tells whether `render` would refuse the text of one paragraph or heading, and with which error, without a document and without laying anything out: for example while a person types an answer into a form, to say at once that a character cannot be printed. Make a checker once from the fonts, then call `check` for every text. The fonts are read, hashed and parsed when the checker is made, with the same refusals as `render` for them (`fonts`, `fallbackFonts`, `limits` and `rememberFonts` are read as `render` reads them, and `signal` and `timeoutMs` bound the reading of the fonts; any other key, `assets`, `rememberText` and `rememberPictures` included, is refused). A call to `check` is a linear scan of the text with no shaping.
 
 `check` is synchronous. It returns when the text is accepted and throws a `RenderError` when it is not, the one `render` throws for the same text. It reports the first refusal only, as `render` does.
 
@@ -239,10 +265,50 @@ try {
 }
 ```
 
+## clearMemory
+
+```ts
+clearMemory(options?: { fonts?: boolean }): void
+```
+
+Empties what renders keep across renders in this process: the parsed fonts (`rememberFonts`), the shaped texts (`rememberText`) and the pictures (`rememberPictures`). With `{ fonts: false }` the parsed fonts stay and everything else is emptied, for example after a run of documents for one client, before the documents of the next. Renders under way give the same bytes; what they read after the call is kept again for later renders, as their options allow. Each worker thread, and each copy of the package loaded in a process, has memories of its own, and `clearMemory` empties those of the thread that calls it.
+
+`options` must be absent or a plain object whose only key is `fonts`, `true`, `false` or absent (the default empties the fonts too); anything else throws `RenderError` with the code `DOCUMENT_INVALID` and the path `options` or `options.<key>`, and empties nothing.
+
+## fontLookups
+
+```ts
+fontLookups(): { fast: boolean; reason?: 'version' | 'shape' }
+```
+
+Tells whether `render` lays text out with the tables that make it faster (see [Fonts kept across renders](#fonts-kept-across-renders)), in this thread. They need the font library this package depends on (fontkit) exactly as it is published; with any other copy of it, `render` lays text out with fontkit as it is, more slowly, with the same output, and nothing in its result and no warning shows it. `fontLookups()` makes the checks a render makes before it uses the tables, on a small font of its own, and answers:
+
+- `{ fast: true }`: fontkit is the version this package depends on, as published, and renders use the tables.
+- `{ fast: false, reason: 'version' }`: fontkit's code is not that version's: another version, a copy rewritten by a bundler or a minifier, or a function of it replaced in the process.
+- `{ fast: false, reason: 'shape' }`: fontkit's code is that version's, but a function is not where that version has it: missing from fontkit's classes, or set on its objects themselves.
+
+When both hold, the reason is `'version'`. Each call checks again and changes nothing a render does, so the answer is the same before any render as after renders; it changes only when fontkit's code changes in the process. Each copy of the package loaded in a process answers for the fontkit it loads.
+
+An application that counts on the speed can assert it in its own tests, run as the application is installed and built (bundled, if it bundles its server), for example with Node's test runner:
+
+```ts
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { fontLookups } from '@inkvero/pdf-renderer';
+
+test('text is laid out with the faster font tables', () => {
+  assert.deepEqual(fontLookups(), { fast: true });
+});
+```
+
+What it does not tell is how a given font file is laid out. `fast` is `true` although a single font file past the bounds of the tables ([limits.md](limits.md#limits)) is laid out as before, at fontkit's speed, for the tables it does not get; and a font with Apple's layout table (`morx`) gets the table of its character map only.
+
 ## Other exports
 
 - `checkAsset(data, options)` checks a PNG or SVG file as `render` checks an asset (see above).
 - `createTextChecker(options)` makes a checker that tells whether `render` would refuse the text of a paragraph or heading (see above).
+- `clearMemory(options)` empties what renders keep across renders (see above).
+- `fontLookups()` tells whether `render` lays text out with the tables that make it faster, or why not (see above).
 - `validateDocument(tree)` checks a document tree the way `render` does before layout, and returns it or throws `RenderError('DOCUMENT_INVALID', ...)` with the `path` of the first problem.
 - `version` is the version of the package, for example `'0.1.0'`.
 - `A4` and `mm(n)` are the A4 page size in points and a conversion from millimetres to points.
