@@ -228,11 +228,15 @@ describe('a glyph that fails its check', () => {
     expect(error.code).toBe('DOCUMENT_INVALID');
   });
 
-  it('refuses a colour font (COLR) with a reason, and draws the same font without its colour glyphs', async () => {
+  it('refuses a colour font (COLR and CPAL) with a reason', async () => {
     const error = await refusal(withTables(INTER, { COLR: zeros(14), CPAL: zeros(12) }), TEXT);
     expect(error.code).toBe('DOCUMENT_INVALID');
     expect(error.message).toContain(COLOUR_REFUSED);
-    const { pageCount } = await render(document(TEXT), { fonts: inter(withTables(INTER, { CPAL: zeros(12) })) });
-    expect(pageCount).toBe(1);
+  });
+
+  it('draws a font with a COLR table and no CPAL table as the same font without it', async () => {
+    const { pdf } = await render(document(TEXT), { fonts: inter(withTables(INTER, { COLR: zeros(14) })) });
+    const plain = await render(document(TEXT), { fonts: inter(withTables(INTER, { zzzz: zeros(14) })) });
+    expect(Buffer.from(pdf).equals(Buffer.from(plain.pdf))).toBe(true);
   });
 });

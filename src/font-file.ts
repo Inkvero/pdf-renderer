@@ -42,12 +42,14 @@ function checkTags(entries: readonly { tag: string; length: number }[]): void {
   if (tags.size !== entries.length) refuse('a table is listed twice');
   if (tags.has('fvar')) refuse('variable font');
   if (tags.has('CFF2')) refuse('the outlines are in a form that is not read (CFF2)');
-  // An empty table counts as absent, as everywhere.
-  if (entries.some((entry) => entry.tag === 'COLR' && entry.length > 0)) refuse(COLOUR_REFUSED);
+  // Colour glyphs are made from a `COLR` and a `CPAL` table together; with one of them alone (an empty table counts as
+  // absent, as everywhere) the glyphs are outlines, the table is left out, and the font is drawn as before.
+  const holds = (tag: string): boolean => entries.some((entry) => entry.tag === tag && entry.length > 0);
+  if (holds('COLR') && holds('CPAL')) refuse(COLOUR_REFUSED);
 }
 
-/** Why a font with colour glyphs (a `COLR` table) is refused: it would be drawn without them. */
-export const COLOUR_REFUSED = 'colour fonts (COLR) are not supported; pass a font whose glyphs are outlines';
+/** Why a font with colour glyphs (a `COLR` and a `CPAL` table) is refused: it would be drawn without them. */
+export const COLOUR_REFUSED = 'colour fonts (COLR and CPAL) are not supported; pass a font whose glyphs are outlines';
 
 function countOf(count: number): number {
   if (count > CAPS.tables) refuse(`more than ${CAPS.tables} tables`);

@@ -102,11 +102,19 @@ describe('the table directory', () => {
     expect(kept.filter((tag) => ['zzzz', 'sbix', 'COLR', 'CPAL'].includes(tag))).toEqual([]);
   });
 
-  it('has no colour glyphs (COLR): a colour font is refused, in a WOFF file too', () => {
+  it('has no colour glyphs (COLR and CPAL together): a colour font is refused, in a WOFF file too', () => {
     const coloured = withTables(INTER, { COLR: zeros(14), CPAL: zeros(12) });
     expect(refused(coloured)).toBe(COLOUR_REFUSED);
     expect(refused(woff(coloured))).toBe(COLOUR_REFUSED);
-    expect(read(withTables(INTER, { CPAL: zeros(12) }))).toContain('glyf');
+  });
+
+  it('reads a font with one of the colour tables alone, and leaves that table out', () => {
+    const alone: Record<string, Uint8Array>[] = [{ COLR: zeros(14) }, { CPAL: zeros(12) }, { COLR: zeros(14), CPAL: zeros(0) }];
+    for (const tables of alone) {
+      const kept = read(withTables(INTER, tables)) as string[];
+      expect(kept).toContain('glyf');
+      expect(kept.filter((tag) => ['COLR', 'CPAL'].includes(tag))).toEqual([]);
+    }
   });
 
   it('has outlines in one form that is read', () => {
