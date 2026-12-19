@@ -19,37 +19,25 @@ interface Inside extends Font {
   _getTableStream(tag: string): unknown;
   _decodeTable(table: { tag: string }): unknown;
   getGlyph(glyph: number, characters?: number[]): Glyph;
+  _getBaseGlyph(glyph: number, characters?: number[]): Glyph | null;
+  _getGlyphForCharacters(base: Glyph, characters: number[]): Glyph;
+  _glyphs: Record<number, Glyph | undefined>;
   loca?: { offsets: number[] };
   maxp: { numGlyphs: number };
   'CFF '?: CffTable;
 }
 
-/** What records a call of `getGlyph` on a font object for the text memory, by the font object (`recordGlyphs`). */
-type Recorder = (glyph: number, characters: readonly number[] | undefined) => void;
-const recorders = new WeakMap<object, Recorder>();
-/** Whether any font object has had a recorder: until then the guard's `getGlyph` does not look for one. */
-let recording = false;
-/** The `getGlyph` functions the guard installed: the only own `getGlyph` the text memory accepts (`recordGlyphs`). */
-const guardedGetGlyph = new WeakSet<object>();
 /** Glyph objects already counted for the render that made them. */
 const seen = new WeakSet<object>();
 
-/**
- * Has a guarded font object record each call of `getGlyph` with `record`, made after the glyph is checked and before
- * fontkit makes it. `false`, and nothing set, for a font object whose own `getGlyph` is not the guard's.
- */
-/** Whether the glyphs `font` gives are recorded for the text memory (its own `getGlyph` is always the guard's). */
-export function recordsGlyphs(font: object): boolean {
-  return recorders.has(font);
-}
+/** Whether a glyph object was made by the guard's makers, checked and counted. @internal */
+export const madeByGuard = (glyph: object): boolean => seen.has(glyph);
 
-export function recordGlyphs(font: Font, record: Recorder): boolean {
-  const own = Object.getOwnPropertyDescriptor(font, 'getGlyph')?.value as unknown;
-  if (typeof own !== 'function' || !guardedGetGlyph.has(own)) return false;
-  recorders.set(font, record);
-  recording = true;
-  return true;
-}
+/**
+ * Tables whose glyphs fontkit makes in `getGlyph` itself, not through `_getBaseGlyph`: never in the directory of a
+ * guarded font (`readContainer` keeps none of them), so every glyph object is made by one of the two makers below.
+ */
+const UNGUARDED_MAKERS = ['sbix', 'COLR', 'CPAL', 'CFF2'] as const;
 
 /**
  * Guards a font that was just read and nothing was asked of yet. Throws when the font library is not the one the
@@ -60,8 +48,11 @@ export function guardFont(font: Font, owner: FontOwner, meterLayout: (font: Font
   const kept = font as Inside;
   // fontkit's methods are looked up on its class at each call, as a font object without the guard finds them.
   const library = Object.getPrototypeOf(font) as Inside;
-  for (const method of [library._getTableStream, library._decodeTable, library.getGlyph, library.layout]) {
+  for (const method of [library._getTableStream, library._decodeTable, library._getBaseGlyph, library._getGlyphForCharacters, library.layout]) {
     if (typeof method !== 'function') throw new Error('internal error: the font library is not the one this is written for');
+  }
+  for (const tag of UNGUARDED_MAKERS) {
+    if (Object.hasOwn(kept.directory.tables, tag)) throw new Error('internal error: a table the guard does not read is in the directory');
   }
   const put = (name: string, value: unknown): void => void Object.defineProperty(font, name, { value, configurable: true, writable: true });
 
@@ -93,40 +84,52 @@ export function guardFont(font: Font, owner: FontOwner, meterLayout: (font: Font
     return read;
   });
 
-  // The one own `getGlyph` of the font and its copies: checks the glyph (rows 8 to 10), then records the call for the
-  // text memory (`recordGlyphs`), then makes the glyph as fontkit does, counted for the render.
+  // Where fontkit makes a glyph object: `_getBaseGlyph` (by id: the layout, the glyphs of a composite, the subsetter,
+  // the widths pdfkit writes, all through `getGlyph`) and `_getGlyphForCharacters` (another object of a glyph made, for
+  // other code points). Each checks the glyph first (rows 8 to 10) and counts the object it made for the render.
   const outlines = new Map<number, Outline | undefined>();
-  // By glyph id, for this object alone: the path commands of a glyph found sound (as `owner.programs` has them), and
-  // the glyph object last given and already charged. A glyph asked for again takes these two looks and no more.
+  // By glyph id, for this parse alone: the path commands of a glyph found sound (as `owner.programs` has them). A glyph
+  // made again takes this one look and no more.
   const sound: (number | undefined)[] = [];
-  const charged: (Glyph | undefined)[] = [];
-  const guarded = function (this: Inside, id: number, characters?: number[]): Glyph | null {
-    const now: FontSession = session();
-    if (characters !== undefined && characters.length > 16) now.tick(characters.length);
-    // Only a whole glyph number is kept in the two arrays; anything else is looked up as the first time, each time.
+  const checked = (now: FontSession, id: number): number => {
     const small = id >= 0 && id < 65536 && (id | 0) === id;
     let found: number | string | undefined = small ? sound[id] : undefined;
+    if (found !== undefined) return found;
+    found = owner.programs.get(id);
     if (found === undefined) {
-      found = owner.programs.get(id);
-      if (found === undefined) {
-        found = check(kept, owner, outlines, id);
-        owner.programs.set(id, found);
-      }
-      if (typeof found === 'string') now.refuse(owner, found);
-      if (small) sound[id] = found as number;
+      found = check(kept, owner, outlines, id);
+      owner.programs.set(id, found);
     }
-    if (recording) recorders.get(this)?.(id, characters);
-    const glyph = library.getGlyph.call(this, id, characters) as Glyph | null;
-    if (glyph !== null && !(small && charged[id] === glyph) && !seen.has(glyph)) {
-      if (small) charged[id] = glyph;
-      seen.add(glyph);
-      now.hold(CHARGES.glyph + 16 * (characters?.length ?? 0) + found * CHARGES.pathCommand);
-      if (kept.directory.tables['CFF ']) holdSubroutines(kept, owner, id);
-    }
-    return glyph;
+    if (typeof found === 'string') now.refuse(owner, found);
+    if (small) sound[id] = found as number;
+    return found as number;
   };
-  guardedGetGlyph.add(guarded);
-  put('getGlyph', guarded);
+  const hold = (now: FontSession, glyph: Glyph, found: number, characters: readonly number[] | undefined, id: number): void => {
+    seen.add(glyph);
+    now.hold(CHARGES.glyph + 16 * (characters?.length ?? 0) + found * CHARGES.pathCommand);
+    if (kept.directory.tables['CFF ']) holdSubroutines(kept, owner, id);
+  };
+
+  put('_getBaseGlyph', function (this: Inside, id: number, characters?: number[]): Glyph | null {
+    const before = this._glyphs[id];
+    if (before) return library._getBaseGlyph.call(this, id, characters);
+    const now = session();
+    if (characters !== undefined && characters.length > 16) now.tick(characters.length);
+    const found = checked(now, id);
+    const glyph = library._getBaseGlyph.call(this, id, characters);
+    if (glyph !== null && !seen.has(glyph)) hold(now, glyph, found, characters, id);
+    return glyph;
+  });
+
+  put('_getGlyphForCharacters', function (this: Inside, base: Glyph, characters: number[]): Glyph {
+    const now = session();
+    // Its key joins the code points.
+    if (characters.length > 16) now.tick(characters.length);
+    const found = checked(now, base.id);
+    const glyph = library._getGlyphForCharacters.call(this, base, characters);
+    if (!seen.has(glyph)) hold(now, glyph, found, characters, base.id);
+    return glyph;
+  });
 
   // Each run is counted from its start: the work of its layout (`ShapingMeter`) on the render that lays it out.
   put('layout', function (this: Font, ...given: Parameters<Font['layout']>) {

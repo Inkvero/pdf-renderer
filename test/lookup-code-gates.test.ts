@@ -136,7 +136,8 @@ describe('the lookup code with the font checks', () => {
   it("puts the guard's members on the font objects of a book", () => {
     const book = new FontBook(options().fonts!, { memory: fontMemory });
     const font = book.face('Inter', 400, false)._font as object;
-    for (const member of ['_getTableStream', '_decodeTable', 'getGlyph', 'layout']) expect(Object.hasOwn(font, member), member).toBe(true);
+    for (const member of ['_getTableStream', '_decodeTable', '_getBaseGlyph', '_getGlyphForCharacters', 'layout']) expect(Object.hasOwn(font, member), member).toBe(true);
+    expect(Object.hasOwn(font, 'getGlyph')).toBe(false);
   });
 
   it("stands aside when fontkit's code changed, keeps the text memory shut, and still counts the work of layout", { timeout: 60_000 }, async () => {

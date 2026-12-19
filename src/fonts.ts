@@ -6,8 +6,7 @@ import type { Font, Glyph, GlyphRun } from 'fontkit';
 import { refuseCharacter, RenderError } from './errors.ts';
 import { FontRefusal, readContainer } from './font-file.ts';
 import type { Contained } from './font-file.ts';
-import { guardFont, recordGlyphs } from './font-guard.ts';
-export { recordsGlyphs } from './font-guard.ts';
+import { guardFont } from './font-guard.ts';
 import { fontKey } from './font-key.ts';
 import { tally } from './font-limits.ts';
 import { FontOwner, FontSession } from './font-reader.ts';
@@ -2106,11 +2105,20 @@ export class FontBook {
    * another way, and for a font object that has an own `getGlyph` already.
    */
   #watch(font: Font): boolean {
-    if (Object.hasOwn(font.directory.tables, 'morx')) return false;
-    // The font's own `getGlyph` is the guard's (`guardFont`), which checks the glyph and then makes this call: no other.
-    return recordGlyphs(font, (glyph, characters) => {
+    const getGlyph = font.getGlyph;
+    if (typeof getGlyph !== 'function' || Object.hasOwn(font, 'getGlyph') || Object.hasOwn(font.directory.tables, 'morx')) return false;
+    const record = (glyph: number, characters: readonly number[] | undefined): void => {
       if (this.#recording !== undefined) this.#record(this.#recording, glyph, characters);
+    };
+    Object.defineProperty(font, 'getGlyph', {
+      configurable: true,
+      writable: true,
+      value: function (this: Font, glyph: number, characters?: number[]): Glyph {
+        record(glyph, characters);
+        return getGlyph.call(this, glyph, characters);
+      },
     });
+    return true;
   }
 
   /**
