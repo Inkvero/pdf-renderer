@@ -247,6 +247,17 @@ const makesPathAsExpected = (glyph: object): boolean => {
   return typeof getter === 'function' && codeOf(getter) === FONTKIT_PATH_CODE['Glyph.path'] && typeof maker === 'function' && PATH_MAKERS.has(codeOf(maker));
 };
 
+/** The subroutines in the maps a CFF glyph object keeps of the calls its program made (`_usedSubrs`, `_usedGsubrs`). */
+const subroutineKeys = (glyph: object): number => {
+  let keys = 0;
+  for (const name of ['_usedSubrs', '_usedGsubrs']) {
+    const map: unknown = (glyph as Record<string, unknown>)[name];
+    if (typeof map !== 'object' || map === null) continue;
+    for (const key in map) if (Object.hasOwn(map, key)) keys += 1;
+  }
+  return keys;
+};
+
 /**
  * Gives a glyph object just made a `path` of its own that makes the path each time it is asked for, counted with
  * `commands` path commands from just before it is made until it is handed over, and kept by nobody but whoever asked: so
@@ -264,6 +275,9 @@ function letPathGo(glyph: Glyph, commands: number): boolean {
       // The numbers its program reads are counted as they are read, on top of the path while it is made, and given back
       // with it: they are what the path is made of. Tables read for good on the way are counted for their font, as ever.
       const numbers = now.programNumbers;
+      // What the glyph object keeps of making it stays counted: the maps of the subroutines its program called.
+      const maps = Object.hasOwn(this, '_usedSubrs');
+      const keys = subroutineKeys(this);
       try {
         now.hold(bytes);
         return this._getPath();
@@ -271,6 +285,8 @@ function letPathGo(glyph: Glyph, commands: number): boolean {
         const read = Math.max(0, now.programNumbers - numbers);
         now.programNumbers -= read;
         now.giveBack(bytes + read);
+        const kept = (maps || !Object.hasOwn(this, '_usedSubrs') ? 0 : CHARGES.subroutineMaps) + Math.max(0, subroutineKeys(this) - keys) * CHARGES.subroutineKey;
+        if (kept > 0) now.hold(kept);
       }
     },
   });

@@ -61,6 +61,50 @@ const cffTable = (lines: number, glyphs = 1): Buffer => {
   return Buffer.concat([header, names, top, strings, globals, charset, charStrings, privateDict]);
 };
 
+/** A CFF number of three bytes (-32,768 to 32,767). */
+const int3 = (value: number): number[] => [28, (value >> 8) & 0xff, value & 0xff];
+/** The bias of a subroutine index of `count` subroutines: a call names its subroutine less the bias. */
+const biasOf = (count: number): number => (count < 1240 ? 107 : count < 33900 ? 1131 : 32768);
+
+/**
+ * A CFF table of `glyphs` drawn glyphs, each a move and then a call of each of `globals` global subroutines; global
+ * subroutine `g` calls the local subroutines `g * locals` to `g * locals + locals - 1`, each of which only returns.
+ */
+const cffTableWithSubroutines = (glyphs: number, globals: number, locals: number): Buffer => {
+  const header = Buffer.from([1, 0, 4, 4]);
+  const names = cffIndex([Buffer.from('Generated', 'latin1')]);
+  const strings = cffIndex([]);
+  const all = globals * locals;
+  const globalIndex = cffIndex(
+    Array.from({ length: globals }, (_, g) => {
+      const code: number[] = [];
+      for (let s = 0; s < locals; s += 1) code.push(...int3(g * locals + s - biasOf(all)), 10);
+      code.push(11);
+      return Buffer.from(code);
+    }),
+  );
+  const program = (): Buffer => {
+    const code: number[] = [small(0), small(0), 21];
+    for (let g = 0; g < globals; g += 1) code.push(...int3(g - biasOf(globals)), 29);
+    code.push(14);
+    return Buffer.from(code);
+  };
+  const charStrings = cffIndex([Buffer.from([14]), ...Array.from({ length: glyphs }, program)]);
+  const charset = Buffer.concat([Buffer.from([0]), ...Array.from({ length: glyphs }, () => u16(34))]);
+  const localIndex = cffIndex(Array.from({ length: all }, () => Buffer.from([11])));
+  // defaultWidthX 0, then the local subroutines, right after the private dict (an offset from its start).
+  const privateSize = 2 + 5 + 1;
+  const privateDict = Buffer.concat([Buffer.from([small(0), 20]), int5(privateSize), Buffer.from([19])]);
+  const topOf = (charsetAt: number, charStringsAt: number, privateAt: number): Buffer =>
+    Buffer.concat([int5(charsetAt), Buffer.from([15]), int5(charStringsAt), Buffer.from([17]), int5(privateDict.length), int5(privateAt), Buffer.from([18])]);
+  const topSize = cffIndex([topOf(0, 0, 0)]).length;
+  const charsetAt = header.length + names.length + topSize + strings.length + globalIndex.length;
+  const charStringsAt = charsetAt + charset.length;
+  const privateAt = charStringsAt + charStrings.length;
+  const top = cffIndex([topOf(charsetAt, charStringsAt, privateAt)]);
+  return Buffer.concat([header, names, top, strings, globalIndex, charset, charStrings, privateDict, localIndex]);
+};
+
 const cmapTable = (ranges: readonly (readonly [number, number])[]): Buffer => {
   const groups = ranges.map(([first, last]) => Buffer.concat([u32(first), u32(last), u32(1)]));
   const sub = Buffer.concat([u16(13), u16(0), u32(16 + 12 * ranges.length), u32(0), u32(ranges.length), ...groups]);
@@ -188,6 +232,24 @@ export const manyGlyphsFont = (family: string, first: number, glyphs: number, li
     head: headTable(),
     hhea: hheaTable(),
     // Two advances, then the left side bearing of each glyph after them.
+    hmtx: Buffer.concat([u16(500), u16(0), u16(600), u16(0), Buffer.alloc(2 * (glyphs - 1))]),
+    maxp: Buffer.concat([u32(0x00005000), u16(glyphs + 1)]),
+    name: nameTable(family),
+    post: postTable(),
+  });
+
+/**
+ * A CFF font named `family` with `glyphs` drawn glyphs whose programs call `globals` global subroutines and, through
+ * each, `locals` local ones, mapped one to one from the code points `first` to `first + glyphs - 1`: a font for checking
+ * that what a glyph object keeps of the subroutines its program called is counted.
+ */
+export const subroutinesFont = (family: string, first: number, glyphs: number, globals: number, locals: number): Uint8Array =>
+  assemble({
+    'CFF ': cffTableWithSubroutines(glyphs, globals, locals),
+    'OS/2': os2Table(),
+    cmap: cmapOneToOne(first, glyphs),
+    head: headTable(),
+    hhea: hheaTable(),
     hmtx: Buffer.concat([u16(500), u16(0), u16(600), u16(0), Buffer.alloc(2 * (glyphs - 1))]),
     maxp: Buffer.concat([u32(0x00005000), u16(glyphs + 1)]),
     name: nameTable(family),

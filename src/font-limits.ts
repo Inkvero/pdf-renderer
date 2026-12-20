@@ -17,6 +17,8 @@ export const CHARGES: Readonly<{
   timesGDEF: number;
   timesCFF: number;
   subroutine: number;
+  subroutineMaps: number;
+  subroutineKey: number;
   setEntry: number;
   fixed: number;
   budget: number;
@@ -40,6 +42,12 @@ export const CHARGES: Readonly<{
   timesCFF: 3.3,
   /** A subroutine of a font or of one of its font dicts in use: embedding makes an array for each, used or not. */
   subroutine: 300,
+  /**
+   * The two maps of the subroutines its program called that a CFF glyph object keeps once its path is made (the subset
+   * reads them), and a subroutine in them.
+   */
+  subroutineMaps: 512,
+  subroutineKey: 64,
   /** A glyph id of a mark set. */
   setEntry: 40,
   /** What a font holds besides what is counted of its tables: its objects and the directory. */

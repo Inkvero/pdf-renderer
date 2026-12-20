@@ -16,12 +16,13 @@ import { CHARGES } from '../src/font-limits.ts';
 import { FontSession } from '../src/font-reader.ts';
 import { clearMemory, render, RenderError } from '../src/index.ts';
 import type { DocumentNode, FontInput, RenderOptions } from '../src/index.ts';
-import { manyGlyphsFont } from './support/cff-font.ts';
+import { manyGlyphsFont, subroutinesFont } from './support/cff-font.ts';
 import { glyphOf } from './support/font-build.ts';
 import { loadFont } from './support/fixtures.ts';
 
 const FIRST = 0x4e00;
 const INTER = loadFont('Inter-Regular.ttf');
+const counts = globalThis as { __fontCounts?: { programs?: number } };
 const inter = (): FontInput[] => [{ family: 'Inter', weight: 400, style: 'normal', data: INTER }];
 
 const documentOf = (family: string, text: string, size = 4): DocumentNode => ({
@@ -168,18 +169,47 @@ describe('the paths of the glyphs of a font', () => {
     const clockBefore = clock;
     for (let i = 0; i < 100; i += 1) expect(now.enter(() => glyph.path.commands.length)).toBe(42);
     // Counted before each path was made, its numbers as they were read; all given back once, when it was handed over.
+    // The maps of the subroutines its program called (none here) stay with the glyph object from the first path on.
     const path = 42 * CHARGES.pathCommand;
-    expect(held.mock.calls).toEqual(Array.from({ length: 100 }, () => [path]));
+    expect(held.mock.calls).toEqual([[path], [CHARGES.subroutineMaps], ...Array.from({ length: 99 }, () => [path])]);
     expect(given.mock.calls).toHaveLength(100);
     const back = given.mock.calls[0]![0];
     expect(back).toBeGreaterThan(path);
     expect(given.mock.calls).toEqual(Array.from({ length: 100 }, () => [back]));
-    expect(now.programs).toBe(before);
+    expect(now.programs).toBe(before + CHARGES.subroutineMaps);
     // The work is not given back: the numbers read are steps, and the clock is read as they pass.
     const numbers = (100 * (back - path)) / CHARGES.programNumber;
     expect(clock - clockBefore).toBeGreaterThanOrEqual(Math.floor(numbers / 1025));
     // The glyph object keeps no path.
     expect(Object.getOwnPropertyDescriptor(glyph, 'path')?.get).toBeTypeOf('function');
+  });
+
+  it('keeps counted what making a path leaves for good: the subroutines a CFF glyph object keeps, once', () => {
+    const book = new FontBook(optionsOf('Calls', subroutinesFont('Calls', FIRST, 2, 4, 8)).fonts, {});
+    const now = book.session;
+    const font = book.face('Calls', 400, false)._font as { getGlyph(id: number): { path: { commands: unknown[] } } };
+    const glyph = now.enter(() => font.getGlyph(1));
+    const given = vi.spyOn(now, 'giveBack');
+    const before = now.programs;
+    expect(now.enter(() => glyph.path.commands.length)).toBe(2);
+    // The path and the numbers read are given back; the maps of the 4 global and 32 local subroutines called stay.
+    expect(given.mock.calls).toHaveLength(1);
+    expect(now.programs).toBe(before + CHARGES.subroutineMaps + 36 * CHARGES.subroutineKey);
+    // Asked again, the path makes the same maps anew: nothing more is kept.
+    for (let i = 0; i < 10; i += 1) now.enter(() => glyph.path);
+    expect(now.programs).toBe(before + CHARGES.subroutineMaps + 36 * CHARGES.subroutineKey);
+  });
+
+  it('counts the subroutines kept by the CFF glyph objects of a render against the memory the fonts may take', { timeout: 60_000 }, async () => {
+    const font = subroutinesFont('Calls', FIRST, 200, 16, 64);
+    counts.__fontCounts = {};
+    try {
+      const done = await render(documentOf('Calls', all(200)), optionsOf('Calls', font));
+      expect(done.pageCount).toBe(1);
+      expect(counts.__fontCounts.programs).toBeGreaterThanOrEqual(200 * 1_040 * CHARGES.subroutineKey);
+    } finally {
+      delete counts.__fontCounts;
+    }
   });
 
   it('keeps counted what making a path leaves for good: the glyph objects of the parts of a glyph', () => {
@@ -226,10 +256,11 @@ describe('the paths of the glyphs of a font', () => {
       const before = now.programs;
       armed = true;
       expect(() => now.enter(() => glyph.path)).toThrow(stop);
-      // Stopped while its numbers were read: the path and the numbers read so far, given back once.
+      // Stopped while its numbers were read: the path and the numbers read so far, given back once. The maps of the
+      // subroutines its program called, which the glyph object keeps, stay counted.
       expect(given.mock.calls).toHaveLength(1);
       expect(given.mock.calls[0]![0]).toBeGreaterThan(20_002 * CHARGES.pathCommand);
-      expect(now.programs).toBe(before);
+      expect(now.programs).toBe(before + CHARGES.subroutineMaps);
       given.mockRestore();
     }
   });
