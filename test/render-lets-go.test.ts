@@ -6,7 +6,8 @@
 // loop of awaited renders that never wait for anything else) must let go of what each read as well as renders with a
 // turn between them do: the fonts the memory forgets are then gone, and so is every render's own state.
 
-import { queryObjects } from 'node:v8';
+import { queryObjects, setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import * as fontkit from 'fontkit';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FontSession } from '../src/font-reader.ts';
@@ -32,7 +33,13 @@ const documentOf = (text: string): DocumentNode => ({
 const optionsOf = (data: Uint8Array, more: Partial<RenderOptions> = {}): RenderOptions => ({ fonts: [{ family: 'Inter', weight: 400, style: 'normal', data }], ...more });
 
 /** Objects of the class alive now, after a full collection. */
-const alive = (type: abstract new (...args: never[]) => unknown): number => queryObjects(type as never, { format: 'count' }) as number;
+setFlagsFromString('--expose-gc');
+const collect = runInNewContext('gc') as () => void;
+const alive = (type: abstract new (...args: never[]) => unknown): number => {
+  collect();
+  collect();
+  return queryObjects(type as never, { format: 'count' }) as number;
+};
 
 /** One more than the font memory keeps. */
 const FILES = 64 + 6;
