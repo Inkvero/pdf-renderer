@@ -904,6 +904,16 @@ function meterApple(processor: AppleProcessor, meter: LayoutMeter, codeOf: (fn: 
     const limits = this.limits;
     const left = limits.ops;
     meter.ahead(1 + glyphs.length + Math.max(0, left));
+    // A subtable of one glyph for one asks fontkit for each glyph it changes with the code points of the glyph, which
+    // fontkit compares one by one with those of the glyph of that id it holds: counted when there are more than a few.
+    if ((subtable as { type?: unknown } | null)?.type === 4) {
+      let asked = 0;
+      for (const glyph of glyphs as ({ codePoints?: unknown[] } | undefined)[]) {
+        const length = glyph?.codePoints?.length ?? 0;
+        if (length > 16) asked += length;
+      }
+      meter.add(asked);
+    }
     const done = processSubtable.call(this, subtable, glyphs);
     // The glyphs advanced over, at most the run as it ends, and the steps taken from the library's own count.
     meter.add(1 + glyphs.length + (left - limits.ops));

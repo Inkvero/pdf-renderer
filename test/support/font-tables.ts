@@ -195,13 +195,38 @@ export const morxLigatureThenContextual = (a: number, z: number, x: number, glyp
 };
 
 /**
+ * An Apple `morx` table, every subtable on by default: the ligature subtable of `morxLigature` with glyph `x` as the
+ * ligature (each glyph `z` after a glyph `a` joined with the glyph before it); a contextual subtable that changes glyph
+ * `x` to glyph `y`; `levels` insertion subtables, each putting `count` glyphs `y` after each glyph `y`; then `passes`
+ * subtables that change glyph `y` to itself, one glyph for one glyph.
+ */
+export const morxSharedGlyph = (a: number, z: number, x: number, y: number, glyphs: number, levels: number, count: number, passes: number): Uint8Array => {
+  const ligature = morxLigatureSubtable(a, z, glyphs, x);
+  const low = Math.min(x, y);
+  const high = Math.max(x, y);
+  const lookup = u16s(8, low, high - low + 1, ...Array.from({ length: high - low + 1 }, (_, i) => (low + i === x ? y : 0)));
+  // Entries (new state, flags, mark index, current index): nothing; change the current glyph by look-up 0.
+  const contextual = morxSubtable(1, 5, classesOf(new Map([[x, 4]])), u16s(0, 0, 0, 0, 1, 0, 0, 0, 0, 1), u16s(0, 0, 0xffff, 0xffff, 0, 0, 0xffff, 0), {
+    pointers: 1,
+    data: (at) => [u32s(at), [...u32s(4), ...lookup]],
+  });
+  const insertion = morxSubtable(5, 5, classesOf(new Map([[y, 4]])), u16s(0, 0, 0, 0, 1, 0, 0, 0, 0, 1), u16s(0, 0, 0xffff, 0xffff, 0, (count & 31) << 5, 0, 0xffff), {
+    pointers: 1,
+    data: (at) => [u32s(at), u16s(...Array.from({ length: 31 }, () => y))],
+  });
+  // A subtable of type 4 with a look-up of format 8 from `y` to `y`.
+  const same = [...u32s(12 + 8, 4, 1), ...u16s(8, y, 1, y)];
+  return morxOf([ligature, contextual, ...Array.from({ length: levels }, () => insertion), ...Array.from({ length: passes }, () => same)]);
+};
+
+/**
  * An Apple `morx` table with one ligature subtable, on by default, that joins each glyph `z` after a glyph `a` with the
  * glyph before it into one glyph `a`; the font has `glyphs` glyphs: a font for checking that the characters a ligature
  * gathers are counted.
  */
 export const morxLigature = (a: number, z: number, glyphs: number): Uint8Array => morxOf([morxLigatureSubtable(a, z, glyphs)]);
 
-const morxLigatureSubtable = (a: number, z: number, glyphs: number): number[] => {
+const morxLigatureSubtable = (a: number, z: number, glyphs: number, made = a): number[] => {
   // Six classes (end of text, none, deleted, end of line, a, z); state 1 is after an `a`. Entries: nothing; take the
   // glyph as a component; take it and join the last two.
   const ligature = morxSubtable(2, 6, classesOf(new Map([[a, 4], [z, 5]])), u16s(0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 2), u16s(0, 0, 0, 1, 0x8000, 0, 1, 0x8000 | 0x2000, 0), {
@@ -209,7 +234,7 @@ const morxLigatureSubtable = (a: number, z: number, glyphs: number): number[] =>
     data: (at) => {
       const actions = u32s(0, 0x80000000);
       const parts = u16s(...Array.from({ length: glyphs }, () => 0));
-      return [u32s(at, at + actions.length, at + actions.length + parts.length), [...actions, ...parts, ...u16s(a)]];
+      return [u32s(at, at + actions.length, at + actions.length + parts.length), [...actions, ...parts, ...u16s(made)]];
     },
   });
   return ligature;
