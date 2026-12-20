@@ -5,7 +5,9 @@
 // SHA-256 of its bytes, what `readPng` gave (its size and the file to embed) and the pixels the writer compressed
 // while embedding it (colour and alpha). A later render takes them instead of reading, decoding and compressing the
 // file again, and so writes the same bytes. A file is kept only once a render has read it and embedded it whole: a
-// render stopped half way keeps nothing of the file it was on.
+// render stopped half way keeps nothing of the file it was on. With `maxImageResolution`, a file reduced to fewer
+// pixels is embedded as its reduction instead: that is kept in the same way, by the key of the file and the size it
+// was reduced to (`reducedKey`), within the same bounds.
 
 import { registerMemory } from './memory.ts';
 
@@ -34,6 +36,9 @@ interface Entry {
   picture: KeptPicture;
   bytes: number;
 }
+
+/** The key of the reduction of the file with SHA-256 `key` to `size`: never the SHA-256 of a file. */
+export const reducedKey = (key: string, size: { width: number; height: number }): string => `${key} ${size.width}x${size.height}`;
 
 const bytesOf = (picture: KeptPicture): number => picture.data.length + (picture.colour?.length ?? 0) + (picture.alpha?.length ?? 0);
 
@@ -148,19 +153,27 @@ export class PictureSession {
     this.#generation = memory.generation;
   }
 
-  /** What was kept of the file with SHA-256 `key`, or `undefined`; remembered for the writer. */
+  /** What was kept of the file with SHA-256 `key` (or of a reduction, by its `reducedKey`), or `undefined`; remembered for the writer. */
   find(key: string): KeptPicture | undefined {
     const kept = this.#memory.find(key);
     if (kept) this.#known.set(kept.data, { key, width: kept.width, height: kept.height, kept });
     return kept;
   }
 
-  /** Remembers, for the writer, that the file with SHA-256 `key` was read now and gave `png`. */
+  /**
+   * Remembers, for the writer, that the file with SHA-256 `key` was read now and gave `png`; or, with a key of
+   * `reducedKey`, that a file was reduced now and gave `png`.
+   */
   read(key: string, png: { width: number; height: number; data: Uint8Array }): void {
     this.#known.set(png.data, { key, width: png.width, height: png.height, kept: undefined });
   }
 
-  /** What was kept of the file to embed `data`, if the assets found it in the memory. */
+  /** The key of the file whose file to embed is `data`, if the render read it or found it in the memory. */
+  keyOf(data: Uint8Array): string | undefined {
+    return this.#known.get(data)?.key;
+  }
+
+  /** What was kept of the file to embed `data`, if the assets (or the reduction of a file) found it in the memory. */
   kept(data: Uint8Array): KeptPicture | undefined {
     return this.#known.get(data)?.kept;
   }

@@ -69,14 +69,14 @@ interface CheckerBounds {
 
 /**
  * Reads the fonts as `render` reads them and resolves with a checker for paragraphs and headings drawn in them.
- * It takes the options of `render` but `assets`, `rememberText` and `rememberPictures` (it shapes no text and reads
- * no picture), read by the same readers: a key it does not know, those three among them, is `DOCUMENT_INVALID`, and
- * it rejects with the `RenderError` that `render` rejects with for the
+ * It takes the options of `render` but `assets`, `rememberText`, `rememberPictures` and `maxImageResolution` (it shapes
+ * no text and reads no picture), read by the same readers: a key it does not know, those four among them, is
+ * `DOCUMENT_INVALID`, and it rejects with the `RenderError` that `render` rejects with for the
  * same fonts, fallback fonts and limits (`maxFonts`, `maxInputBytes`, a font that cannot be read or is registered
  * twice, a fallback family that cannot be one). `signal` and `timeoutMs` bound the reading of the fonts; each
  * check has its own. The checker holds its fonts until it is dropped.
  */
-export async function createTextChecker(options: Omit<RenderOptions, 'assets' | 'rememberText' | 'rememberPictures'>): Promise<TextChecker> {
+export async function createTextChecker(options: Omit<RenderOptions, 'assets' | 'rememberText' | 'rememberPictures' | 'maxImageResolution'>): Promise<TextChecker> {
   try {
     const started = performance.now();
     const { signal, timeoutMs, limits, fonts, fallbackFonts, rememberFonts, inputBytes } = readCheckerOptions(options);

@@ -26,6 +26,7 @@ const result = await render(document, { fonts });
 | `rememberFonts` | boolean, optional | Default `true`: the render may use fonts parsed by earlier renders in the same process and keep the fonts it parses for later ones. `false` parses every font from its bytes and keeps nothing. Anything but `true`, `false` or absent is `DOCUMENT_INVALID`. The result is the same bytes either way. See [Fonts kept across renders](#fonts-kept-across-renders). |
 | `rememberText` | boolean, optional | Default `false`: the render shapes all its text itself. `true`: the render may use texts shaped by earlier renders with `rememberText: true` in the same process, and keep the texts it shapes for later ones; this keeps the text of the documents in memory. Needs `rememberFonts` (the default). Anything but `true`, `false` or absent is `DOCUMENT_INVALID`. The result is the same bytes either way. Asking for it costs the first document of a process a little (the font library's code is checked once, and that document's texts are recorded); from the second on, documents that share text with earlier ones render faster when that text fits in the memory. `createTextChecker` refuses it, as it refuses `assets`: a checker shapes no text. See [Texts kept across renders](#texts-kept-across-renders). |
 | `rememberPictures` | boolean, optional | Default `false`: the render reads, checks and compresses its PNG assets itself. `true`: the render may use PNG files read by earlier renders with `rememberPictures: true` in the same process, found by their bytes, and keep the ones it reads for later ones; this keeps the pictures of the documents in memory, at most 8 files and 32,000,000 bytes. Anything but `true`, `false` or absent is `DOCUMENT_INVALID`. The result is the same bytes either way. `createTextChecker` refuses it, as it refuses `assets`: a checker reads no picture. See [Pictures kept across renders](#pictures-kept-across-renders). |
+| `maxImageResolution` | number, optional | The most pixels per inch a PNG picture is embedded with, a whole number from 72 to 1,200, for example `300`. Default: none, and every PNG is embedded with all its pixels. With it, a PNG drawn smaller than its pixels need is embedded with the pixels its widest drawing needs at that resolution; its drawn size does not change. Anything else is `DOCUMENT_INVALID`. `createTextChecker` refuses it, as it refuses `assets`. See [Picture resolution](#picture-resolution). |
 
 The options, the fonts and the assets are read once, at the start of a render, and the bytes are copied; changing them afterwards has no effect on the render.
 
@@ -80,8 +81,39 @@ A PNG costs a render most when it is embedded with transparency: the writer deco
 - A file is kept once a render has read it and embedded it whole. An asset that is passed but drawn by no `image` block is read and checked as without the memory, and not kept. A render that fails, times out or is aborted while it reads or embeds a PNG keeps nothing of that file; what it embedded whole before that stays kept.
 - Limits and errors are as without the memory: a file found in it is checked against `maxImagePixels` with the same error, and counted against `maxDocumentImagePixels` at the same point. On a file found in it, the work of reading, decoding and compressing it is skipped, and with it the checkpoints of that work (those of reading the file and of compressing its pixels while it is embedded), so a time limit may be met where it was missed without the memory.
 - The result is the same bytes, whatever was rendered before, and renders with and without `rememberPictures` can run side by side. `clearMemory()` empties it; a render under way when it is called keeps none of its pictures.
+- With [`maxImageResolution`](#picture-resolution), a file the render reduces is embedded as its reduction, and that is what is kept: the reduced file and its colour and alpha as compressed, found by the file and the size in pixels it was reduced to, within the same bounds. A later render that reduces the same file to the same size takes it instead of reducing and compressing again; another size is another entry. The file as given is then not embedded, so it is not kept: a later render reads and checks it again, with the same limits and errors, before it takes the reduction.
 
 What a caller can notice: memory that stays after the render, within the bound above, holding the pictures of earlier documents; and the time of a render, which is shorter when the same PNG was used recently in the same process. Each worker thread, and each copy of the package loaded in a process, has a memory of its own.
+
+## Picture resolution
+
+Pictures are often given with more pixels than their printed size needs: a signature from a tablet of 2,000 by 1,000 pixels, printed 50 mm wide, is about 1,000 pixels per inch, where 300 are enough to print it well. With `maxImageResolution`, each PNG picture is embedded with no more pixels than its drawing needs at that resolution, so the PDF is smaller and the writer has fewer pixels to compress. Off by default; without it every PDF is the same bytes as without the option.
+
+```ts
+// A delivery note signed on a tablet, with the shop's logo. The signature is 2,000 by 1,000 pixels.
+const assets = {
+  logo: { type: 'png' as const, data: await readFile('shop-logo.png') },
+  signature: { type: 'png' as const, data: await readFile('signature.png') },
+};
+const content = [
+  image({ asset: 'logo', maxWidth: mm(40), maxHeight: mm(20), decorative: true }),
+  paragraph(['Delivered to Example Bakery, 12 Mill Lane: 4 boxes of paper cups.']),
+  image({ asset: 'signature', maxWidth: mm(50), maxHeight: mm(25), alt: 'Signature of the recipient' }),
+];
+const result = await render({ ...deliveryNote, content }, { fonts, assets, maxImageResolution: 300 });
+// The signature, drawn 50 mm wide, is embedded at 591 by 296 pixels.
+```
+
+- It takes a whole number of pixels per inch from 72 to 1,200. Anything else (`71`, `300.5`, `NaN`, `Infinity`, a string) is `DOCUMENT_INVALID` with the path `options.maxImageResolution`. It is not a limit: it never refuses a document, and `limits` does not take it.
+- The size is decided after layout. Each PNG file, found by its bytes (the same bytes under two names are one file), takes the width `w` in points of its widest drawing, and a file of `W` by `H` pixels is embedded `min(W, ceil(w × r / 72))` pixels wide and `min(H, max(1, round(H × width / W)))` high, `r` being the resolution and halves rounded up. A file drawn at no more than `r` pixels per inch is embedded as without the option.
+- One copy, for the widest drawing: a file drawn at 80 mm and at 40 mm is embedded once, with the pixels the 80 mm drawing needs, and the 40 mm drawing then prints at twice the resolution. Every drawing keeps the place and size it has without the option; only the pixels change.
+- Each pixel of the result is the exact area average of the pixels under it, computed in whole numbers, so the result is the same bytes on every machine. With transparency the average is weighted by alpha, so a transparent ground lends no colour to the edge of a drawing. Values are averaged as they are stored: there is no colour management, and gamma, chromaticities, `sRGB` and colour profiles are ignored, as for every PNG (see [limits.md](limits.md#png)). A line narrower than a pixel of the result prints lighter and a little wider, with all its ink.
+- The result is a plain 8-bit file, as for a file that is rewritten (see [limits.md](limits.md#png)): grey stays grey, a palette becomes RGB (with alpha when it has transparency), a colour key becomes alpha, 16-bit samples become 8-bit (`round(v / 257)`), and a picture without transparency gets none.
+- No reduction where it would not be smaller: when the reduced file is not smaller in bytes than the file embedded without the option (the file as given, or its rewrite), that file is embedded, as without the option. Files of few colours in few bits, such as a 2-bit palette, can grow when they become RGB. A palette file whose image data holds an index beyond its palette, which is accepted and embedded as it is (see [limits.md](limits.md#png)), is embedded as given too.
+- Only PNG: SVG drawings are not affected, and JPEG is not accepted as an asset.
+- Limits and errors are as without the option. Every file is still checked before the layout, and `maxImagePixels` and `maxDocumentImagePixels` count the pixels of the files as given, since the drawn sizes are known only after the layout: raise `maxDocumentImagePixels` for many large pictures (twelve signatures of 2,000 by 1,000 pixels and a logo of 2,048 by 2,048 need 28,194,304). With the option, raising it costs time in proportion to those pixels and little memory (see [limits.md](limits.md#limits)). A reduction is checked against `timeoutMs` and the signal at every row of the picture.
+- 300 is the value to use for signatures and thin lines: their thinnest strokes then print about as dark as from the original, and fainter at lower values.
+- With [`rememberPictures`](#pictures-kept-across-renders), the reduction of a file is kept and found again by the file and its reduced size.
 
 ## Fallback fonts
 
@@ -193,7 +225,7 @@ try {
 ## createTextChecker
 
 ```ts
-createTextChecker(options: Omit<RenderOptions, 'assets' | 'rememberText' | 'rememberPictures'>): Promise<TextChecker>
+createTextChecker(options: Omit<RenderOptions, 'assets' | 'rememberText' | 'rememberPictures' | 'maxImageResolution'>): Promise<TextChecker>
 
 interface TextChecker {
   check(
@@ -203,7 +235,7 @@ interface TextChecker {
 }
 ```
 
-Tells whether `render` would refuse the text of one paragraph or heading, and with which error, without a document and without laying anything out: for example while a person types an answer into a form, to say at once that a character cannot be printed. Make a checker once from the fonts, then call `check` for every text. The fonts are read, hashed and parsed when the checker is made, with the same refusals as `render` for them (`fonts`, `fallbackFonts`, `limits` and `rememberFonts` are read as `render` reads them, and `signal` and `timeoutMs` bound the reading of the fonts; any other key, `assets`, `rememberText` and `rememberPictures` included, is refused). A call to `check` is a linear scan of the text with no shaping.
+Tells whether `render` would refuse the text of one paragraph or heading, and with which error, without a document and without laying anything out: for example while a person types an answer into a form, to say at once that a character cannot be printed. Make a checker once from the fonts, then call `check` for every text. The fonts are read, hashed and parsed when the checker is made, with the same refusals as `render` for them (`fonts`, `fallbackFonts`, `limits` and `rememberFonts` are read as `render` reads them, and `signal` and `timeoutMs` bound the reading of the fonts; any other key, `assets`, `rememberText`, `rememberPictures` and `maxImageResolution` included, is refused). A call to `check` is a linear scan of the text with no shaping.
 
 `check` is synchronous. It returns when the text is accepted and throws a `RenderError` when it is not, the one `render` throws for the same text. It reports the first refusal only, as `render` does.
 
