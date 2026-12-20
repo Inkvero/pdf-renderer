@@ -4,7 +4,7 @@
 import * as fontkit from 'fontkit';
 import type { Font, Glyph, GlyphRun } from 'fontkit';
 import { refuseCharacter, RenderError } from './errors.ts';
-import { FontRefusal, readContainer } from './font-file.ts';
+import { FontRefusal, isWoff, readContainer, WOFF_UNPACKED } from './font-file.ts';
 import type { Contained } from './font-file.ts';
 import { guardFont } from './font-guard.ts';
 import { fontKey } from './font-key.ts';
@@ -1850,11 +1850,14 @@ export class FontBook {
 
   /** Reads the fonts and the fallback families into the book (see the constructor); returns the families. */
   #register(fonts: FontInput[], options: FontBookOptions): string[] {
-    const maxInputBytes = options.maxInputBytes ?? Infinity;
+    // The files count against `maxInputBytes` as they are passed (see `options.ts`). What the WOFF files among them unpack
+    // to has a bound of its own, `WOFF_UNPACKED` times `maxInputBytes` for all of them together: checked on the sizes their
+    // tables declare before anything is unpacked, and held while they are unpacked (`readContainer`). Past it the fonts
+    // would take more than they may be counted for: refused as their tables are (`maxFontTables`).
+    const maxUnpacked = WOFF_UNPACKED * (options.maxInputBytes ?? Infinity);
     const tooLarge = (): RenderError =>
-      new RenderError('LIMIT_EXCEEDED', `the input is larger than ${maxInputBytes} bytes`, { limit: 'maxInputBytes', value: maxInputBytes });
-    // The bytes of the fonts as they are read (a WOFF file unpacked), counted against `maxInputBytes`.
-    let plainBytes = 0;
+      new RenderError('LIMIT_EXCEEDED', `the WOFF fonts unpack to more than ${maxUnpacked} bytes`, { limit: 'maxFontTables', value: this.session.budget });
+    let unpacked = 0;
     for (const input of fonts) {
       options.checkpoint?.();
       const key = keyOf(input.family, input.weight, input.style === 'italic');
@@ -1864,11 +1867,14 @@ export class FontBook {
           reason: 'duplicate face',
         });
       }
-      const room: Room = { bytes: maxInputBytes - plainBytes, tooLarge, checkpoint: options.checkpoint ?? (() => {}) };
+      const woff = isWoff(input.data);
+      const room: Room = { bytes: woff ? maxUnpacked - unpacked : Infinity, tooLarge, checkpoint: options.checkpoint ?? (() => {}) };
       const { font, draw, file, bytes, owner } = options.memory ? options.memory.open(input, room) : openAlone(input, room);
-      // A packed font found in the memory is held to the bound here.
-      plainBytes += bytes;
-      if (plainBytes > maxInputBytes) throw tooLarge();
+      // A WOFF font found in the memory is held to the bound here.
+      if (woff) {
+        unpacked += bytes;
+        if (unpacked > maxUnpacked) throw tooLarge();
+      }
       this.session.adopt(owner, input.family);
       // Held at once, before the next file is opened, so that a file the memory drops meanwhile is still counted.
       if (options.lookupTables) {

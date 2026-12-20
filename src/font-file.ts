@@ -63,8 +63,8 @@ export interface Contained {
 }
 
 /**
- * The file as the font library is to read it, which is also what it counts for against the limit on the input: `data`
- * itself, or the plain file a WOFF file holds; and the tables of it that are read (`Contained`). Nothing of `data` is
+ * The file as the font library is to read it: `data` itself, or the plain file a WOFF file holds (counted against the
+ * bound on what WOFF files unpack to, `WOFF_UNPACKED`); and the tables of it that are read (`Contained`). Nothing of `data` is
  * changed. `room`: the bytes an unpacked file may have; past it `tooLarge` is thrown. `checkpoint` may throw to stop.
  * Throws a `FontRefusal` for a file outside the form.
  */
@@ -76,6 +76,15 @@ export function readContainer(data: Uint8Array, room: number, tooLarge: () => Er
   const plain = signature === WOFF ? unpack(data, room, tooLarge, checkpoint) : data;
   return { data: plain, kept: checkPlain(plain) };
 }
+
+/** Whether `data` is a WOFF file (which `readContainer` unpacks). */
+export const isWoff = (data: Uint8Array): boolean => data.length >= 4 && viewOf(data).getUint32(0) === WOFF;
+
+/**
+ * The bytes the WOFF fonts of a render or a text checker may unpack to, all together: this many times `maxInputBytes`.
+ * @internal
+ */
+export const WOFF_UNPACKED = 4;
 
 /** Why a WOFF2 file is refused. */
 export const WOFF2_REFUSED = 'a WOFF2 file is not read; pass the TrueType or OpenType file';

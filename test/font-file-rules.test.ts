@@ -5,9 +5,10 @@
 // (refused): the kinds of file, the table directory, the tables read, the sizes the tables give each other, and the
 // unpacked size of a WOFF file. The files are built here from the repository's Inter.
 
-import { describe, expect, it } from 'vitest';
+import { Inflate } from 'pako';
+import { describe, expect, it, vi } from 'vitest';
 import { COLOUR_REFUSED, FontRefusal, readContainer, WOFF2_REFUSED } from '../src/font-file.ts';
-import { RenderError, paragraph, render } from '../src/index.ts';
+import { RenderError, clearMemory, paragraph, render, text } from '../src/index.ts';
 import type { DocumentNode, FontInput } from '../src/index.ts';
 import { glyphCount, glyphOffsets, withTables, woff, zeros } from './support/font-build.ts';
 import { tableOf, withTable, withTablesRenamed } from './support/font-tables.ts';
@@ -219,17 +220,70 @@ describe('a WOFF file', () => {
     expect(read(placed(0))).not.toBe('the table "head" passes the end of the file');
   });
 
-  it('counts against maxInputBytes by the size it unpacks to', async () => {
-    const document: DocumentNode = {
-      meta: { title: 'Note', author: 'Example Garden Supply', lang: 'en', creationDate: '2026-12-01' },
-      page: { width: 420, height: 595, margins: { top: 40, right: 40, bottom: 40, left: 40 } },
-      style: { font: 'Inter', size: 10 },
-      content: [paragraph(['Seeds.'])],
-    };
+  const note: DocumentNode = {
+    meta: { title: 'Note', author: 'Example Garden Supply', lang: 'en', creationDate: '2026-12-01' },
+    page: { width: 420, height: 595, margins: { top: 40, right: 40, bottom: 40, left: 40 } },
+    style: { font: 'Inter', size: 10 },
+    content: [paragraph(['Seeds and ', text('bulbs', { weight: 700 }), '.'])],
+  };
+  /** The outcome of a render of the note: its page count, or the code and details it rejects with. */
+  const outcome = async (fonts: FontInput[], maxInputBytes: number, rememberFonts = true): Promise<unknown> =>
+    render(fonts.length > 1 ? note : { ...note, content: [paragraph(['Seeds.'])] }, { fonts, limits: { maxInputBytes }, rememberFonts }).then(
+      (done) => done.pageCount,
+      (error: unknown) => (error instanceof RenderError ? [error.code, error.details] : error),
+    );
+
+  it('counts against maxInputBytes by its size as passed', async () => {
     const fonts: FontInput[] = [{ family: 'Inter', weight: 400, style: 'normal', data: file }];
-    const error = await render(document, { fonts, limits: { maxInputBytes: unpacked() - 1 } }).catch((caught: unknown) => caught);
-    expect(error).toBeInstanceOf(RenderError);
-    expect([(error as RenderError).code, (error as RenderError).details]).toEqual(['LIMIT_EXCEEDED', { limit: 'maxInputBytes', value: unpacked() - 1 }]);
-    expect(file.length).toBeLessThan(unpacked() - 1);
+    expect(await outcome(fonts, unpacked() - 1)).toBe(1);
+    expect(file.length * 2).toBeLessThan(unpacked());
+  });
+
+  describe('with the other WOFF files of the render', () => {
+    // Inter whose outlines end in 4,000,000 bytes no glyph reaches: they pack to little, and unpack to their size.
+    const padded = new Uint8Array(tableOf(INTER, 'glyf').length + 4_000_000);
+    padded.set(tableOf(INTER, 'glyf'));
+    const large = woff(withTable(INTER, 'glyf', padded));
+    const size = readContainer(large, Number.MAX_SAFE_INTEGER, () => new Error('too large'), () => {}).data.length;
+    const faces = (data: Uint8Array): FontInput[] => [
+      { family: 'Inter', weight: 400, style: 'normal', data },
+      { family: 'Inter', weight: 700, style: 'normal', data },
+    ];
+
+    for (const rememberFonts of [true, false]) {
+      it(`unpacks to at most 4 times maxInputBytes, all together (${rememberFonts ? 'kept across renders' : 'read in each render'})`, async () => {
+        // Two faces of the same file: it unpacks to twice its size in the render.
+        expect(size % 2).toBe(0);
+        expect(large.length * 2).toBeLessThan(size / 2);
+        expect(await outcome(faces(large), size / 2, rememberFonts)).toBe(1);
+        clearMemory();
+        const [code, details] = (await outcome(faces(large), size / 2 - 1, rememberFonts)) as [string, { limit: string; value: number }];
+        expect([code, details.limit]).toEqual(['LIMIT_EXCEEDED', 'maxFontTables']);
+        expect(details.value).toBe(256_000_000);
+        clearMemory();
+      });
+    }
+
+    it('unpacks within that bound before anything is unpacked', async () => {
+      // One face: 4 times maxInputBytes is 4 bytes short of what its tables declare.
+      const inflated = vi.spyOn(Inflate.prototype, 'push');
+      const [code, details] = (await outcome(faces(large).slice(0, 1), size / 4 - 1, false)) as [string, { limit: string }];
+      expect([code, details.limit]).toEqual(['LIMIT_EXCEEDED', 'maxFontTables']);
+      expect(inflated).not.toHaveBeenCalled();
+      inflated.mockRestore();
+    });
+
+    it('unpacks a further file only within what the files before it left of that bound', async () => {
+      const inflated = vi.spyOn(Inflate.prototype, 'push');
+      expect(await outcome(faces(large).slice(0, 1), size / 2, false)).toBe(1);
+      const once = inflated.mock.calls.length;
+      expect(once).toBeGreaterThan(0);
+      inflated.mockClear();
+      // The second file's tables declare 4 bytes more than the first left: it is refused before it is unpacked.
+      const [code, details] = (await outcome(faces(large), size / 2 - 1, false)) as [string, { limit: string }];
+      expect([code, details.limit]).toEqual(['LIMIT_EXCEEDED', 'maxFontTables']);
+      expect(inflated.mock.calls.length).toBe(once);
+      inflated.mockRestore();
+    });
   });
 });
