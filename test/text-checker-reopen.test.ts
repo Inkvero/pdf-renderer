@@ -6,10 +6,17 @@
 // checker opens its fonts again and lets go of what was made: its verdicts stay those of a new checker, its memory
 // does not grow, the opening is bounded by the clock and the signal of the check under way, and one check that alone
 // makes more than the memory allows is still refused.
+//
+// A font that maps every code point to one glyph reaches that half over enough code points. Most tests here make each
+// glyph object count for more, so that a few checks reach it: they run where the paths of the glyphs are counted as
+// kept with their glyph objects (fontkit's code for paths is not the code the library rests on, see
+// `glyph-paths.test.ts`).
 
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
-import { describe, expect, it, vi } from 'vitest';
+import * as fontkit from 'fontkit';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { CHARGES } from '../src/font-limits.ts';
 import { FontSession } from '../src/font-reader.ts';
 import { createTextChecker, paragraph, RenderError, text } from '../src/index.ts';
 import type { Block, DocumentNode, FontInput, TextChecker } from '../src/index.ts';
@@ -20,9 +27,9 @@ type TextBlock = Extract<Block, { type: 'paragraph' | 'heading' }>;
 /** The CJK Unified Ideographs, all mapped to one glyph by the fonts here. */
 const FIRST = 0x4e00;
 const LAST = 0x9fff;
-/** Lines of the drawn glyph: each code point of a check then makes a glyph object counted as 24,216 bytes. */
-const LINES = 148;
-const GLYPH_CHARGE = 200 + 16 + 160 * (LINES + 2);
+/** Lines of the drawn glyph: each code point of a check then makes a glyph object counted, with its path, as 24,216 bytes. */
+const LINES = 78;
+const GLYPH_CHARGE = CHARGES.glyph + 16 + CHARGES.pathCommand * (LINES + 2);
 /** The memory the fonts of a checker may take with the default `maxInputBytes`. */
 const BUDGET = 256_000_000;
 
@@ -42,6 +49,20 @@ const PER_CHECK = 4_000;
 const nth = (n: number): TextBlock => paragraph([ideographs(n * PER_CHECK, PER_CHECK)]) as TextBlock;
 /** A character no font here maps. */
 const MISSING = paragraph(['ก']) as TextBlock;
+
+/** Where the paths of the glyphs are counted as kept: fontkit's `_getPath` of CFF glyphs replaced by one that calls it. */
+const prototype = Object.getPrototypeOf(
+  (fontkit.create(Buffer.from(manyToOneFont('Probe', [[FIRST, FIRST]], 1))) as unknown as { getGlyph(id: number): object }).getGlyph(1),
+) as { _getPath: (...args: unknown[]) => unknown };
+const ownPath = prototype._getPath;
+const keepPaths = (): void => {
+  prototype._getPath = function (this: unknown, ...args: unknown[]) {
+    return ownPath.apply(this, args);
+  };
+};
+const letPathsGo = (): void => {
+  prototype._getPath = ownPath;
+};
 
 /** What a check gives: `ok`, or the code, message and details of what it threw. */
 const verdict = (checker: TextChecker, block: TextBlock): unknown => {
@@ -63,6 +84,56 @@ const errorOf = (run: () => unknown): RenderError => {
   }
   throw new Error('expected a RenderError');
 };
+
+// The tests after the first run where the paths are counted as kept.
+beforeAll(keepPaths);
+afterAll(letPathsGo);
+
+describe('a text checker on a font that maps every code point to one glyph', () => {
+  beforeAll(letPathsGo);
+  afterAll(keepPaths);
+
+  // Planes 2 to 13, every code point but the last two of each plane: 786,408 code points, in checks of 8,000.
+  const PLANE = 65_534;
+  const astral = (from: number, count: number): string =>
+    String.fromCodePoint(
+      ...Array.from({ length: count }, (_, i) => {
+        const at = (from + i) % (12 * PLANE);
+        return 0x20000 + Math.floor(at / PLANE) * 0x10000 + (at % PLANE);
+      }),
+    );
+  const EACH = 8_000;
+  const wide: FontInput[] = [{ family: ONE, weight: 400, style: 'normal', data: manyToOneFont(ONE, [[0x20000, 0xdffff]], LINES) }];
+
+  it('opens its fonts again once its checks have made half of what they may take, and checks on', { timeout: 120_000 }, async () => {
+    // 160 checks make more than the fonts may take: past half of it, the fonts are opened again.
+    const each = EACH * (CHARGES.glyph + 16);
+    expect(160 * each).toBeGreaterThan(BUDGET);
+    for (const rememberFonts of [true, false]) {
+      const checker = await createTextChecker({ fonts: wide, rememberFonts });
+      const entered = vi.spyOn(FontSession.prototype, 'enter');
+      const opened: number[] = [];
+      let before: unknown;
+      try {
+        for (let n = 0; n < 160; n += 1) {
+          expect(verdict(checker, paragraph([astral(n * EACH, EACH)]) as TextBlock)).toBe('ok');
+          // The session the check read its fonts in: another one than the check before's when they were opened again.
+          const session = entered.mock.contexts.at(-1);
+          if (before !== undefined && session !== before) opened.push(n);
+          before = session;
+          entered.mockClear();
+        }
+      } finally {
+        entered.mockRestore();
+      }
+      // The first opening comes once the checks before have made half of what the fonts may take.
+      expect(opened.length).toBeGreaterThanOrEqual(2);
+      expect(opened[0]! * each).toBeGreaterThan(BUDGET / 2 - 2 * each - 2 * CHARGES.fixed);
+      expect(opened[0]! * each).toBeLessThan(BUDGET / 2 + each);
+      expect(verdict(checker, MISSING)).toEqual(verdict(await createTextChecker({ fonts: wide, rememberFonts }), MISSING));
+    }
+  });
+});
 
 describe('a text checker whose checks together make more of its fonts than they may take', () => {
   it('checks as a new checker does, check after check, past the memory the fonts may take', { timeout: 120_000 }, async () => {

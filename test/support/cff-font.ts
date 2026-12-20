@@ -3,7 +3,8 @@
 
 // An OpenType font with CFF outlines, made at run time: two glyphs (.notdef and one drawn with a given number of
 // lines), and a character map of format 13 that maps every code point of the given ranges to the drawn glyph, as a
-// font for a large script may map many characters to one shape.
+// font for a large script may map many characters to one shape; or many drawn glyphs, each mapped from a code point of
+// its own.
 
 const u16 = (value: number): Buffer => {
   const out = Buffer.alloc(2);
@@ -41,14 +42,14 @@ const drawn = (lines: number): Buffer => {
   return Buffer.from(code);
 };
 
-const cffTable = (lines: number): Buffer => {
+const cffTable = (lines: number, glyphs = 1): Buffer => {
   const header = Buffer.from([1, 0, 4, 4]);
   const names = cffIndex([Buffer.from('Generated', 'latin1')]);
   const strings = cffIndex([]);
   const globals = cffIndex([]);
-  const charStrings = cffIndex([Buffer.from([14]), drawn(lines)]);
+  const charStrings = cffIndex([Buffer.from([14]), ...Array.from({ length: glyphs }, () => drawn(lines))]);
   // Format 0: the SID of each glyph after .notdef.
-  const charset = Buffer.concat([Buffer.from([0]), u16(34)]);
+  const charset = Buffer.concat([Buffer.from([0]), ...Array.from({ length: glyphs }, () => u16(34))]);
   const privateDict = Buffer.from([small(0), 20]); // defaultWidthX 0
   const topOf = (charsetAt: number, charStringsAt: number, privateAt: number): Buffer =>
     Buffer.concat([int5(charsetAt), Buffer.from([15]), int5(charStringsAt), Buffer.from([17]), int5(privateDict.length), int5(privateAt), Buffer.from([18])]);
@@ -63,6 +64,12 @@ const cffTable = (lines: number): Buffer => {
 const cmapTable = (ranges: readonly (readonly [number, number])[]): Buffer => {
   const groups = ranges.map(([first, last]) => Buffer.concat([u32(first), u32(last), u32(1)]));
   const sub = Buffer.concat([u16(13), u16(0), u32(16 + 12 * ranges.length), u32(0), u32(ranges.length), ...groups]);
+  return Buffer.concat([u16(0), u16(1), u16(3), u16(10), u32(12), sub]);
+};
+
+/** A character map of format 12 that maps `count` code points from `first` on to glyphs 1 to `count`. */
+const cmapOneToOne = (first: number, count: number): Buffer => {
+  const sub = Buffer.concat([u16(12), u16(0), u32(16 + 12), u32(0), u32(1), u32(first), u32(first + count - 1), u32(1)]);
   return Buffer.concat([u16(0), u16(1), u16(3), u16(10), u32(12), sub]);
 };
 
@@ -164,6 +171,25 @@ export const manyToOneFont = (family: string, ranges: readonly (readonly [number
     hhea: hheaTable(),
     hmtx: Buffer.concat([u16(500), u16(0), u16(600), u16(0)]),
     maxp: Buffer.concat([u32(0x00005000), u16(2)]),
+    name: nameTable(family),
+    post: postTable(),
+  });
+
+/**
+ * A CFF font named `family` with `glyphs` drawn glyphs, each a move and `lines` lines (so `lines + 2` path commands),
+ * mapped one to one from the code points `first` to `first + glyphs - 1` by a character map of format 12: the shape of a
+ * font for a large script.
+ */
+export const manyGlyphsFont = (family: string, first: number, glyphs: number, lines: number): Uint8Array =>
+  assemble({
+    'CFF ': cffTable(lines, glyphs),
+    'OS/2': os2Table(),
+    cmap: cmapOneToOne(first, glyphs),
+    head: headTable(),
+    hhea: hheaTable(),
+    // Two advances, then the left side bearing of each glyph after them.
+    hmtx: Buffer.concat([u16(500), u16(0), u16(600), u16(0), Buffer.alloc(2 * (glyphs - 1))]),
+    maxp: Buffer.concat([u32(0x00005000), u16(glyphs + 1)]),
     name: nameTable(family),
     post: postTable(),
   });

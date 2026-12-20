@@ -41,6 +41,8 @@ export class FontSession {
   ticks: number = CLOCK_EVERY;
   /** The part of the budget used by what the render itself holds: glyphs and sets of them. */
   programs = 0;
+  /** Of `programs`: the numbers read while glyph programs ran, so far. */
+  programNumbers = 0;
   checkpoint: () => void;
   /** The lists of subroutines counted so far (see `font-guard.ts`). */
   readonly subroutines: Set<unknown> = new Set();
@@ -64,7 +66,7 @@ export class FontSession {
     if (this.#owners.has(owner)) return;
     owner.uses += 1;
     this.#owners.set(owner, family);
-    if (last === this) last = undefined;
+    if (last?.deref() === this) last = undefined;
   }
 
   /** The family a font was adopted under. */
@@ -99,9 +101,8 @@ export class FontSession {
     active = this;
     try {
       // Another render may have read more of a font the two share.
-      if (last !== this) {
-        // oxlint-disable-next-line no-this-alias -- the session whose `left` is up to date
-        last = this;
+      if (last?.deref() !== this) {
+        last = new WeakRef(this);
         this.left = this.#max - this.charge;
         if (this.left < 0) this.attend();
       }
@@ -120,6 +121,13 @@ export class FontSession {
   hold(bytes: number): void {
     this.programs += bytes;
     if ((this.left -= bytes) < 0) this.attend();
+  }
+
+  /** Gives back `bytes` counted by `hold` once what they stood for is let go: once for each `hold`, never below none. */
+  giveBack(bytes: number): void {
+    const given = Math.min(bytes, this.programs);
+    this.programs -= given;
+    this.left += given;
   }
 
   /** Counts `steps` of work about to be done, or just done, and reads the clock when it is time. */
@@ -206,8 +214,11 @@ export class FontSession {
 const loose: FontSession = new FontSession(Infinity, () => {}, true);
 
 let active: FontSession = loose;
-/** The session that counted last: only then is its `left` up to date. */
-let last: FontSession | undefined;
+/**
+ * The session that counted last: only then is its `left` up to date. Held weakly, so that the fonts and glyph objects
+ * of a render that has ended are not kept alive by it until the next render.
+ */
+let last: WeakRef<FontSession> | undefined;
 
 /** The session whose work runs now. */
 export const session = (): FontSession => active;
@@ -280,6 +291,7 @@ export class TableReader {
     if (this.#programs) {
       this.programReads += 1;
       now.programs += bytes;
+      now.programNumbers += bytes;
     } else {
       this.reads += 1;
       this.#owner.charge += bytes;

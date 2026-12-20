@@ -9,6 +9,7 @@ import { RenderError } from './errors.ts';
 import { CAPS, CHARGES, enforced, most } from './font-limits.ts';
 import { walkCharstring, walkOutline } from './font-program.ts';
 import type { CffTable, Outline } from './font-program.ts';
+import { fingerprint } from './fonts.ts';
 import { session, TableReader } from './font-reader.ts';
 import type { FontOwner, FontSession } from './font-reader.ts';
 import { classRanges, liveMeter } from './text/shaping-meter.ts';
@@ -108,7 +109,11 @@ export function guardFont(font: Font, owner: FontOwner, meterLayout: (font: Font
   };
   const hold = (now: FontSession, glyph: Glyph, found: number, characters: readonly number[] | undefined, id: number): void => {
     seen.add(glyph);
-    now.hold(CHARGES.glyph + 16 * (characters?.length ?? 0) + found * CHARGES.pathCommand);
+    // The glyph's path is made only when it is asked for (by layout for the box of a glyph of a font without vertical
+    // metrics, by the subset of a CFF font for each glyph it writes): counted while it is alive (`letPathGo`), or, where
+    // that cannot be done, as kept with the object.
+    const letGo = letPathGo(glyph, found);
+    now.hold(CHARGES.glyph + 16 * (characters?.length ?? 0) + (letGo ? 0 : found * CHARGES.pathCommand));
     if (kept.directory.tables['CFF ']) holdSubroutines(kept, owner, id);
   };
 
@@ -208,3 +213,66 @@ const bytesOf = (font: Inside, owner: FontOwner, tag: string): Uint8Array => {
   const table = font.directory.tables[tag]!;
   return font.stream.buffer.subarray(table.offset, table.offset + table.length);
 };
+
+/**
+ * fontkit 3.0.0's `path` of a glyph object, by fingerprint (`fingerprint` in `fonts.ts`): the getter `cache` makes, which
+ * makes the path once (`_getPath`) and keeps it on the object for the object's life; and the `_getPath` of each kind of
+ * glyph the guard lets make one.
+ * @internal
+ */
+export const FONTKIT_PATH_CODE: Readonly<Record<string, string>> = Object.freeze({
+  'Glyph.path': '0ad09859db8db1:116',
+  'CFFGlyph._getPath': '1c5b8c94591639:11903',
+  'TTFGlyph._getPath': '14aa45bfe38215:1314',
+});
+const PATH_MAKERS = new Set([FONTKIT_PATH_CODE['CFFGlyph._getPath'], FONTKIT_PATH_CODE['TTFGlyph._getPath']]);
+
+/** The fingerprint of each function read, once per function (a function replaced in the process is read anew). */
+const codes = new WeakMap<object, string>();
+const codeOf = (fn: object): string => {
+  let code = codes.get(fn);
+  if (code === undefined) {
+    code = fingerprint(Function.prototype.toString.call(fn));
+    codes.set(fn, code);
+  }
+  return code;
+};
+
+/** Whether a glyph object makes its path as fontkit 3.0.0 does: its `path` getter and its `_getPath`, as found now. */
+const makesPathAsExpected = (glyph: object): boolean => {
+  let at: object | null = Object.getPrototypeOf(glyph) as object | null;
+  while (at !== null && !Object.hasOwn(at, 'path')) at = Object.getPrototypeOf(at) as object | null;
+  const getter = at === null ? undefined : Object.getOwnPropertyDescriptor(at, 'path')?.get;
+  const maker = (glyph as { _getPath?: unknown })._getPath;
+  return typeof getter === 'function' && codeOf(getter) === FONTKIT_PATH_CODE['Glyph.path'] && typeof maker === 'function' && PATH_MAKERS.has(codeOf(maker));
+};
+
+/**
+ * Gives a glyph object just made a `path` of its own that makes the path each time it is asked for, counted with
+ * `commands` path commands from just before it is made until it is handed over, and kept by nobody but whoever asked: so
+ * a path lives only as long as its user needs it, not as long as the glyph object (fontkit's own `path` keeps it). Only
+ * where fontkit makes paths as 3.0.0 does, and the object has no `path` of its own yet; returns whether it was done.
+ */
+function letPathGo(glyph: Glyph, commands: number): boolean {
+  if (Object.hasOwn(glyph, 'path') || !makesPathAsExpected(glyph)) return false;
+  const bytes = commands * CHARGES.pathCommand;
+  Object.defineProperty(glyph, 'path', {
+    configurable: true,
+    enumerable: false,
+    get(this: { _getPath(): unknown }) {
+      const now = session();
+      // The numbers its program reads are counted as they are read, on top of the path while it is made, and given back
+      // with it: they are what the path is made of. Tables read for good on the way are counted for their font, as ever.
+      const numbers = now.programNumbers;
+      try {
+        now.hold(bytes);
+        return this._getPath();
+      } finally {
+        const read = Math.max(0, now.programNumbers - numbers);
+        now.programNumbers -= read;
+        now.giveBack(bytes + read);
+      }
+    },
+  });
+  return true;
+}

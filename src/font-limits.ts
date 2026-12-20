@@ -31,9 +31,9 @@ export const CHARGES: Readonly<{
   position: 40,
   /** A number read while a glyph program runs. */
   programNumber: 16,
-  /** A glyph object made, and a path command its program draws. */
+  /** A glyph object made, and a path command of its path while the path is alive. */
   glyph: 200,
-  pathCommand: 160,
+  pathCommand: 300,
   /** What numbers and positions of these tables count for more than elsewhere: their structs are larger. */
   timesGPOS: 2.8,
   timesGDEF: 2.2,
