@@ -1853,10 +1853,10 @@ export class FontBook {
     // The files count against `maxInputBytes` as they are passed (see `options.ts`). What the WOFF files among them unpack
     // to has a bound of its own, `WOFF_UNPACKED` times `maxInputBytes` for all of them together: checked on the sizes their
     // tables declare before anything is unpacked, and held while they are unpacked (`readContainer`). Past it the fonts
-    // would take more than they may be counted for: refused as their tables are (`maxFontTables`).
+    // would take more than they may be counted for: refused as their tables are (`maxFontTables`), with this bound as the value.
     const maxUnpacked = WOFF_UNPACKED * (options.maxInputBytes ?? Infinity);
     const tooLarge = (): RenderError =>
-      new RenderError('LIMIT_EXCEEDED', `the WOFF fonts unpack to more than ${maxUnpacked} bytes`, { limit: 'maxFontTables', value: this.session.budget });
+      new RenderError('LIMIT_EXCEEDED', `the WOFF fonts unpack to more than ${maxUnpacked} bytes`, { limit: 'maxFontTables', value: maxUnpacked });
     let unpacked = 0;
     for (const input of fonts) {
       options.checkpoint?.();

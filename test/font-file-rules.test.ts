@@ -259,7 +259,8 @@ describe('a WOFF file', () => {
         clearMemory();
         const [code, details] = (await outcome(faces(large), size / 2 - 1, rememberFonts)) as [string, { limit: string; value: number }];
         expect([code, details.limit]).toEqual(['LIMIT_EXCEEDED', 'maxFontTables']);
-        expect(details.value).toBe(256_000_000);
+        // The value is the bound passed: 4 times maxInputBytes.
+        expect(details.value).toBe(4 * (size / 2 - 1));
         clearMemory();
       });
     }
