@@ -53,7 +53,7 @@ export interface PngHeader {
  * copy when there is one chunk. Handed to the decompressor as hundreds of thousands of tiny pieces, the data
  * of a file split into tiny chunks takes seconds to decompress, with no checkpoint in between.
  */
-function joinImageData(data: Uint8Array, starts: number[], ends: number[], checkpoint: () => void): Uint8Array {
+export function joinImageData(data: Uint8Array, starts: number[], ends: number[], checkpoint: () => void): Uint8Array {
   if (starts.length === 1) return data.subarray(starts[0], ends[0]);
   let length = 0;
   for (let i = 0; i < starts.length; i += 1) length += ends[i]! - starts[i]!;

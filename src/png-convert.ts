@@ -22,7 +22,7 @@ import type { PngHeader } from './png.ts';
 export class Damaged extends Error {}
 
 /** Samples per pixel for each colour type. */
-const CHANNELS: Record<number, number> = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
+export const CHANNELS: Record<number, number> = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
 
 /** Adam7: start x, start y, step x, step y of each pass. */
 const PASSES = [
@@ -44,8 +44,19 @@ export function needsConversion(h: PngHeader, hasColourKey: boolean, partialPale
   return h.depth === 16 || h.interlace === 1 || hasColourKey || partialPalette || suggestedPalette;
 }
 
+/** The parts of a PNG file whose structure `readPng` has checked that its pixels are read from. */
+export interface PngParts {
+  header: PngHeader;
+  /** The data of the IDAT chunks, in order. */
+  idat: Uint8Array[];
+  /** The PLTE chunk of a palette file. */
+  palette?: Uint8Array;
+  /** The tRNS chunk: palette transparency or a colour key. */
+  transparency?: Uint8Array;
+}
+
 /** One pass of the image (the whole image when it is not interlaced): where its pixels go and its size. */
-interface Pass {
+export interface Pass {
   x0: number;
   y0: number;
   dx: number;
@@ -203,41 +214,39 @@ export async function compress(
 const SIGNATURE = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
 
 /**
- * Decodes the image data of a PNG whose structure `readPng` has checked and returns a complete PNG file of
- * the same pixels in 8 bits, not interlaced, with filter type 0 on every row and only IHDR, IDAT and IEND:
- * grey, grey with alpha, RGB or RGBA. A colour key becomes alpha 0 for the key and 255 otherwise, compared
- * at the bit depth of the file; palette transparency becomes alpha. Throws `Damaged` for image data that
- * does not fit the header; what `checkpoint` throws is passed on. `checkpoint` is called for every row.
+ * The colour type a file is rewritten as: a palette becomes RGB, or RGBA when the file has palette
+ * transparency; a colour key adds alpha to grey or RGB; every other type is kept, and a suggested palette
+ * is dropped.
  */
-export async function convertPng(
-  parts: { header: PngHeader; idat: Uint8Array[]; palette?: Uint8Array; transparency?: Uint8Array },
-  checkpoint: () => void,
-  pause?: () => Promise<void> | undefined,
-): Promise<Uint8Array> {
+export function outputType(h: PngHeader, transparency: Uint8Array | undefined): number {
+  const key = h.colourType === 0 || h.colourType === 2 ? transparency : undefined;
+  return h.colourType === 3 ? (transparency ? 6 : 2) : key ? (h.colourType === 0 ? 4 : 6) : h.colourType;
+}
+
+/**
+ * Writes the `width` pixels of one unfiltered scanline (its filter byte first) into `out` as 8-bit samples of
+ * the output type (see `outputType`), the first at `target` and each next one `step` bytes further.
+ */
+export type SampleWriter = (line: Uint8Array, width: number, out: Uint8Array, target: number, step: number) => void;
+
+/**
+ * The `SampleWriter` of a file: palette entries looked up, 16-bit samples reduced by round(v / 257), low-bit
+ * grey stretched to 0..255, and a colour key turned into alpha 0 for the key and 255 otherwise, compared at
+ * the bit depth of the file. Throws `Damaged` for a palette index beyond the palette.
+ */
+export function sampleWriter(parts: PngParts): SampleWriter {
   const { header: h, palette, transparency } = parts;
   const channels = CHANNELS[h.colourType]!;
-  const passes = passesOf(h);
-
-  // The output form: palette and colour-key transparency become an alpha channel; a suggested palette is dropped.
+  const outChannels = CHANNELS[outputType(h, transparency)]!;
   const key = h.colourType === 0 || h.colourType === 2 ? transparency : undefined;
-  const outType = h.colourType === 3 ? (transparency ? 6 : 2) : key ? (h.colourType === 0 ? 4 : 6) : h.colourType;
-  const outChannels = CHANNELS[outType]!;
-  const outRow = 1 + h.width * outChannels;
-  // Rows start with filter type 0, the zero the buffer is made with.
-  const out = new Uint8Array(h.height * outRow);
-
   const keyValues = key ? Array.from({ length: channels }, (_, c) => (key[2 * c]! << 8) | key[2 * c + 1]!) : undefined;
   const paletteEntries = palette ? palette.length / 3 : 0;
   /** Multiplies a low-bit grey sample to 0..255. */
   const stretch = h.depth < 8 ? 255 / (2 ** h.depth - 1) : 1;
-  const bpp = Math.max(1, (channels * h.depth) >> 3);
 
-  /** Converts one unfiltered scanline of `pass` (its filter byte first) into its pixels of the output. */
-  const convertRow = (pass: Pass, row: number, line: Uint8Array): void => {
-    const step = pass.dx * outChannels;
-    let target = (pass.y0 + row * pass.dy) * outRow + 1 + pass.x0 * outChannels;
+  return (line, width, out, target, step) => {
     if (h.colourType === 3) {
-      for (let i = 0; i < pass.width; i += 1, target += step) {
+      for (let i = 0; i < width; i += 1, target += step) {
         const bit = i * h.depth;
         const index = h.depth === 8 ? line[1 + i]! : (line[1 + (bit >> 3)]! >> (8 - h.depth - (bit & 7))) & ((1 << h.depth) - 1);
         if (index >= paletteEntries) throw new Damaged('a palette index beyond the palette');
@@ -251,7 +260,7 @@ export async function convertPng(
     // Grey, grey with alpha, RGB or RGBA; below 8 bits only grey. A colour key is compared with the samples
     // at the file's own bit depth, before they are scaled.
     let at = 1;
-    for (let i = 0; i < pass.width; i += 1, target += step) {
+    for (let i = 0; i < width; i += 1, target += step) {
       let keyed = keyValues !== undefined;
       for (let c = 0; c < channels; c += 1) {
         let v: number;
@@ -273,10 +282,24 @@ export async function convertPng(
       if (keyValues) out[target + channels] = keyed ? 0 : 255;
     }
   };
+}
 
-  // The image data is decompressed piece by piece and taken apart into scanlines as it comes: only the
-  // current and the previous scanline are kept, and decompressing stops at the first byte beyond the
-  // length the header implies. Shorter or longer is damaged.
+/**
+ * Decompresses the image data piece by piece and hands each scanline as it comes, unfiltered and with its
+ * filter byte first, to `onRow` with its pass and its index in the pass. Only the current and the previous
+ * scanline are kept, and decompressing stops at the first byte beyond the length the header implies.
+ * Throws `Damaged` for image data shorter or longer than the header implies or with an unknown filter type;
+ * what `checkpoint` or `onRow` throws is passed on. `checkpoint` is called before decompressing, for every
+ * piece of decompressed data and for every row.
+ */
+export async function readScanlines(
+  parts: PngParts,
+  checkpoint: () => void,
+  onRow: (pass: Pass, row: number, line: Uint8Array) => void,
+): Promise<void> {
+  const h = parts.header;
+  const passes = passesOf(h);
+  const bpp = Math.max(1, (CHANNELS[h.colourType]! * h.depth) >> 3);
   let passIndex = 0;
   let row = 0;
   let line = new Uint8Array(1 + rowBytesOf(passes[0]!.width, h));
@@ -293,7 +316,7 @@ export async function convertPng(
       checkpoint();
       const pass = passes[passIndex]!;
       unfilter(line, row === 0 ? undefined : previous, bpp);
-      convertRow(pass, row, line);
+      onRow(pass, row, line);
       [line, previous] = [previous, line];
       filled = 0;
       row += 1;
@@ -324,15 +347,15 @@ export async function convertPng(
     reader.cancel().catch(() => {});
   }
   if (passIndex !== passes.length) throw new Damaged('less image data than the header implies');
+}
 
-  checkpoint();
+/** A complete PNG file of plain 8-bit rows: IHDR, the compressed rows `idat` as one IDAT chunk, and IEND. */
+export function pngFile(width: number, height: number, colourType: number, idat: Uint8Array): Uint8Array {
   const ihdr = new Uint8Array(13);
   const view = new DataView(ihdr.buffer);
-  view.setUint32(0, h.width);
-  view.setUint32(4, h.height);
-  ihdr.set([8, outType, 0, 0, 0], 8);
-  const idat = await compress(out, outRow, checkpoint, pause);
-  checkpoint();
+  view.setUint32(0, width);
+  view.setUint32(4, height);
+  ihdr.set([8, colourType, 0, 0, 0], 8);
   const pieces = [SIGNATURE, chunk('IHDR', ihdr), chunk('IDAT', idat), chunk('IEND', new Uint8Array(0))];
   const file = new Uint8Array(pieces.reduce((n, p) => n + p.length, 0));
   let offset = 0;
@@ -341,4 +364,34 @@ export async function convertPng(
     offset += p.length;
   }
   return file;
+}
+
+/**
+ * Decodes the image data of a PNG whose structure `readPng` has checked and returns a complete PNG file of
+ * the same pixels in 8 bits, not interlaced, with filter type 0 on every row and only IHDR, IDAT and IEND:
+ * grey, grey with alpha, RGB or RGBA. A colour key becomes alpha 0 for the key and 255 otherwise, compared
+ * at the bit depth of the file; palette transparency becomes alpha. Throws `Damaged` for image data that
+ * does not fit the header; what `checkpoint` throws is passed on. `checkpoint` is called for every row.
+ */
+export async function convertPng(
+  parts: PngParts,
+  checkpoint: () => void,
+  pause?: () => Promise<void> | undefined,
+): Promise<Uint8Array> {
+  const h = parts.header;
+  // The output form: palette and colour-key transparency become an alpha channel; a suggested palette is dropped.
+  const outType = outputType(h, parts.transparency);
+  const outChannels = CHANNELS[outType]!;
+  const outRow = 1 + h.width * outChannels;
+  // Rows start with filter type 0, the zero the buffer is made with.
+  const out = new Uint8Array(h.height * outRow);
+  const write = sampleWriter(parts);
+  await readScanlines(parts, checkpoint, (pass, row, line) => {
+    write(line, pass.width, out, (pass.y0 + row * pass.dy) * outRow + 1 + pass.x0 * outChannels, pass.dx * outChannels);
+  });
+
+  checkpoint();
+  const idat = await compress(out, outRow, checkpoint, pause);
+  checkpoint();
+  return pngFile(h.width, h.height, outType, idat);
 }
