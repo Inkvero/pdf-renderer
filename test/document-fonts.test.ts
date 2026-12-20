@@ -35,10 +35,6 @@ const optionsOf = (more: Partial<RenderOptions> = {}): RenderOptions => ({ fonts
  * leaves can take more than one collection to go.
  */
 setFlagsFromString('--expose-gc');
-// The optimizing compiler, working beside the tests, holds the objects it compiles code for until its job is installed:
-// compiled where the tests run, nothing it holds is counted.
-setFlagsFromString('--no-concurrent-recompilation');
-setFlagsFromString('--no-concurrent-osr');
 const collect = runInNewContext('gc') as () => void;
 const alive = (type: abstract new (...args: never[]) => unknown): number => {
   const count = (): number => {

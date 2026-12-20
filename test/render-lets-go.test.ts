@@ -34,10 +34,6 @@ const optionsOf = (data: Uint8Array, more: Partial<RenderOptions> = {}): RenderO
 
 /** Objects of the class alive now, after a full collection. */
 setFlagsFromString('--expose-gc');
-// The optimizing compiler, working beside the tests, holds the objects it compiles code for until its job is installed:
-// compiled where the tests run, nothing it holds is counted.
-setFlagsFromString('--no-concurrent-recompilation');
-setFlagsFromString('--no-concurrent-osr');
 const collect = runInNewContext('gc') as () => void;
 const alive = (type: abstract new (...args: never[]) => unknown): number => {
   collect();
