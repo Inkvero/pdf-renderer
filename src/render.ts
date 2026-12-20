@@ -1,7 +1,7 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { RenderError } from './errors.ts';
+import { RenderError, withStackRead } from './errors.ts';
 import { tally } from './font-limits.ts';
 import { FontSession } from './font-reader.ts';
 import { FontBook, fontMemory, textMemory } from './fonts.ts';
@@ -260,8 +260,9 @@ export async function render(document: DocumentNode, options: RenderOptions): Pr
   try {
     return await renderDocument(document, options, held);
   } catch (error) {
-    // Every rejection is a RenderError: anything else is a defect, reported as INTERNAL.
-    throw typed(error);
+    // Every rejection is a RenderError: anything else is a defect, reported as INTERNAL. Its stack is read before it leaves,
+    // so that the error does not keep what the render worked on (`withStackRead`).
+    throw withStackRead(typed(error));
   } finally {
     for (const book of held) book.release();
   }

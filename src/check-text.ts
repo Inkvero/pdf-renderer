@@ -6,7 +6,7 @@
 // Every rule is the layout's own (`textRuns`, `assertRunGlyphs`); this module adds only the bounds of a check.
 
 import { asCheck } from './check.ts';
-import { RenderError } from './errors.ts';
+import { RenderError, withStackRead } from './errors.ts';
 import { tally } from './font-limits.ts';
 import { FontSession } from './font-reader.ts';
 import { FontBook, fontMemory } from './fonts.ts';
@@ -96,46 +96,55 @@ export async function createTextChecker(options: Omit<RenderOptions, 'assets' | 
       book = openBook(fonts, { ...bookOptions, checkpoint }, remember);
       before.release();
     };
+    /** One check (`TextChecker.check`). */
+    const checkOnce = (...[paragraph, checkOptions]: Parameters<TextChecker['check']>): void => {
+      let clock: Guard;
+      let given: CheckOptions;
+      // Whether the book was opened for this check: then nothing of the checks before is in it.
+      let opened = false;
+      try {
+        const started = performance.now();
+        const { signal, timeoutMs, style, lang } = readTextCheckOptions(checkOptions);
+        clock = createGuard({ signal, timeoutMs, started });
+        given = { style, lang };
+        // The book holds what the checks before made of the fonts: past half its budget, or once that stopped a
+        // check, the fonts are opened again, so that it does not count against this check.
+        if (outgrown(book.session)) {
+          tally('checkerReopened');
+          reopen(clock.checkpoint, rememberFonts);
+          opened = true;
+        }
+      } catch (error) {
+        throw asCheck(typed(error));
+      }
+      try {
+        checkText(book, bounds, paragraph, given, clock);
+      } catch (error) {
+        // As in a render, what others read of the fonts does not count, and neither does what the checks before
+        // made of them: the check is made once more on the fonts opened again, on its own clock.
+        const { session } = book;
+        if (!session.stop || !session.counted || (opened && !session.shared)) throw error;
+        tally('secondRuns');
+        try {
+          reopen(clock.checkpoint, session.shared ? false : rememberFonts);
+        } catch (again) {
+          throw asCheck(typed(again));
+        }
+        checkText(book, bounds, paragraph, given, clock);
+      }
+    };
     return {
       check: (paragraph, checkOptions) => {
-        let clock: Guard;
-        let given: CheckOptions;
-        // Whether the book was opened for this check: then nothing of the checks before is in it.
-        let opened = false;
         try {
-          const started = performance.now();
-          const { signal, timeoutMs, style, lang } = readTextCheckOptions(checkOptions);
-          clock = createGuard({ signal, timeoutMs, started });
-          given = { style, lang };
-          // The book holds what the checks before made of the fonts: past half its budget, or once that stopped a
-          // check, the fonts are opened again, so that it does not count against this check.
-          if (outgrown(book.session)) {
-            tally('checkerReopened');
-            reopen(clock.checkpoint, rememberFonts);
-            opened = true;
-          }
+          checkOnce(paragraph, checkOptions);
         } catch (error) {
-          throw asCheck(typed(error));
-        }
-        try {
-          checkText(book, bounds, paragraph, given, clock);
-        } catch (error) {
-          // As in a render, what others read of the fonts does not count, and neither does what the checks before
-          // made of them: the check is made once more on the fonts opened again, on its own clock.
-          const { session } = book;
-          if (!session.stop || !session.counted || (opened && !session.shared)) throw error;
-          tally('secondRuns');
-          try {
-            reopen(clock.checkpoint, session.shared ? false : rememberFonts);
-          } catch (again) {
-            throw asCheck(typed(again));
-          }
-          checkText(book, bounds, paragraph, given, clock);
+          // Read before it leaves, so that the error does not keep the fonts it was thrown over (`withStackRead`).
+          throw withStackRead(error);
         }
       },
     };
   } catch (error) {
-    throw asCheck(typed(error));
+    throw withStackRead(asCheck(typed(error)));
   }
 }
 
