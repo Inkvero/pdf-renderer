@@ -16,6 +16,7 @@ import * as fontkit from 'fontkit';
 import { walk } from '../src/table-memory.ts';
 import { manyGlyphsFont } from './support/cff-font.ts';
 import { tableOf } from './support/font-tables.ts';
+import { interWithNames } from './support/name-records.ts';
 
 setFlagsFromString('--expose-gc');
 const collect = runInNewContext('gc') as () => void;
@@ -26,19 +27,23 @@ afterEach(() => {
 });
 
 const COPIES = 10_000;
+/** Copies of an object of a kilobyte or more: as many bytes, measured as well, in less work. */
+const FEWER = 2_000;
+/** The time a test of many kinds of object may take beside the other test files. */
+const LONG = 30_000;
 
-/** What the engine holds for one object `make` returns, from 10,000 kept at once: the least of three tries, as anything else the process allocates meanwhile only adds. */
-const measured = (make: (copy: number) => unknown): number => Math.min(once(make), once(make), once(make));
-const once = (make: (copy: number) => unknown): number => {
-  const kept: unknown[] = Array.from({ length: COPIES }, () => undefined);
+/** What the engine holds for one object `make` returns, from `copies` kept at once: the least of three tries, as anything else the process allocates meanwhile only adds. */
+const measured = (make: (copy: number) => unknown, copies = COPIES): number => Math.min(once(make, copies), once(make, copies), once(make, copies));
+const once = (make: (copy: number) => unknown, copies: number): number => {
+  const kept: unknown[] = Array.from({ length: copies }, () => undefined);
   collect();
   collect();
   const before = process.memoryUsage().heapUsed;
-  for (let copy = 0; copy < COPIES; copy += 1) kept[copy] = make(copy);
+  for (let copy = 0; copy < copies; copy += 1) kept[copy] = make(copy);
   collect();
   collect();
-  const held = (process.memoryUsage().heapUsed - before) / COPIES;
-  expect(kept.length).toBe(COPIES);
+  const held = (process.memoryUsage().heapUsed - before) / copies;
+  expect(kept.length).toBe(copies);
   return held;
 };
 
@@ -95,9 +100,9 @@ describe('the sizes what a table holds is counted by', () => {
         walk(made, type as never, undefined);
         return made;
       };
-      sized(walk(type.decode(new r.DecodeStream(table)), type as never, undefined).bytes, measured(make), `struct of ${plain} fields and ${lazy} lazy pointers`);
+      sized(walk(type.decode(new r.DecodeStream(table)), type as never, undefined).bytes, measured(make, FEWER), `struct of ${plain} fields and ${lazy} lazy pointers`);
     }
-  });
+  }, LONG);
 
   it('counts a CFF table as the font library decodes it at no less than the engine holds for it', () => {
     for (const encoded of [false, true]) {
@@ -116,11 +121,61 @@ describe('the sizes what a table holds is counted by', () => {
         const cff = make();
         walk(cff, undefined, undefined);
         return cff;
-      });
+      }, FEWER);
       // Its defaults are shared by every CFF table, and counted with each: no bound above.
       expect(walk(make(), undefined, undefined).bytes).toBeGreaterThanOrEqual(held);
     }
-  });
+  }, LONG);
+
+  it('counts an object the font library builds with keys from the file as the engine holds it, with its keys', () => {
+    // Keys made once, as a font's languages are, and stored one by one.
+    const names = Array.from({ length: 10_000 }, (_, i) => `3-${i + 1}`);
+    for (const count of [1, 8, 16, 19, 20, 24, 64, 100, 1_000, 10_000]) {
+      const make = (): object => {
+        const made: Record<string, number> = {};
+        for (let i = 0; i < count; i += 1) made[names[i]!] = i;
+        return made;
+      };
+      // Its keys are counted as its own: they are shared here, so the model is above what is held by them.
+      const keys = count >= S.manyFields ? names.slice(0, count).reduce((sum, name) => sum + ((S.string + name.length + 7) & ~7), 0) : 0;
+      const model = walk(make(), undefined, undefined).bytes - keys;
+      const held = measured(make, count > 1_000 ? 200 : count > 64 ? FEWER : COPIES);
+      // Below a dictionary its size is that of a struct, which an object built empty is under.
+      if (count >= S.manyFields) sized(model, held, `object of ${count} keys`);
+      else expect(model).toBeGreaterThanOrEqual(held);
+    }
+    // Keys that are numbers: its items, close together or far apart.
+    for (const [count, step, from] of [
+      [1, 1, 0],
+      [200, 1, 0],
+      [1_000, 1, 0],
+      [1, 1, 256],
+      [64, 3, 256],
+      [1_000, 3, 256],
+      [100, 2_000, 256],
+    ] as const) {
+      const make = (): object => {
+        const made: Record<number, number> = {};
+        for (let i = 0; i < count; i += 1) made[from + i * step] = i;
+        return made;
+      };
+      sized(walk(make(), undefined, undefined).bytes, measured(make, FEWER), `object of ${count} items ${step} apart from ${from}`);
+    }
+  }, LONG);
+
+  it('counts the names of a name table of many languages, or of many named features, at no less than the engine holds for them', () => {
+    for (const kind of ['languages', 'names'] as const) {
+      const font = fontkit.create(Buffer.from(interWithNames(2_000, kind))) as unknown as { _decodeTable(entry: unknown): unknown; directory: { tables: Record<string, unknown> } };
+      const make = (): unknown => font._decodeTable(font.directory.tables.name);
+      const held = measured(make, 200);
+      // The languages' keys are made once in the process here, and counted with each table as with a font's own.
+      const keys = kind === 'languages' ? Array.from({ length: 2_000 }, (_, i) => (S.string + `0-${i + 1}`.length + 7) & ~7).reduce((sum, bytes) => sum + bytes, 0) : 0;
+      const model = walk(make(), undefined, undefined).bytes - keys;
+      // Each named feature is an object of one key, sized as a struct: above what an object built empty holds.
+      expect(model, `name table of ${kind}: ${model} for ${held.toFixed(0)} held`).toBeGreaterThanOrEqual(Math.min(held * 0.98, held - 4));
+      expect(model, `name table of ${kind}: ${model} for ${held.toFixed(0)} held`).toBeLessThanOrEqual(1.5 * held);
+    }
+  }, LONG);
 
   it('counts a value record of a positioning table as the engine holds it: a struct a field of which was deleted', () => {
     const parent = {};

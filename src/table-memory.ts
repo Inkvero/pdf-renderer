@@ -22,7 +22,7 @@ import { fingerprint } from './fonts.ts';
 /**
  * The fingerprint (`fingerprint` in `fonts.ts`) of each function of restructure 3.0.2 and fontkit 3.0.0 whose behaviour
  * the sizes rest on: how a lazy list and an unbounded list keep their items, how a lazy pointer keeps its value, and how
- * a struct is set up and filled (its hidden fields). Each is read once a process, when first met. One that is not this
+ * a struct is set up and filled (its hidden fields). Each is checked once a process, where a size first rests on it. One that is not this
  * code makes the tables be counted high from then on, never low (`standAside`): every number and position read of a
  * table counted as well, and every item asked for counted each time.
  * @internal
@@ -79,17 +79,21 @@ interface Plan {
   lazy: string[];
 }
 
+/** A dictionary of `entries` entries, of fields or of items: a power of two at least 1.5 times as many slots. */
+function dictionaryBytes(entries: number): number {
+  let capacity = 4;
+  while (capacity < entries + (entries >> 1)) capacity *= 2;
+  return S.fieldDictionary + S.fieldDictionarySlot * capacity;
+}
+
 /**
- * What V8 holds for a decoded object of `fields` fields and `hidden` more the decoder hides on it (4 on a struct, 2 on a
- * CFF dict): with many, its fields are stored one at a time by name and V8 keeps them in a dictionary.
+ * What V8 holds for an object of `fields` fields and `hidden` more the decoder hides on it (4 on a struct, 2 on a CFF
+ * dict, none on one the font library builds itself): with many, its fields are stored one at a time by name and V8
+ * keeps them in a dictionary.
  */
 function structBytes(fields: number, hidden = 4): number {
   const all = fields + hidden;
-  if (hidden > 0 && all >= S.manyFields) {
-    let capacity = 4;
-    while (capacity < all + (all >> 1)) capacity *= 2;
-    return S.fieldDictionary + S.fieldDictionarySlot * capacity;
-  }
+  if (all >= S.manyFields) return dictionaryBytes(all);
   return S.struct + (fields > 0 ? S.structFields + S.slot * (fields + 2) : 0);
 }
 
@@ -131,6 +135,9 @@ function structCode(type: object): boolean {
   return ok;
 }
 
+/** The restructure number types whose values may lie outside the small integers V8 keeps in place. */
+const WIDE_NUMBERS = new Set(['UInt32', 'Int32', 'Float', 'Double']);
+
 /** The plan of the field sets given; null where the keys an object of it gets are not known from them alone. */
 function planOfFields(fieldSets: readonly Record<string, unknown>[], extra: number): Plan | null {
   const plan: Plan = { bytes: 0, keys: [], types: [], fractions: [], lazy: [] };
@@ -144,8 +151,9 @@ function planOfFields(fieldSets: readonly Record<string, unknown>[], extra: numb
       if (name === 'Reserved') continue;
       if (name === 'Optional') return null;
       count += 1;
-      if (name === 'NumberT') continue;
-      if (name === 'Fixed') {
+      // A number of 32 bits, or with a fraction, may be one V8 keeps as an object of its own.
+      if (name === 'NumberT' && !WIDE_NUMBERS.has(String(field.type))) continue;
+      if (name === 'Fixed' || name === 'NumberT') {
         plan.fractions.push(key);
         continue;
       }
@@ -206,6 +214,23 @@ function arrayBytes(n: number): number {
   return S.array + S.slot * capacity;
 }
 
+/**
+ * What V8 holds for the items of an object stored at the indexes given, ascending (keys that are numbers, as the font
+ * library's name table has them): a holey store grown as each one lands past it, or a dictionary once one lands far past.
+ */
+function elementsBytes(indexes: readonly number[]): number {
+  if (indexes.length === 0) return 0;
+  let capacity = 0;
+  for (const index of indexes) {
+    if (index - capacity >= S.cacheGap) return dictionaryBytes(indexes.length);
+    if (index >= capacity) capacity = Math.floor(1.5 * (index + 1)) + 16;
+  }
+  return S.cache + S.slot * capacity;
+}
+
+/** A key that names an item of an object, not a field: an index. */
+const INDEX = /^(?:0|[1-9]\d{0,9})$/;
+
 /** What the cache of a list grows by when an item is first stored at `index` (V8's growth of a holey array). */
 function grow(list: { [CAPACITY]?: number }, index: number): number {
   const capacity = list[CAPACITY] ?? 0;
@@ -221,6 +246,15 @@ function grow(list: { [CAPACITY]?: number }, index: number): number {
 }
 
 const stringBytes = (text: string): number => (S.string + (/[\u0100-\uffff]/.test(text) ? 2 : 1) * text.length + 7) & ~7;
+
+/** The objects a walk looks at between two reads of the clock. */
+const WALK_CLOCK = 1_024;
+
+/** Takes `steps` off the clock of the render the walk is for. */
+function tick(stream: unknown, steps: number): void {
+  if (stream instanceof TableReader) stream.holdTable(0, steps);
+  else session().tick(steps);
+}
 
 /** What to charge a walk to: the reader of the table the value came from, else the render that runs. */
 function charge(stream: unknown, bytes: number, steps: number): void {
@@ -243,7 +277,7 @@ function countedGet(this: LazyList, index: number): unknown {
     const fresh = have == null;
     const walked = walk(value, this.type, this.stream);
     charge(this.stream, walked.bytes + (fresh ? grow(this, index) : 0), walked.objects);
-  }
+  } else charge(this.stream, grow(this, index), 1); // an item of none still takes its slot of the cache
   return value;
 }
 
@@ -257,7 +291,7 @@ function countedGetItem(this: UnboundedList, index: number): unknown {
     const fresh = have == null;
     const walked = walk(value, this.type, this.stream);
     charge(this.stream, walked.bytes + (fresh ? grow(this, index) : 0), walked.objects);
-  }
+  } else charge(this.stream, grow(this, index), 1); // an item of none still takes its slot of the cache
   return value;
 }
 
@@ -295,7 +329,11 @@ function list(value: object): number {
       lazyGet = lazy.get as (this: LazyList, index: number) => unknown;
       lazyGetPinned = isPinned('LazyArrayValue.get', lazyGet);
       if (!lazyGetPinned) standAside();
-    } else if (lazy.get !== lazyGet) return 0;
+    } else if (lazy.get !== lazyGet) {
+      // A lazy list of other code than the one met first: its items are not counted at its door, so the tables are counted high.
+      standAside();
+      return 0;
+    }
     Object.defineProperty(lazy, 'get', { value: countedGet, configurable: true, writable: true });
     const context = lazy.ctx as object | null | undefined;
     const made = typeof context === 'object' && context !== null && Object.prototype.propertyIsEnumerable.call(context, '_startOffset');
@@ -308,7 +346,10 @@ function list(value: object): number {
       unboundedGetItem = unbounded.getItem as (this: UnboundedList, index: number) => unknown;
       unboundedPinned = isPinned('UnboundedArrayAccessor.getItem', unboundedGetItem);
       if (!unboundedPinned) standAside();
-    } else if (unbounded.getItem !== unboundedGetItem) return 0;
+    } else if (unbounded.getItem !== unboundedGetItem) {
+      standAside();
+      return 0;
+    }
     Object.defineProperty(unbounded, 'getItem', { value: countedGetItem, configurable: true, writable: true });
     return S.lazyList;
   }
@@ -370,6 +411,11 @@ function walkFrom(root: object, rootType: Type, stream: unknown, values: unknown
     // The reader of a table, which a parsed CFF table keeps: counted with the font's file.
     if (value instanceof TableReader) continue;
     objects += 1;
+    // The clock of the render, read as the walk goes: a table of many objects is stopped within its time limit.
+    if (objects >= WALK_CLOCK) {
+      tick(stream, objects);
+      objects = 0;
+    }
     // A pointer's value was made by the type it points to.
     while (type !== null && type !== undefined && type.constructor.name === 'Pointer') type = type.type as Type;
     if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
@@ -428,7 +474,19 @@ function walkFrom(root: object, rootType: Type, stream: unknown, values: unknown
     let fields = 0;
     let valueFields = 0;
     let lazy = 0;
+    // An object the font library builds itself takes its keys from the file: they are counted, and its items apart.
+    const built = !('_startOffset' in record) && !('_currentOffset' in record);
+    let keyBytes = 0;
+    const indexes: number[] = [];
     for (const key in record) {
+      if (built) {
+        if (INDEX.test(key) && +key < 0xffffffff) {
+          indexes.push(+key);
+          push(record[key], undefined);
+          continue;
+        }
+        keyBytes += stringBytes(key);
+      }
       fields += 1;
       if (VALUE_FIELDS.has(key)) valueFields += 1;
       if (LAZY_FIELDS.has(key) && Object.getOwnPropertyDescriptor(record, key)?.get !== undefined) {
@@ -445,6 +503,8 @@ function walkFrom(root: object, rootType: Type, stream: unknown, values: unknown
     else if (!struct && fields === 2 && 'offset' in record && 'length' in record) bytes += S.indexEntry;
     else if (lazy > 0) bytes += holderBytes(fields, '_currentOffset' in record ? 4 : struct ? 2 : 0, lazy);
     else bytes += structBytes(fields, '_currentOffset' in record ? 4 : struct ? 2 : 0);
+    // Few keys are names in the font library's code, shared; many come from the file, each a string of its own.
+    if (built) bytes += (fields >= S.manyFields ? keyBytes : 0) + elementsBytes(indexes);
   }
   return { bytes, objects };
 }
@@ -457,6 +517,19 @@ export function countTable(tag: string, table: unknown, reader: TableReader | un
   if (tag === 'morx') {
     const chains = (table as { chains?: unknown } | null | undefined)?.chains;
     if (Array.isArray(chains)) for (const chain of chains) bytes += S.stateMachine * ((chain as { subtables?: unknown[] } | null)?.subtables?.length ?? 0);
+  }
+  // GSUB and GPOS: the map of features by tag the font library builds for the script it lays out, its keys from the file.
+  if (tag === 'GSUB' || tag === 'GPOS') {
+    const features = (table as { featureList?: unknown } | null | undefined)?.featureList;
+    if (Array.isArray(features)) {
+      const tags = new Set<string>();
+      for (const record of features) {
+        const name = (record as { tag?: unknown } | null)?.tag;
+        if (typeof name === 'string') tags.add(name);
+      }
+      bytes += structBytes(tags.size, 0);
+      if (tags.size >= S.manyFields) for (const name of tags) bytes += stringBytes(name);
+    }
   }
   charge(reader, bytes, walked.objects);
 }

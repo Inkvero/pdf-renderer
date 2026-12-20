@@ -12,14 +12,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TABLE_SIZES as S } from '../src/font-limits.ts';
 import { FontOwner, FontSession, TableReader } from '../src/font-reader.ts';
 import { FontBook, fingerprint } from '../src/fonts.ts';
-import { clearMemory, render } from '../src/index.ts';
+import { RenderError, clearMemory, render } from '../src/index.ts';
 import type { DocumentNode, FontInput } from '../src/index.ts';
 import { TABLE_CODE, walk } from '../src/table-memory.ts';
 import { manyGlyphsFont } from './support/cff-font.ts';
 import { glyphOf } from './support/font-build.ts';
-import { morxLigature, morxTable, withTable } from './support/font-tables.ts';
+import { morxInsertingReordering, morxLigature, morxTable, withTable } from './support/font-tables.ts';
 import { loadFont } from './support/fixtures.ts';
-import { interWithCmap } from './support/cmap-records.ts';
+import { interWithCmap, interWithVariations } from './support/cmap-records.ts';
 import { interWithSharedLookup, type SharedKind } from './support/shared-lookups.ts';
 
 const INTER = loadFont('Inter-Regular.ttf');
@@ -83,6 +83,24 @@ describe('the four places the font library makes what it holds of a table', () =
     const morx = fontkit.create(Buffer.from(withTable(INTER, 'morx', morxLigature(1, 2, 3)))) as unknown as { morx: object };
     const accessor = findObject(morx.morx, (o) => typeof (o as { getItem?: unknown }).getItem === 'function');
     expect(code((accessor as { getItem: unknown }).getItem)).toBe(TABLE_CODE['UnboundedArrayAccessor.getItem']);
+  });
+
+  it('reads the clock of the render as it walks a table of many objects, not only once it has walked it', () => {
+    const clock: number[] = [];
+    const session = new FontSession(8_000_000, () => {
+      clock.push(clock.length);
+      if (clock.length === 3) throw new Error('time is up');
+    });
+    const owner = new FontOwner();
+    session.adopt(owner, 'Test');
+    const reader = new TableReader(owner, 'GSUB', new Uint8Array(16));
+    // 100,000 objects of one field: the walk stops at the third reading of the clock, before it is done.
+    const table = { items: Array.from({ length: 100_000 }, (_, i) => ({ i })) };
+    const counted = vi.spyOn(TableReader.prototype, 'holdTable');
+    expect(() => session.enter(() => walk(table, undefined, reader))).toThrow('time is up');
+    const walked = counted.mock.calls.reduce((sum, [, steps]) => sum + steps, 0);
+    expect(clock).toEqual([0, 1, 2]);
+    expect(walked).toBeLessThan(10_000);
   });
 
   it('reads the clock of the render for the objects a table makes, as for the numbers read of it', () => {
@@ -251,21 +269,25 @@ describe('the two ways of laying out text', () => {
   };
 
   it('counts what the lookups make the same where the font library lays them out itself', () => {
-    // Each kind of lookup beside one that sets a single glyph: the rest of the font is read differently by the two ways.
-    const kinds: SharedKind[] = ['one', 'single', 'pairs', 'classes'];
+    // Each kind of GPOS lookup beside one that sets a single glyph: the rest of the font (its own GSUB) is read
+    // differently by the two ways. A GSUB lookup takes the place of the font's own GSUB: its whole count is the same.
+    const positions: SharedKind[] = ['one', 'single', 'pairs', 'classes', 'markBase', 'context', 'chain', 'extension'];
+    const substitutions: SharedKind[] = ['multiple', 'alternate'];
     const beside = (counts: number[]): number[] => counts.map((bytes) => bytes - counts[0]!);
-    const copied = kinds.map((kind) => counted(kind, 'abcab cba'));
+    const both = (): [number[], number[]] => [beside(positions.map((kind) => counted(kind, 'abcab cba'))), substitutions.map((kind) => counted(kind, 'abcab cba'))];
+    const copied = both();
     const owner = OTProcessor.prototype as unknown as Record<string, unknown>;
     const applyLookups = owner.applyLookups as (...args: unknown[]) => unknown;
     owner.applyLookups = function (this: unknown, ...args: unknown[]) {
       return applyLookups.apply(this, args);
     };
     try {
-      expect(beside(kinds.map((kind) => counted(kind, 'abcab cba')))).toEqual(beside(copied));
+      expect(both()).toEqual(copied);
     } finally {
       owner.applyLookups = applyLookups;
     }
-    for (const bytes of beside(copied).slice(1)) expect(bytes).toBeGreaterThan(0);
+    // Each kind is read and counted: none counts as the lookup beside which it is taken.
+    for (const [i, bytes] of copied[0].entries()) if (i > 0) expect(bytes, positions[i]).not.toBe(0);
   });
 });
 
@@ -375,5 +397,205 @@ describe('the font library when it is not the code the sizes rest on', () => {
     const aside = await charged(true);
     expect(aside.charge).toBeGreaterThan(pinned.charge);
     expect(aside.sha).toBe(pinned.sha);
+  });
+});
+
+/** The error `work` throws. */
+const errorOf = (work: () => unknown): RenderError => {
+  try {
+    work();
+  } catch (error) {
+    expect(error).toBeInstanceOf(RenderError);
+    return error as RenderError;
+  }
+  throw new Error('expected an error');
+};
+
+/** The bytes each call of `holdTable` charged while `work` ran. */
+const chargesOf = (work: () => unknown): number[] => {
+  const held = vi.spyOn(TableReader.prototype, 'holdTable');
+  try {
+    work();
+    return held.mock.calls.map(([bytes]) => bytes);
+  } finally {
+    held.mockRestore();
+  }
+};
+
+describe('what each kind of part is counted for', () => {
+  it('counts a number that may not be a small integer, of 32 bits or with a fraction, as an object of its own', () => {
+    const type = new r.Struct({ wide: r.uint32, fraction: r.fixed32, narrow: r.uint16 });
+    const of = (bytes: number[]): number => walk(type.decode(new r.DecodeStream(new Uint8Array(bytes))), type as never, undefined).bytes;
+    // 2^31, 1.5 and 1: two numbers V8 keeps as objects.
+    expect(of([0x80, 0, 0, 0, 0, 1, 0x80, 0, 0, 1])).toBe(structOf(3) + 2 * S.heapNumber);
+    // 1, 1 and 1: none.
+    expect(of([0, 0, 0, 1, 0, 1, 0, 0, 0, 1])).toBe(structOf(3));
+  });
+
+  it('counts the shell of an unbounded list (morx) when it is first met', () => {
+    const data = withTable(INTER, 'morx', morxLigature(glyphOf(INTER, 0x61), glyphOf(INTER, 0x7a), 3));
+    const morx = (fontkit.create(Buffer.from(data)) as unknown as { morx: object }).morx;
+    const list = findObject(morx, (o) => typeof (o as { getItem?: unknown }).getItem === 'function')!;
+    expect(walk(list, undefined, undefined).bytes).toBe(S.lazyList);
+  });
+
+  it('counts the state machine of each subtable of a chain of morx', () => {
+    const data = withTable(INTER, 'morx', morxInsertingReordering(glyphOf(INTER, 0x61), glyphOf(INTER, 0x62), glyphOf(INTER, 0x7a), 1));
+    const book = new FontBook([{ family: 'M', weight: 400, style: 'normal', data }], {});
+    const font = book.face('M', 400, false)._font as unknown as { morx: object };
+    const alone = fontkit.create(Buffer.from(data)) as unknown as { morx: object };
+    expect(chargesOf(() => book.session.enter(() => font.morx))).toEqual([walk(alone.morx, undefined, undefined).bytes + 2 * S.stateMachine]);
+  });
+
+  it('counts what the pointers of an item lead to (the variation sequences of a character map)', () => {
+    const book = new FontBook([{ family: 'V', weight: 400, style: 'normal', data: interWithVariations() }], {});
+    const font = book.face('V', 400, false)._font as unknown as { cmap: { tables: { platformID: number; table: { varSelectors: { get(index: number): unknown } } }[] } };
+    const variations = book.session.enter(() => font.cmap.tables.find((record) => record.platformID === 0)!.table);
+    // The item: a struct of three, each pointer to a list of one struct of two read with its count in front.
+    const list = S.array + S.slot * 17 + S.arrayFields + structOf(2);
+    expect(chargesOf(() => book.session.enter(() => variations.varSelectors.get(0)))).toEqual([S.cache + S.slot * 17 + structOf(3) + 2 * list]);
+  });
+
+  it('counts the map of features by tag the font library builds for GSUB and GPOS, its keys taken from the file', () => {
+    const book = new FontBook([{ family: 'Inter', weight: 400, style: 'normal', data: INTER }], {});
+    const font = book.face('Inter', 400, false)._font as unknown as { GSUB: object };
+    const alone = (fontkit.create(Buffer.from(INTER)) as unknown as { GSUB: { featureList: { tag: string }[] } }).GSUB;
+    const tags = new Set(alone.featureList.map((record) => record.tag));
+    expect(tags.size).toBeGreaterThanOrEqual(S.manyFields);
+    let capacity = 4;
+    while (capacity < tags.size + (tags.size >> 1)) capacity *= 2;
+    const map = S.fieldDictionary + S.fieldDictionarySlot * capacity + [...tags].reduce((sum, tag) => sum + ((S.string + tag.length + 7) & ~7), 0);
+    expect(chargesOf(() => book.session.enter(() => font.GSUB))).toEqual([walk(alone, undefined, undefined).bytes + map]);
+  });
+
+  it('counts an item of a lazy list that is none for the slot of the cache it takes', () => {
+    const target = new r.Struct({ a: r.uint16 });
+    const { list, session } = lazyList(new r.Pointer(r.uint16, target), 200);
+    // Item 100 points nowhere: the cache grows to 167 slots all the same.
+    expect(chargesOf(() => session.enter(() => list.get(100)))).toEqual([S.cache + S.slot * 167]);
+    expect(chargesOf(() => session.enter(() => list.get(100)))).toEqual([0]);
+  });
+});
+
+describe('a table that the budget does not hold', () => {
+  /** A session with `room` bytes of its budget left. */
+  const leaving = (session: FontSession, room: number): void => session.enter(() => session.hold(session.left - room));
+
+  it('refuses the font at the table as decoded', () => {
+    const book = new FontBook([{ family: 'Inter', weight: 400, style: 'normal', data: INTER }], {});
+    const font = book.face('Inter', 400, false)._font as unknown as { hhea: object };
+    leaving(book.session, structOf(13) - 1);
+    const error = errorOf(() => book.session.enter(() => font.hhea));
+    expect([error.code, (error.details as { limit?: string }).limit]).toEqual(['LIMIT_EXCEEDED', 'maxFontTables']);
+  });
+
+  it('refuses the font at an item of a lazy list', () => {
+    const { list, session } = lazyList(new r.Struct({ a: r.uint16, b: r.uint16 }), 4);
+    leaving(session, S.cache + S.slot * 17 + structOf(2) - 1);
+    const error = errorOf(() => session.enter(() => list.get(0)));
+    expect([error.code, (error.details as { limit?: string }).limit]).toEqual(['LIMIT_EXCEEDED', 'maxFontTables']);
+  });
+
+  it('refuses the font at the cache of a lazy list, where the item is a number', () => {
+    const { list, session } = lazyList(r.uint8, 2_000);
+    leaving(session, S.cache + S.slot * 167 - 1);
+    const error = errorOf(() => session.enter(() => list.get(100)));
+    expect([error.code, (error.details as { limit?: string }).limit]).toEqual(['LIMIT_EXCEEDED', 'maxFontTables']);
+  });
+});
+
+describe('each function the sizes rest on, when it is not the pinned code', () => {
+  /** Runs `work` with fresh modules of the font library while `method` of `owner` is a function that calls it. */
+  const wrapped = async <T>(owner: Record<string, unknown>, method: string, work: (memory: typeof import('../src/table-memory.ts'), reading: typeof import('../src/font-reader.ts')) => T): Promise<T> => {
+    const own = owner[method] as (...args: unknown[]) => unknown;
+    owner[method] = function (this: unknown, ...args: unknown[]) {
+      return own.apply(this, args);
+    };
+    try {
+      vi.resetModules();
+      return work(await import('../src/table-memory.ts'), await import('../src/font-reader.ts'));
+    } finally {
+      owner[method] = own;
+      vi.resetModules();
+    }
+  };
+
+  for (const method of ['_setup', '_parseFields', 'decode'] as const)
+    it(`counts the tables high once a struct is set up by another \`${method}\``, async () => {
+      const type = new r.Struct({ a: r.uint16 });
+      const aside = await wrapped(r.Struct.prototype as unknown as Record<string, unknown>, method, (memory, reading) => {
+        memory.walk(type.decode(new r.DecodeStream(new Uint8Array(4))), type as never, undefined);
+        return reading.tablesAside();
+      });
+      expect(aside).toBe(true);
+    });
+
+  it('counts the tables high once a versioned struct is decoded by another `decode`', async () => {
+    const type = new r.VersionedStruct(r.uint16, { 1: { a: r.uint16 } });
+    const aside = await wrapped(r.VersionedStruct.prototype as unknown as Record<string, unknown>, 'decode', (memory, reading) => {
+      memory.walk(type.decode(new r.DecodeStream(new Uint8Array([0, 1, 0, 2]))), type as never, undefined);
+      return reading.tablesAside();
+    });
+    expect(aside).toBe(true);
+  });
+
+  it('counts the value of a lazy pointer at every read where its getter is not the pinned one', async () => {
+    const target = new r.Struct({ a: r.uint16, b: r.uint16 });
+    const holder = new r.Struct({ at: r.uint16, value: new r.Pointer(r.uint16, target, { type: 'global', lazy: true }) });
+    const counts = await wrapped(r.Pointer.prototype as unknown as Record<string, unknown>, 'decode', (memory, reading) => {
+      // The getter the pointer gives is wrapped as well.
+      const decode = r.Pointer.prototype.decode as (...args: unknown[]) => unknown;
+      r.Pointer.prototype.decode = function (this: unknown, ...args: unknown[]) {
+        const made = decode.apply(this, args) as { get?: () => unknown } | null;
+        if (made !== null && typeof made === 'object' && typeof made.get === 'function') {
+          const get = made.get;
+          made.get = function (this: unknown) {
+            return get.call(this);
+          };
+        }
+        return made;
+      } as never;
+      try {
+        const session = new reading.FontSession(8_000_000);
+        const owner = new reading.FontOwner();
+        session.adopt(owner, 'Test');
+        const reader = new reading.TableReader(owner, 'GSUB', new Uint8Array([0, 0, 0, 4, 0, 1, 0, 2]));
+        const item = session.enter(() => holder.decode(reader)) as { value: unknown };
+        session.enter(() => memory.walk(item, holder as never, reader));
+        const read = (): number => {
+          const before = owner.charge;
+          session.enter(() => item.value);
+          return owner.charge - before;
+        };
+        return [read(), read()];
+      } finally {
+        r.Pointer.prototype.decode = decode as never;
+      }
+    });
+    expect(counts).toEqual([structOf(2), structOf(2)]);
+  });
+
+  it('counts the tables high once an unbounded list of other code is met', async () => {
+    const data = withTable(INTER, 'morx', morxLigature(glyphOf(INTER, 0x61), glyphOf(INTER, 0x7a), 3));
+    const morx = (fontkit.create(Buffer.from(data)) as unknown as { morx: object }).morx;
+    const first = findObject(morx, (o) => typeof (o as { getItem?: unknown }).getItem === 'function')!;
+    const aside = await wrapped({}, 'none', (memory, reading) => {
+      memory.walk({ first }, undefined, undefined);
+      const other = { _items: [], getItem: (): unknown => undefined };
+      memory.walk({ other }, undefined, undefined);
+      return reading.tablesAside();
+    });
+    expect(aside).toBe(true);
+  });
+
+  it('counts the tables high once a lazy list of other code is met', async () => {
+    const aside = await wrapped({}, 'none', (memory, reading) => {
+      const first = new r.LazyArray(r.uint16, 2).decode(new r.DecodeStream(new Uint8Array(8)));
+      memory.walk({ first }, undefined, undefined);
+      const other = { items: [], base: 0, get: (): unknown => undefined };
+      memory.walk({ other }, undefined, undefined);
+      return reading.tablesAside();
+    });
+    expect(aside).toBe(true);
   });
 });

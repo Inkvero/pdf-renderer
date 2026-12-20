@@ -81,7 +81,11 @@ export const CHARGES: Readonly<{
  *   or more, the hidden ones counted, a dictionary: `fieldDictionary` + `fieldDictionarySlot` × its capacity (a power of
  *   two at least 1.5 times its fields). One that holds lazy pointers is a dictionary however many fields it has:
  *   `accessorDictionary` + `fieldDictionarySlot` × its capacity (at least `accessorDictionaryCapacity`), and
- *   `lazyPointer` each.
+ *   `lazyPointer` each. A number that may not be a small integer (of 32 bits, or with a fraction): `heapNumber` more.
+ * - An object the font library builds itself, its keys from the file (the names of a name table, the features of GSUB
+ *   and GPOS by tag): as a struct with no hidden field; with `manyFields` keys or more, each key a string as well. Its
+ *   keys that are indexes are items: `cache` + `slot` × the capacity of a holey store grown to the last, or a dictionary
+ *   of them once one lands `cacheGap` past it.
  * - A value record of a positioning table (a dictionary): `valueRecord` + `valueRecordField` a field.
  * - An array made by pushing: `array` + `slot` × its capacity, or `emptyArray` with no item; `arrayFields` more when the
  *   decoder hides its fields on it (an array read with its count in front).
