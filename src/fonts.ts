@@ -385,7 +385,7 @@ const keep = (font: Font, bytes: number, kept: ReadonlySet<string>): Kept => {
     const tables = Object.fromEntries(Object.entries(directory.tables).filter(([tag]) => kept.has(tag)));
     (font as unknown as { directory: unknown }).directory = { ...directory, tables };
   }
-  const owner = new FontOwner();
+  const owner = new FontOwner(bytes);
   guardFont(font, owner, meterLayout);
   return { font, properties: Object.getOwnPropertyDescriptors(font) as PropertyDescriptorMap, bytes, owner };
 };

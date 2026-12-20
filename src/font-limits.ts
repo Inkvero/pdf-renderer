@@ -11,14 +11,18 @@ export const CHARGES: Readonly<{
   copyByte: number;
   position: number;
   programNumber: number;
-  glyph: number;
+  glyphCFF: number;
+  glyphSimple: number;
+  glyphOther: number;
   pathCommand: number;
   timesGPOS: number;
   timesGDEF: number;
   timesCFF: number;
   subroutine: number;
-  subroutineMaps: number;
+  subroutineMap: number;
   subroutineKey: number;
+  subroutineMapAsMade: number;
+  subroutineSlot: number;
   setEntry: number;
   fixed: number;
   budget: number;
@@ -33,8 +37,15 @@ export const CHARGES: Readonly<{
   position: 40,
   /** A number read while a glyph program runs. */
   programNumber: 16,
-  /** A glyph object made, and a path command of its path while the path is alive. */
-  glyph: 200,
+  /**
+   * A glyph object made, by kind, with what is added to it later counted when it is made (its metrics, and the box of a
+   * CFF glyph) and the array of its characters; then 16 bytes a character. CFF; TrueType with an outline of its own;
+   * other TrueType (made of parts, or empty).
+   */
+  glyphCFF: 1_304,
+  glyphSimple: 776,
+  glyphOther: 712,
+  /** A path command of a glyph's path while the path is alive. */
   pathCommand: 300,
   /** What numbers and positions of these tables count for more than elsewhere: their structs are larger. */
   timesGPOS: 2.8,
@@ -43,15 +54,18 @@ export const CHARGES: Readonly<{
   /** A subroutine of a font or of one of its font dicts in use: embedding makes an array for each, used or not. */
   subroutine: 300,
   /**
-   * The two maps of the subroutines its program called that a CFF glyph object keeps once its path is made (the subset
-   * reads them), and a subroutine in them.
+   * Each of the two maps of the subroutines its program called that a CFF glyph object keeps once its path is made (the
+   * subset reads them), kept by key, and each key in it.
    */
-  subroutineMaps: 512,
-  subroutineKey: 64,
+  subroutineMap: 256,
+  subroutineKey: 80,
+  /** The same maps where they are not trimmed, as fontkit makes them, and each number up to the highest key in them. */
+  subroutineMapAsMade: 192,
+  subroutineSlot: 16,
   /** A glyph id of a mark set. */
   setEntry: 40,
-  /** What a font holds besides what is counted of its tables: its objects and the directory. */
-  fixed: 1_600_000,
+  /** What a font holds besides what is counted of its tables: its objects and the directory; its bytes come on top. */
+  fixed: 1_048_576,
   /**
    * The memory the fonts of one render may be counted for: `budget` times `maxInputBytes`, and never less than
    * `budgetFloor` bytes, so that a low input limit does not refuse a font every render with a larger limit reads.

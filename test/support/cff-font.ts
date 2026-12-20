@@ -68,17 +68,18 @@ const biasOf = (count: number): number => (count < 1240 ? 107 : count < 33900 ? 
 
 /**
  * A CFF table of `glyphs` drawn glyphs, each a move and then a call of each of `globals` global subroutines; global
- * subroutine `g` calls the local subroutines `g * locals` to `g * locals + locals - 1`, each of which only returns.
+ * subroutine `g` calls the local subroutines `from + (g * locals + s) * apart` for `s` from 0 to `locals - 1`, each of
+ * which only returns.
  */
-const cffTableWithSubroutines = (glyphs: number, globals: number, locals: number): Buffer => {
+const cffTableWithSubroutines = (glyphs: number, globals: number, locals: number, from = 0, apart = 1): Buffer => {
   const header = Buffer.from([1, 0, 4, 4]);
   const names = cffIndex([Buffer.from('Generated', 'latin1')]);
   const strings = cffIndex([]);
-  const all = globals * locals;
+  const all = from + (globals * locals - 1) * apart + 1;
   const globalIndex = cffIndex(
     Array.from({ length: globals }, (_, g) => {
       const code: number[] = [];
-      for (let s = 0; s < locals; s += 1) code.push(...int3(g * locals + s - biasOf(all)), 10);
+      for (let s = 0; s < locals; s += 1) code.push(...int3(from + (g * locals + s) * apart - biasOf(all)), 10);
       code.push(11);
       return Buffer.from(code);
     }),
@@ -241,11 +242,12 @@ export const manyGlyphsFont = (family: string, first: number, glyphs: number, li
 /**
  * A CFF font named `family` with `glyphs` drawn glyphs whose programs call `globals` global subroutines and, through
  * each, `locals` local ones, mapped one to one from the code points `first` to `first + glyphs - 1`: a font for checking
- * that what a glyph object keeps of the subroutines its program called is counted.
+ * that what a glyph object keeps of the subroutines its program called is counted. The local subroutines called are
+ * those from number `from` on, `apart` numbers apart; the ones between are in the font and not called.
  */
-export const subroutinesFont = (family: string, first: number, glyphs: number, globals: number, locals: number): Uint8Array =>
+export const subroutinesFont = (family: string, first: number, glyphs: number, globals: number, locals: number, from = 0, apart = 1): Uint8Array =>
   assemble({
-    'CFF ': cffTableWithSubroutines(glyphs, globals, locals),
+    'CFF ': cffTableWithSubroutines(glyphs, globals, locals, from, apart),
     'OS/2': os2Table(),
     cmap: cmapOneToOne(first, glyphs),
     head: headTable(),

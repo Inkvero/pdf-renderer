@@ -27,9 +27,9 @@ type TextBlock = Extract<Block, { type: 'paragraph' | 'heading' }>;
 /** The CJK Unified Ideographs, all mapped to one glyph by the fonts here. */
 const FIRST = 0x4e00;
 const LAST = 0x9fff;
-/** Lines of the drawn glyph: each code point of a check then makes a glyph object counted, with its path, as 24,216 bytes. */
+/** Lines of the drawn glyph: each code point of a check then makes a glyph object counted, with its path, as 25,320 bytes. */
 const LINES = 78;
-const GLYPH_CHARGE = CHARGES.glyph + 16 + CHARGES.pathCommand * (LINES + 2);
+const GLYPH_CHARGE = CHARGES.glyphCFF + 16 + CHARGES.pathCommand * (LINES + 2);
 /** The memory the fonts of a checker may take with the default `maxInputBytes`. */
 const BUDGET = 256_000_000;
 
@@ -107,7 +107,7 @@ describe('a text checker on a font that maps every code point to one glyph', () 
 
   it('opens its fonts again once its checks have made half of what they may take, and checks on', { timeout: 120_000 }, async () => {
     // 160 checks make more than the fonts may take: past half of it, the fonts are opened again.
-    const each = EACH * (CHARGES.glyph + 16);
+    const each = EACH * (CHARGES.glyphCFF + 16);
     expect(160 * each).toBeGreaterThan(BUDGET);
     for (const rememberFonts of [true, false]) {
       const checker = await createTextChecker({ fonts: wide, rememberFonts });

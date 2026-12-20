@@ -7,8 +7,13 @@
 import { describe, expect, it } from 'vitest';
 import { CAPS, CHARGES } from '../src/font-limits.ts';
 import { FontOwner, FontSession, TableReader } from '../src/font-reader.ts';
+import { FontBook } from '../src/fonts.ts';
 import { RenderError } from '../src/index.ts';
 import { ShapingMeter } from '../src/text/shaping-meter.ts';
+import { withTable } from './support/font-tables.ts';
+import { loadFont } from './support/fixtures.ts';
+
+const INTER = loadFont('Inter-Regular.ttf');
 
 /** A session of a render with `maxInputBytes`, one font adopted, and the times its clock was read. */
 const opened = (maxInputBytes = 8_000_000): { session: FontSession; owner: FontOwner; clock: number[] } => {
@@ -38,8 +43,13 @@ describe('the memory the fonts of a render are counted for', () => {
     expect(new FontSession(10_000_000).budget).toBe(320_000_000);
   });
 
-  it('counts 1,600,000 bytes a font before anything of it is read', () => {
-    expect(new FontOwner().charge).toBe(1_600_000);
+  it('counts 1,048,576 bytes a font and the bytes of its file before anything of it is read', () => {
+    expect(new FontOwner().charge).toBe(1_048_576);
+    expect(new FontOwner(1_000).charge).toBe(1_049_576);
+    // A font with a table of 2,000,000 bytes that nothing reads: its file is counted whole when it is opened.
+    const data = withTable(INTER, 'fpgm', new Uint8Array(2_000_000));
+    const book = new FontBook([{ family: 'Inter', weight: 400, style: 'normal', data }], {});
+    expect(book.session.charge).toBeGreaterThanOrEqual(1_048_576 + data.length);
   });
 
   it('holds exactly the budget, and refuses one byte more with maxFontTables', () => {
@@ -53,6 +63,22 @@ describe('the memory the fonts of a render are counted for', () => {
 
 describe('the reads of a table', () => {
   const table = (length: number): Uint8Array => new Uint8Array(length);
+
+  it('counts a number of GPOS for 45 bytes and a place asked for for 112 bytes, 2.8 times those of other tables', () => {
+    const { session, owner } = opened();
+    for (const [tag, number, place] of [
+      ['GPOS', 45, 112],
+      ['GSUB', 16, 40],
+    ] as const) {
+      const reader = new TableReader(owner, tag, table(16));
+      const before = owner.charge;
+      session.enter(() => reader.readUInt16BE());
+      expect(owner.charge - before).toBe(number);
+      session.enter(() => reader.pos);
+      expect(owner.charge - before).toBe(number + place);
+    }
+    expect(CHARGES.timesGPOS).toBe(2.8);
+  });
 
   it('may read 8 numbers a byte of the table and 4,096 more, and no number more', () => {
     const { session, owner } = opened();

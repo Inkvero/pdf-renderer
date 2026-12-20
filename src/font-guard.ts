@@ -24,6 +24,7 @@ interface Inside extends Font {
   _getBaseGlyph(glyph: number, characters?: number[]): Glyph | null;
   _getGlyphForCharacters(base: Glyph, characters: number[]): Glyph;
   _glyphs: Record<number, Glyph | undefined>;
+  createSubset(): unknown;
   loca?: { offsets: number[] };
   maxp: { numGlyphs: number };
   'CFF '?: CffTable;
@@ -50,7 +51,7 @@ export function guardFont(font: Font, owner: FontOwner, meterLayout: (font: Font
   const kept = font as Inside;
   // fontkit's methods are looked up on its class at each call, as a font object without the guard finds them.
   const library = Object.getPrototypeOf(font) as Inside;
-  for (const method of [library._getTableStream, library._decodeTable, library._getBaseGlyph, library._getGlyphForCharacters, library.layout]) {
+  for (const method of [library._getTableStream, library._decodeTable, library._getBaseGlyph, library._getGlyphForCharacters, library.layout, library.createSubset]) {
     if (typeof method !== 'function') throw new Error('internal error: the font library is not the one this is written for');
   }
   for (const tag of UNGUARDED_MAKERS) {
@@ -113,8 +114,8 @@ export function guardFont(font: Font, owner: FontOwner, meterLayout: (font: Font
     // metrics, by the subset of a CFF font for each glyph it writes): counted while it is alive (`letPathGo`), or, where
     // that cannot be done, as kept with the object.
     const letGo = letPathGo(glyph, found);
-    now.hold(CHARGES.glyph + 16 * (characters?.length ?? 0) + (letGo ? 0 : found * CHARGES.pathCommand));
-    if (kept.directory.tables['CFF ']) holdSubroutines(kept, owner, id);
+    now.hold(glyphCharge(kept, owner, id) + 16 * (characters?.length ?? 0) + (letGo ? 0 : found * CHARGES.pathCommand));
+    if (kept.directory.tables['CFF ']) holdSubroutines(kept, owner, id, letGo);
   };
 
   put('_getBaseGlyph', function (this: Inside, id: number, characters?: number[]): Glyph | null {
@@ -141,6 +142,28 @@ export function guardFont(font: Font, owner: FontOwner, meterLayout: (font: Font
     return glyph;
   });
 
+  // The subset of the font for a document adds each glyph it writes by running its program: what that read is given back
+  // when the glyph is added, as for a path. The bytes it copies of the glyph stay counted.
+  put('createSubset', function (this: Inside) {
+    const subset = library.createSubset.call(this) as { _addGlyph?: unknown };
+    const add = subset._addGlyph;
+    if (typeof add !== 'function') return subset;
+    Object.defineProperty(subset, '_addGlyph', {
+      configurable: true,
+      writable: true,
+      value(this: unknown, ...given: unknown[]): unknown {
+        const now = session();
+        const numbers = now.programNumbers;
+        try {
+          return add.apply(this, given) as unknown;
+        } finally {
+          now.endPrograms(numbers);
+        }
+      },
+    });
+    return subset;
+  });
+
   // Each run is counted from its start: the work of its layout (`ShapingMeter`) on the render that lays it out.
   put('layout', function (this: Font, ...given: Parameters<Font['layout']>) {
     const meter = session().meter;
@@ -162,9 +185,10 @@ export function guardFont(font: Font, owner: FontOwner, meterLayout: (font: Font
 /**
  * Counts the subroutines the glyph may call, once a render: those of the font and those of the font dict of the glyph,
  * which are read here, as a part of the table. Embedding makes an array for each of them, whether it is called or not,
- * and reads nothing for it.
+ * and reads nothing for it. Where the glyph's path is not let go (`letGo` false), its maps of the subroutines called are
+ * not trimmed either, and are counted here as fontkit keeps them, at most: a slot for each subroutine it may call.
  */
-function holdSubroutines(font: Inside, owner: FontOwner, id: number): void {
+function holdSubroutines(font: Inside, owner: FontOwner, id: number, letGo: boolean): void {
   const now = session();
   const reader = owner.readers.get('CFF ');
   const cff = font['CFF '];
@@ -179,11 +203,24 @@ function holdSubroutines(font: Inside, owner: FontOwner, id: number): void {
   } finally {
     reader?.runPrograms(true);
   }
+  if (!letGo) now.hold(2 * CHARGES.subroutineMapAsMade + ((cff.globalSubrIndex?.length ?? 0) + (local?.length ?? 0)) * CHARGES.subroutineSlot);
   for (const list of [cff.globalSubrIndex, local]) {
     if (!list || now.subroutines.has(list)) continue;
     now.subroutines.add(list);
     now.hold(list.length * CHARGES.subroutine);
   }
+}
+
+/** What a glyph object of the font is counted for, by its kind, as `CHARGES` gives it. */
+function glyphCharge(font: Inside, owner: FontOwner, id: number): number {
+  if (font.directory.tables['CFF '] !== undefined) return CHARGES.glyphCFF;
+  const offsets = font.loca?.offsets;
+  const at = offsets?.[id];
+  if (offsets === undefined || at === undefined || at === offsets[id + 1]) return CHARGES.glyphOther;
+  const glyf = bytesOf(font, owner, 'glyf');
+  // The number of contours of the glyph, a signed 16-bit number: below 0, the glyph is made of parts.
+  if (at + 2 > glyf.length) return CHARGES.glyphOther;
+  return ((glyf[at]! << 24) >> 16) + glyf[at + 1]! >= 0 ? CHARGES.glyphSimple : CHARGES.glyphOther;
 }
 
 /** Row 7. */
@@ -248,15 +285,46 @@ const makesPathAsExpected = (glyph: object): boolean => {
   return typeof getter === 'function' && codeOf(getter) === FONTKIT_PATH_CODE['Glyph.path'] && typeof maker === 'function' && PATH_MAKERS.has(codeOf(maker));
 };
 
-/** The subroutines in the maps a CFF glyph object keeps of the calls its program made (`_usedSubrs`, `_usedGsubrs`). */
-const subroutineKeys = (glyph: object): number => {
-  let keys = 0;
-  for (const name of ['_usedSubrs', '_usedGsubrs']) {
+/** The maps a CFF glyph object keeps of the subroutines its program called, by number; the subset reads their keys. */
+const SUBROUTINE_MAPS = ['_usedSubrs', '_usedGsubrs'] as const;
+
+/**
+ * Puts in place of each map of the subroutines the program of a CFF glyph object called, just made, a map of the same
+ * keys, in the same order, kept by key alone: its size follows the number of keys, not the highest of them. Gives what
+ * the maps are counted for: each map, and each key in it.
+ */
+const trimSubroutineMaps = (glyph: object): number => {
+  let bytes = 0;
+  for (const name of SUBROUTINE_MAPS) {
+    if (!Object.hasOwn(glyph, name)) continue;
     const map: unknown = (glyph as Record<string, unknown>)[name];
     if (typeof map !== 'object' || map === null) continue;
-    for (const key in map) if (Object.hasOwn(map, key)) keys += 1;
+    const trimmed: Record<string, true> = {};
+    let keys = 0;
+    for (const key in map) {
+      if (!Object.hasOwn(map, key)) continue;
+      // Read only, never written to again: a property that cannot be changed keeps the map by key.
+      Object.defineProperty(trimmed, key, { value: true, enumerable: true });
+      keys += 1;
+    }
+    (glyph as Record<string, unknown>)[name] = trimmed;
+    bytes += CHARGES.subroutineMap + keys * CHARGES.subroutineKey;
   }
-  return keys;
+  return bytes;
+};
+
+/** What the maps of the subroutines a CFF glyph object keeps are counted for, as `trimSubroutineMaps` gives it. */
+const subroutineMaps = (glyph: object): number => {
+  let bytes = 0;
+  for (const name of SUBROUTINE_MAPS) {
+    if (!Object.hasOwn(glyph, name)) continue;
+    const map: unknown = (glyph as Record<string, unknown>)[name];
+    if (typeof map !== 'object' || map === null) continue;
+    let keys = 0;
+    for (const key in map) if (Object.hasOwn(map, key)) keys += 1;
+    bytes += CHARGES.subroutineMap + keys * CHARGES.subroutineKey;
+  }
+  return bytes;
 };
 
 /**
@@ -276,18 +344,16 @@ function letPathGo(glyph: Glyph, commands: number): boolean {
       // The numbers its program reads are counted as they are read, on top of the path while it is made, and given back
       // with it: they are what the path is made of. Tables read for good on the way are counted for their font, as ever.
       const numbers = now.programNumbers;
-      // What the glyph object keeps of making it stays counted: the maps of the subroutines its program called.
-      const maps = Object.hasOwn(this, '_usedSubrs');
-      const keys = subroutineKeys(this);
+      // What the glyph object keeps of making it stays counted: the maps of the subroutines its program called, trimmed.
+      const maps = subroutineMaps(this);
       try {
         now.hold(bytes);
         return this._getPath();
       } finally {
-        const read = Math.max(0, now.programNumbers - numbers);
-        now.programNumbers -= read;
-        now.giveBack(bytes + read);
-        const kept = (maps || !Object.hasOwn(this, '_usedSubrs') ? 0 : CHARGES.subroutineMaps) + Math.max(0, subroutineKeys(this) - keys) * CHARGES.subroutineKey;
+        now.endPrograms(numbers, bytes);
+        const kept = trimSubroutineMaps(this) - maps;
         if (kept > 0) now.hold(kept);
+        else if (kept < 0) now.giveBack(-kept);
       }
     },
   });

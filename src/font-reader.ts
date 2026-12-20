@@ -13,8 +13,8 @@ const CLOCK_EVERY = 1024;
 
 /** What is known of one parsed font, shared by every render that uses it. */
 export class FontOwner {
-  /** The memory its tables are counted for, in bytes (row 12): a fixed part, and what is read of them. */
-  charge: number = CHARGES.fixed;
+  /** The memory its tables are counted for, in bytes (row 12): a fixed part with the font's bytes, and what is read of them. */
+  charge: number;
   /** Why the font was refused at a bound on reading it, the first time: the reason given again if it is refused again. */
   failed: string | undefined;
   /** Renders and checkers that were given the font. */
@@ -24,6 +24,11 @@ export class FontOwner {
   readonly programs: Map<number, number | string> = new Map();
   /** Takes the font out of the font memory. */
   forget: () => void = () => {};
+
+  /** `bytes`: the size of the font file the font library reads (a WOFF file unpacked), held by its table readers. */
+  constructor(bytes = 0) {
+    this.charge = CHARGES.fixed + bytes;
+  }
 }
 
 /**
@@ -101,6 +106,7 @@ export class FontSession {
     const outer = active;
     // oxlint-disable-next-line no-this-alias -- the module's pointer to the session whose reads count now
     active = this;
+    const numbers = this.programNumbers;
     try {
       // Another render may have read more of a font the two share.
       if (last !== this.#number) {
@@ -115,8 +121,21 @@ export class FontSession {
     } catch (error) {
       throw this.stop ?? error;
     } finally {
+      // The glyph programs that ran in `work` have ended, and what they read was let go with them.
+      this.endPrograms(numbers);
       active = outer;
     }
+  }
+
+  /**
+   * Gives back the numbers glyph programs read since `programNumbers` was `from`, once those programs have ended (what
+   * they read them into is let go with them), and with them `more` bytes held for those programs. What they made that is
+   * kept stays counted, by what counts it.
+   */
+  endPrograms(from: number, more = 0): void {
+    const read = Math.max(0, this.programNumbers - from);
+    this.programNumbers -= read;
+    if (read + more > 0) this.giveBack(read + more);
   }
 
   /** Counts `bytes` held by the render itself. */
