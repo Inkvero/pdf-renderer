@@ -84,13 +84,14 @@ export const CHARGES: Readonly<{
  *   `lazyPointer` each. A number that may not be a small integer (of 32 bits, or with a fraction): `heapNumber` more.
  * - An object the font library builds itself, its keys from the file (the names of a name table, the features of GSUB
  *   and GPOS by tag): as a struct with no hidden field; with `manyFields` keys or more, each key a string as well. Its
- *   keys that are indexes are items: `cache` + `slot` × the capacity of a holey store grown to the last, or a dictionary
- *   of them once one lands `cacheGap` past it.
+ *   keys that are indexes are items, kept as the cache of a lazy list is.
  * - A value record of a positioning table (a dictionary): `valueRecord` + `valueRecordField` a field.
  * - An array made by pushing: `array` + `slot` × its capacity, or `emptyArray` with no item; `arrayFields` more when the
  *   decoder hides its fields on it (an array read with its count in front).
- * - The cache of a lazy list: `cache` + `slot` × its capacity, or, once a store lands far past it, `dictionary` and
- *   `dictionaryEntry` an item.
+ * - The cache of a lazy list, with `cacheMarks` for what is noted of it on the list: `cache` + `slot` × its capacity,
+ *   or, once an item lands `cacheGap` past it, a dictionary: `dictionary` + `fieldDictionarySlot` × its capacity;
+ *   `cacheAgain` more once it is a store again. An item kept under a name that is no index: the name, and `cacheName`
+ *   for each of the first 19 (and once more), then a dictionary of fields.
  * - A string: `string` + its length (twice that when a character is above U+00FF), rounded up to 8.
  */
 export const TABLE_SIZES: Readonly<{
@@ -110,8 +111,11 @@ export const TABLE_SIZES: Readonly<{
   arrayFields: number;
   cache: number;
   cacheGap: number;
+  cacheSmall: number;
+  cacheAgain: number;
+  cacheMarks: number;
+  cacheName: number;
   dictionary: number;
-  dictionaryEntry: number;
   lazyList: number;
   lazyContext: number;
   byteView: number;
@@ -140,8 +144,12 @@ export const TABLE_SIZES: Readonly<{
   cache: 16,
   /** How far past its capacity a store may land and the cache still grows; further, it becomes a dictionary. */
   cacheGap: 1_024,
-  dictionary: 144,
-  dictionaryEntry: 32,
+  /** The capacity up to which a cache stays a store, however few items it holds. */
+  cacheSmall: 500,
+  cacheAgain: 128,
+  cacheMarks: 40,
+  cacheName: 112,
+  dictionary: 48,
   /**
    * A lazy list (restructure's or fontkit's unbounded one) before any item, with the own property that counts its items,
    * and the context object one may make.

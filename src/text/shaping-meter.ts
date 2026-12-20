@@ -213,23 +213,24 @@ export class ShapingMeter {
 
   /** Counts `steps` about to be done (or, where they are known only then, just done), and reads the clock when it is time. */
   add(steps: number): void {
-    // One comparison: with the nearer of the clock and the bound (`#next`), each looked at in `#due`.
-    if ((this.steps += steps) > this.#next) this.#due();
+    // One comparison: with the nearer of the clock and the bound (`#next`), each looked at in `#due`; as everywhere here,
+    // a count that is not a number is past every bound.
+    if (!((this.steps += steps) <= this.#next)) this.#due();
   }
 
   /** Reads the clock without counting a step: for work on the font's tables rather than on the run. */
   tick(steps: number): void {
     this.#clockAt -= steps;
-    if (this.#clockAt < this.#next) this.#next = this.#clockAt;
-    if (this.steps > this.#next) this.#due();
+    if (!(this.#clockAt >= this.#next)) this.#next = this.#clockAt;
+    if (!(this.steps <= this.#next)) this.#due();
   }
 
   /** Before a piece of at most `width` steps whose size the tables give: the bound and the clock, without counting it. */
   ahead(width: number): void {
     const after = this.steps + width;
     if (after <= this.#next) return;
-    if (after > this.mostSteps && this.#enforce) this.refuse(TOO_MUCH);
-    if (after > this.#clockAt) {
+    if (!(after <= this.mostSteps) && this.#enforce) this.refuse(TOO_MUCH);
+    if (!(after <= this.#clockAt)) {
       this.#clockAt = this.steps + CAPS.clockSteps;
       this.session.ticks = -1;
       this.session.attend(this.owner);
@@ -238,8 +239,8 @@ export class ShapingMeter {
   }
 
   #due(): void {
-    if (this.steps > this.mostSteps && this.#enforce) this.refuse(TOO_MUCH);
-    if (this.steps > this.#clockAt) {
+    if (!(this.steps <= this.mostSteps) && this.#enforce) this.refuse(TOO_MUCH);
+    if (!(this.steps <= this.#clockAt)) {
       this.#clockAt = this.steps + CAPS.clockSteps;
       this.session.ticks = -1;
       this.session.attend(this.owner);
@@ -261,13 +262,13 @@ export class ShapingMeter {
   /** Before the run gets `count` glyphs. */
   glyphs(count: number): void {
     most('runGlyphsOverCap', count / this.mostGlyphs);
-    if (count > this.mostGlyphs && this.#enforce) this.refuse('its layout rules make too many glyphs of a text');
+    if (!(count <= this.mostGlyphs) && this.#enforce) this.refuse('its layout rules make too many glyphs of a text');
   }
 
   /** Before a set of marks of `width` glyphs is made. */
   markSet(width: number): void {
     most('markSetWidth', width);
-    if (width > CAPS.markSetWidth && this.#enforce) this.refuse('it has a set of marks that is too large');
+    if (!(width <= CAPS.markSetWidth) && this.#enforce) this.refuse('it has a set of marks that is too large');
     this.add(width);
     this.session.hold(Math.min(width, 65_536) * CHARGES.setEntry);
   }
@@ -276,7 +277,7 @@ export class ShapingMeter {
   markDistance(distance: number): void {
     this.distances += distance;
     most('markDistances', this.distances);
-    if (this.distances > CAPS.markDistances && this.#enforce) this.refuse('its layout rules place marks too far away');
+    if (!(this.distances <= CAPS.markDistances) && this.#enforce) this.refuse('its layout rules place marks too far away');
   }
 
   refuse(reason: string): never {

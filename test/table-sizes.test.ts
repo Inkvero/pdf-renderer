@@ -9,7 +9,7 @@ import { runInNewContext } from 'node:vm';
 import * as r from 'restructure';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TABLE_SIZES as S } from '../src/font-limits.ts';
-import { TableReader } from '../src/font-reader.ts';
+import { FontOwner, TableReader } from '../src/font-reader.ts';
 import { FontBook } from '../src/fonts.ts';
 import { clearMemory } from '../src/index.ts';
 import * as fontkit from 'fontkit';
@@ -52,6 +52,16 @@ const sized = (model: number, held: number, name: string): void => {
   expect(model, `${name}: ${model} for ${held.toFixed(1)} held`).toBeGreaterThanOrEqual(Math.min(held * 0.98, held - 4));
   expect(model, `${name}: ${model} for ${held.toFixed(1)} held`).toBeLessThanOrEqual(Math.max(held * 1.3, held + 8));
 };
+
+/** An item of one small number, at the same place whatever its index. */
+class Place {
+  size(): number {
+    return 0;
+  }
+  decode(): number {
+    return 1;
+  }
+}
 
 const bytes = (length: number): InstanceType<typeof r.DecodeStream> => new r.DecodeStream(new Uint8Array(length));
 
@@ -153,13 +163,18 @@ describe('the sizes what a table holds is counted by', () => {
       [64, 3, 256],
       [1_000, 3, 256],
       [100, 2_000, 256],
+      // Starting far up, and close enough together to be kept as a store all the same.
+      [120, 1, 1_100],
+      [86, 1, 1_100],
+      [2_800, 1, 20_000],
+      [5_500, 1, 60_000],
     ] as const) {
       const make = (): object => {
         const made: Record<number, number> = {};
         for (let i = 0; i < count; i += 1) made[from + i * step] = i;
         return made;
       };
-      sized(walk(make(), undefined, undefined).bytes, measured(make, FEWER), `object of ${count} items ${step} apart from ${from}`);
+      sized(walk(make(), undefined, undefined).bytes, measured(make, count > 2_000 ? 100 : FEWER), `object of ${count} items ${step} apart from ${from}`);
     }
   }, LONG);
 
@@ -232,7 +247,7 @@ describe('the sizes what a table holds is counted by', () => {
     const list = new r.LazyArray(r.uint16, r.uint16).decode(table);
     sized(walk({ list }, undefined, undefined).bytes - (S.struct + S.structFields + S.slot * 3), shell, 'lazy list');
     // A store into a new array: the slots it grows to, and the array the shell already counts.
-    const store = (at: number): number => S.array - S.cache + (at < S.cacheGap ? S.cache + S.slot * (Math.floor(1.5 * (at + 1)) + 16) : S.dictionary);
+    const store = (at: number): number => S.array - S.cache + (at < S.cacheGap ? S.cache + S.slot * (Math.floor(1.5 * (at + 1)) + 16) : S.dictionary + S.fieldDictionarySlot * 4);
     for (const at of [0, 1_000, 1_023, 1_500]) {
       sized(
         store(at),
@@ -245,6 +260,45 @@ describe('the sizes what a table holds is counted by', () => {
       );
     }
   });
+
+  it('counts the cache of a lazy list as the engine holds it, whichever of its items are asked for, and in which order', () => {
+    const up = (from: number, count: number, step = 1): number[] => Array.from({ length: count }, (_, i) => from + i * step);
+    const { NaN: none } = Number;
+    const list = new r.LazyArray(new Place(), 1_000_000);
+    const rows: [name: string, asked: (copy: number) => readonly number[], upper: boolean][] = [
+      ...[1, 10, 22, 43, 60, 85, 86, 87, 120, 400].map((count): [string, () => readonly number[], boolean] => [`${count} from 1,100 up`, () => up(1_100, count), true]),
+      ...[86, 120, 400].map((count): [string, () => readonly number[], boolean] => [`${count} from 1,100 up, the last first`, () => up(1_100, count).reverse(), true]),
+      ['86 of every 7th from 3,000 up', () => up(3_000, 86, 7), true],
+      ['400 of every 7th from 3,000 up', () => up(3_000, 400, 7), true],
+      ['2,800 from 20,000 up', () => up(20_000, 2_800), true],
+      ['100, then 1 and 20 from 1,500 up', () => [...up(0, 100), 1_500], true],
+      ['100, then 20 from 1,500 up', () => [...up(0, 100), ...up(1_500, 20)], true],
+      // Kept either way, by the age of the list: counted as the larger.
+      ['600 of every 20th', () => up(0, 600, 20), false],
+      ['400 of every 12th', () => up(0, 400, 12), false],
+      ['10 of every 1,000th', () => up(999, 10, 1_000), false],
+      ['an index that is none', () => [none], false],
+      ['30 between two items', (copy) => up(40 * copy + 0.5, 30), true],
+      ['5 between two items', (copy) => up(40 * copy + 0.5, 5), true],
+    ];
+    for (const [name, asked, upper] of rows) {
+      const owner = new FontOwner();
+      const reader = new TableReader(owner, 'GSUB', new Uint8Array(64));
+      const make = (copy: number): unknown => {
+        const met = list.decode(reader);
+        walk({ met }, undefined, reader);
+        for (const index of asked(copy)) met.get(index);
+        return met;
+      };
+      const before = owner.charge;
+      make(0);
+      const model = owner.charge - before + S.lazyList;
+      const count = asked(0).length;
+      const held = measured(make, count > 1_000 ? 60 : count > 100 ? 500 : FEWER);
+      if (upper) sized(model, held, name);
+      else expect(model, `${name}: ${model} for ${held.toFixed(1)} held`).toBeGreaterThanOrEqual(Math.min(held * 0.98, held - 4));
+    }
+  }, LONG);
 
   it('counts a string read from a table as the engine holds it', () => {
     const latin = (length: number) => (copy: number) => Buffer.from(Array.from({ length }, (_, i) => 0x41 + ((copy + i) % 26))).toString('latin1');

@@ -10,7 +10,7 @@ import { OTProcessor } from 'fontkit/shapers/DefaultShaper';
 import * as r from 'restructure';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TABLE_SIZES as S } from '../src/font-limits.ts';
-import { FontOwner, FontSession, TableReader } from '../src/font-reader.ts';
+import { FontOwner, FontSession, TableReader, session as outside } from '../src/font-reader.ts';
 import { FontBook, fingerprint } from '../src/fonts.ts';
 import { RenderError, clearMemory, render } from '../src/index.ts';
 import type { DocumentNode, FontInput } from '../src/index.ts';
@@ -36,6 +36,15 @@ const pushed = (n: number): number => {
   return S.array + S.slot * capacity;
 };
 const structOf = (fields: number): number => S.struct + (fields > 0 ? S.structFields + S.slot * (fields + 2) : 0);
+
+/** What the first item of a list is counted for besides the slots of its cache. */
+const FIRST = S.cacheMarks + S.cache;
+/** What V8 holds for a cache of `n` items kept by index in a dictionary, with the place that says so on the list. */
+const dictionaryOf = (n: number): number => {
+  let capacity = 4;
+  while (capacity < n + (n >> 1)) capacity *= 2;
+  return S.dictionary + S.fieldDictionarySlot * capacity;
+};
 
 /** A reader of `bytes`, for a font owner of its own, inside a session of its own. */
 const readerOf = (bytes: Uint8Array, tag = 'GSUB'): { reader: TableReader; owner: FontOwner; session: FontSession } => {
@@ -118,7 +127,7 @@ describe('the four places the font library makes what it holds of a table', () =
   it('counts an item of a lazy list the first time it is decoded, with the slots its cache grows by, and never again', () => {
     const { list, charged } = lazyList(r.uint16, 3000);
     list.get(0);
-    expect(charged()).toBe(S.cache + S.slot * 17);
+    expect(charged()).toBe(FIRST + S.slot * 17);
     list.get(0);
     expect(charged()).toBe(0);
     list.get(10);
@@ -128,23 +137,63 @@ describe('the four places the font library makes what it holds of a table', () =
     expect(charged()).toBe(S.slot * (1517 - 17));
     list.get(1023);
     expect(charged()).toBe(0);
+    // Nearly empty as it grows: as a store that grows only once an item lands past it.
+    const apart = lazyList(r.uint16, 10_000);
+    for (let i = 999; i < 10_000; i += 1_000) apart.list.get(i);
+    expect(apart.charged()).toBe(FIRST + S.slot * 10_516);
+    // A list filled from its start: grown once an item lands past it, and no sooner.
+    const full = lazyList(r.uint16, 3000);
+    full.list.toArray();
+    expect(full.charged()).toBe(FIRST + S.slot * 4_433);
     // A fresh list first asked at 1,000 and at 1,023.
     const other = lazyList(r.uint16, 3000);
     other.list.get(1000);
-    expect(other.charged()).toBe(S.cache + S.slot * 1517);
+    expect(other.charged()).toBe(FIRST + S.slot * 1517);
     // Far past its capacity: a dictionary, then an entry an item.
     const far = lazyList(r.uint16, 3000);
     far.list.get(1500);
-    expect(far.charged()).toBe(S.dictionary);
+    expect(far.charged()).toBe(S.cacheMarks + dictionaryOf(1));
     far.list.get(1600);
-    expect(far.charged()).toBe(S.dictionaryEntry);
+    expect(far.charged()).toBe(0);
+    for (const at of [1700, 1800]) far.list.get(at);
+    expect(far.charged()).toBe(dictionaryOf(4) - dictionaryOf(1));
+  });
+
+  it('counts the cache of a lazy list by what it becomes: a store, a dictionary, and a store again', () => {
+    const { list, charged } = lazyList(r.uint16, 3_000);
+    const ask = (from: number, to = from): number => {
+      for (let i = from; i <= to; i += 1) list.get(i);
+      return charged();
+    };
+    expect(ask(0, 99)).toBe(FIRST + S.slot * 140);
+    // Past the gap: a dictionary of 101, of which what the store was counted for is held already.
+    expect(ask(1_500)).toBe(dictionaryOf(101) - S.cache - S.slot * 140);
+    // One more, and the dictionary would save less than half of a store.
+    expect(ask(1_501)).toBe(S.cache + S.slot * 1_502 + S.cacheAgain - dictionaryOf(101));
+    expect(ask(200)).toBe(0);
+    expect(ask(1_502)).toBe(S.slot * (2_270 - 1_502));
+    // The gap itself.
+    const gap = lazyList(r.uint16, 3_000);
+    gap.list.get(S.cacheGap);
+    expect(gap.charged()).toBe(S.cacheMarks + dictionaryOf(1));
+  });
+
+  it('counts a lazy list nearly empty for a while as grown at the highest of its items, once it may have been made anew', () => {
+    const { list, charged } = lazyList(r.uint16, 3_000);
+    for (const i of [0, 400]) list.get(i);
+    for (let i = 1; i < 70; i += 1) list.get(i);
+    expect(charged()).toBe(FIRST + S.slot * 617);
+    list.get(1_517);
+    expect(charged()).toBe(S.slot * (2_293 - 617));
+    list.get(1_600);
+    expect(charged()).toBe(S.slot * (2_417 - 2_293));
   });
 
   it('counts each item by the type that made it, and the items `toArray` decodes as `get` does', () => {
     const pair = new r.Struct({ first: r.uint16, second: r.uint16 });
     const { list, charged } = lazyList(pair, 10);
     list.toArray();
-    expect(charged()).toBe(S.cache + S.slot * 17 + 10 * structOf(2));
+    expect(charged()).toBe(FIRST + S.slot * 17 + 10 * structOf(2));
     list.toArray();
     expect(charged()).toBe(0);
   });
@@ -189,7 +238,7 @@ describe('the four places the font library makes what it holds of a table', () =
     const held = vi.spyOn(TableReader.prototype, 'holdTable');
     book.session.enter(() => list.getItem(0));
     const first = held.mock.calls.reduce((sum, [bytes]) => sum + bytes, 0);
-    expect(first).toBeGreaterThanOrEqual(S.cache + S.slot * 17);
+    expect(first).toBeGreaterThanOrEqual(FIRST + S.slot * 17);
     held.mockClear();
     book.session.enter(() => list.getItem(0));
     expect(held).not.toHaveBeenCalled();
@@ -220,7 +269,7 @@ describe('the four places the font library makes what it holds of a table', () =
     const item = session.enter(() => list.get(0)) as { value: unknown };
     // The item, a dictionary for the accessor on it, and its pointer left unread.
     const withPointer = S.accessorDictionary + S.fieldDictionarySlot * S.accessorDictionaryCapacity + S.lazyPointer;
-    expect(held.mock.calls.map(([bytes]) => bytes)).toEqual([S.cache + S.slot * 17 + withPointer]);
+    expect(held.mock.calls.map(([bytes]) => bytes)).toEqual([FIRST + S.slot * 17 + withPointer]);
     held.mockClear();
     session.enter(() => item.value);
     expect(held.mock.calls.map(([bytes]) => bytes)).toEqual([structOf(2)]);
@@ -453,7 +502,7 @@ describe('what each kind of part is counted for', () => {
     const variations = book.session.enter(() => font.cmap.tables.find((record) => record.platformID === 0)!.table);
     // The item: a struct of three, each pointer to a list of one struct of two read with its count in front.
     const list = S.array + S.slot * 17 + S.arrayFields + structOf(2);
-    expect(chargesOf(() => book.session.enter(() => variations.varSelectors.get(0)))).toEqual([S.cache + S.slot * 17 + structOf(3) + 2 * list]);
+    expect(chargesOf(() => book.session.enter(() => variations.varSelectors.get(0)))).toEqual([FIRST + S.slot * 17 + structOf(3) + 2 * list]);
   });
 
   it('counts the map of features by tag the font library builds for GSUB and GPOS, its keys taken from the file', () => {
@@ -472,8 +521,247 @@ describe('what each kind of part is counted for', () => {
     const target = new r.Struct({ a: r.uint16 });
     const { list, session } = lazyList(new r.Pointer(r.uint16, target), 200);
     // Item 100 points nowhere: the cache grows to 167 slots all the same.
-    expect(chargesOf(() => session.enter(() => list.get(100)))).toEqual([S.cache + S.slot * 167]);
+    expect(chargesOf(() => session.enter(() => list.get(100)))).toEqual([FIRST + S.slot * 167]);
     expect(chargesOf(() => session.enter(() => list.get(100)))).toEqual([0]);
+  });
+});
+
+/** An unbounded list (morx) of `type` over `bytes`, met by a walk, as `lazyList` is. */
+const unboundedList = (type: unknown, bytes = new Uint8Array(20_000)): { list: { get(index: number): unknown }; charged: () => number; session: FontSession } => {
+  const morx = (fontkit.create(Buffer.from(withTable(INTER, 'morx', morxLigature(1, 2, 3)))) as unknown as { morx: object }).morx;
+  const Accessor = findObject(morx, (o) => typeof (o as { getItem?: unknown }).getItem === 'function')!.constructor as new (type: unknown, stream: unknown) => { getItem(index: number): unknown };
+  const { reader, owner, session } = readerOf(bytes, 'morx');
+  const list = new Accessor(type, reader);
+  session.enter(() => walk({ list }, undefined, reader));
+  let before = owner.charge;
+  return {
+    list: { get: (index) => list.getItem(index) },
+    session,
+    charged: () => {
+      const now = owner.charge - before;
+      before = owner.charge;
+      return now;
+    },
+  };
+};
+
+describe('an index asked of a list', () => {
+  const lists = { lazy: (type: unknown) => lazyList(type, 2_501, new Uint8Array(20_000)), unbounded: unboundedList };
+  const pair = new r.Struct({ first: r.uint16, second: r.uint16 });
+
+  for (const kind of ['lazy', 'unbounded'] as const) {
+    const a = kind === 'lazy' ? 'a lazy' : 'an unbounded';
+    it(`counts what ${a} list keeps for an index that is none, once, and goes on counting`, () => {
+      for (const none of [undefined, Number.NaN]) {
+        const { list, charged, session } = lists[kind](pair);
+        const item = session.enter(() => list.get(none as number));
+        const first = charged();
+        // The list keeps the item by that name: the item and its place are counted.
+        expect(item).toEqual({ first: 0, second: 0 });
+        expect(first).toBeGreaterThan(structOf(2));
+        expect(first).toBeLessThan(structOf(2) + 400);
+        expect(Number.isFinite(session.charge)).toBe(true);
+        expect(session.enter(() => list.get(none as number))).toBe(item);
+        expect(charged()).toBe(0);
+        expect(Number.isFinite(session.left)).toBe(true);
+        session.enter(() => list.get(0));
+        expect(charged()).toBe(S.cache + S.slot * 17 + structOf(2));
+        const error = errorOf(() => session.enter(() => session.hold(session.budget)));
+        expect(error.code).toBe('LIMIT_EXCEEDED');
+      }
+    });
+
+    it(`counts what ${a} list keeps for an index between two items`, () => {
+      const { list, charged, session } = lists[kind](r.uint16);
+      session.enter(() => list.get(10));
+      charged();
+      session.enter(() => list.get(1.5));
+      const first = charged();
+      expect(first).toBeGreaterThan(100);
+      session.enter(() => list.get(1.5));
+      expect(charged()).toBe(0);
+      for (let i = 2; i < 100; i += 1) session.enter(() => list.get(i + 0.5));
+      // Each by a name of its own.
+      expect(charged()).toBeGreaterThan(98 * 60);
+      expect(session.enter(() => list.get(10))).toBe(0);
+      expect(charged()).toBe(0);
+    });
+
+    it(`counts an index given as text as the number it is, for ${a} list`, () => {
+      const { list, charged, session } = lists[kind](r.uint16);
+      session.enter(() => list.get('5' as unknown as number));
+      expect(charged()).toBe(FIRST + S.slot * 25);
+    });
+
+    it(`counts an item of ${a} list that is none for the slot of the cache it takes, once`, () => {
+      const { list, charged, session } = lists[kind](new r.Pointer(r.uint16, pair));
+      expect(session.enter(() => list.get(1_100))).toBeNull();
+      expect(charged()).toBe(S.cacheMarks + dictionaryOf(1));
+      for (let i = 1_101; i < 1_110; i += 1) session.enter(() => list.get(i));
+      const ten = dictionaryOf(10) - dictionaryOf(1);
+      expect(charged()).toBe(ten);
+      for (let i = 1_100; i < 1_110; i += 1) session.enter(() => list.get(i));
+      expect(charged()).toBe(0);
+    });
+  }
+
+  it('counts an item of no size that an unbounded list keeps under a number that is no index by its name', () => {
+    const { list, charged, session } = lists.unbounded({ size: () => 0, decode: () => 1 });
+    session.enter(() => list.get(0));
+    charged();
+    for (const number of [-1, 0xffffffff]) {
+      session.enter(() => list.get(number));
+      expect(charged()).toBeGreaterThanOrEqual(S.cacheName + S.string);
+      expect(charged()).toBe(0);
+    }
+    // The cache stays the small store it is.
+    session.enter(() => list.get(17));
+    expect(charged()).toBe(S.slot * (43 - 17));
+  });
+
+  it('counts nothing for an index outside a lazy list, and the items asked for after it as without it', () => {
+    const asked = (outside: number[]): number[] => {
+      const { list, charged, session } = lists.lazy(r.uint16);
+      for (const index of outside) {
+        expect(session.enter(() => list.get(index))).toBeUndefined();
+        expect(charged()).toBe(0);
+      }
+      return [999, 2_500, 2_400].map((index) => {
+        session.enter(() => list.get(index));
+        return charged();
+      });
+    };
+    const alone = asked([]);
+    expect(alone.slice(0, 2)).toEqual([FIRST + S.slot * 1_516, S.slot * (3_767 - 1_516)]);
+    expect(asked([2_501, 5_000, 60_000, -1, Infinity, -Infinity])).toEqual(alone);
+  });
+});
+
+describe('the lists of a font read in a render', () => {
+  /** Inter with one substitution of single glyphs by a list of `items` glyphs; `at`: the index in it for each letter. */
+  const naming = (items: number, at: Readonly<Record<string, number>>): Uint8Array => {
+    const u16 = (...values: number[]): number[] => values.flatMap((n) => [(n >> 8) & 255, n & 255]);
+    const tag = (text: string): number[] => [...text].map((c) => c.charCodeAt(0));
+    const glyph = (c: string): number => glyphOf(INTER, c.charCodeAt(0));
+    const ranges = Object.entries(at)
+      .map(([c, index]) => [glyph(c), glyph(c), index])
+      .sort((a, b) => a[0]! - b[0]!);
+    const scripts = [...u16(2), ...tag('DFLT'), ...u16(14), ...tag('latn'), ...u16(14), ...u16(4, 0, 0, 0xffff, 1, 0)];
+    const features = [...u16(1), ...tag('ccmp'), ...u16(8, 0, 1, 0)];
+    const lookups = u16(1, 4, 1, 0, 1, 8, 2, 6 + 2 * items, items, ...Array.from({ length: items }, () => glyph('a')), 2, ranges.length, ...ranges.flat());
+    const head = u16(1, 0, 10, 10 + scripts.length, 10 + scripts.length + features.length);
+    return withTable(INTER, 'GSUB', new Uint8Array([...head, ...scripts, ...features, ...lookups]));
+  };
+  /** The bytes of each count of a whole render of `text`. */
+  const rendered = async (data: FontInput['data'], text: string): Promise<number[]> => {
+    const held = vi.spyOn(TableReader.prototype, 'holdTable');
+    const { sha256 } = await render(documentOf('N', text), { fonts: [{ family: 'N', weight: 400, style: 'normal', data }] });
+    expect(sha256).toMatch(/^[0-9a-f]{64}$/);
+    return held.mock.calls.map(([counted]) => counted);
+  };
+
+  it('are counted by numbers, each part', async () => {
+    const counts = await rendered(naming(1, { x: 5 }), 'ax');
+    expect(counts.length).toBeGreaterThan(5);
+    expect(counts.filter((bytes) => !(bytes >= 0))).toEqual([]);
+  });
+
+  it('are counted in full for each item in them', async () => {
+    const counts = await rendered(naming(2_501, { x: 5_000, b: 999, c: 2_500 }), 'xbc');
+    expect(counts).toContain(FIRST + S.slot * 1_516);
+    expect(counts).toContain(S.slot * (3_767 - 1_516));
+  });
+});
+
+describe('a count that is not a number', () => {
+  const refused = (work: (session: FontSession, reader: TableReader) => void): void => {
+    const { reader, session } = readerOf(new Uint8Array(64));
+    const error = errorOf(() => session.enter(() => work(session, reader)));
+    expect([error.code, (error.details as { limit?: string }).limit]).toEqual(['LIMIT_EXCEEDED', 'maxFontTables']);
+  };
+
+  it('refuses the render, whatever it is a count of', () => {
+    refused((session) => session.hold(Number.NaN));
+    refused((session) => session.tick(Number.NaN));
+    refused((_, reader) => reader.holdTable(Number.NaN, 1));
+    refused((_, reader) => reader.holdTable(1, Number.NaN));
+    refused((session) => session.hold(undefined as unknown as number));
+  });
+
+  it('refuses the render at the next thing counted, where it was set or given back', () => {
+    const nexts = [
+      (session: FontSession) => session.hold(1),
+      (_: FontSession, reader: TableReader) => reader.holdTable(1, 1),
+      (_: FontSession, reader: TableReader) => reader.readUInt8(),
+      (_: FontSession, reader: TableReader) => reader.readBuffer(4),
+    ];
+    for (const next of nexts) {
+      refused((session, reader) => {
+        session.hold(100);
+        session.giveBack(Number.NaN);
+        next(session, reader);
+      });
+    }
+    refused((session, reader) => {
+      session.ticks = Number.NaN;
+      reader.readUInt8();
+    });
+  });
+
+  it('reads the clock and goes on from there where nothing is refused, as a measuring host has it', () => {
+    const host = globalThis as { __fontCounts?: unknown };
+    const clock: number[] = [];
+    const session = new FontSession(8_000_000, () => void clock.push(clock.length));
+    host.__fontCounts = {};
+    try {
+      session.enter(() => session.tick(Number.NaN));
+      expect(clock).toEqual([0]);
+      session.enter(() => session.tick(1));
+      expect(clock).toEqual([0]);
+    } finally {
+      delete host.__fontCounts;
+    }
+  });
+
+  it('refuses the render that comes after, where the count of the font is none', () => {
+    const { owner, session } = readerOf(new Uint8Array(64));
+    owner.charge = Number.NaN;
+    expect(errorOf(() => session.enter(() => undefined)).code).toBe('LIMIT_EXCEEDED');
+  });
+
+  it('refuses the text laid out, where it is a count of steps', () => {
+    for (const count of ['add', 'ahead', 'glyphs', 'markSet', 'markDistance'] as const) {
+      const { owner, session } = readerOf(new Uint8Array(64));
+      const error = errorOf(() =>
+        session.enter(() => {
+          session.meter.begin(owner, 10, 0);
+          session.meter[count](Number.NaN);
+        }),
+      );
+      expect(error.code, count).toBe('DOCUMENT_INVALID');
+    }
+    // The clock is read, and goes on from there.
+    const clock: number[] = [];
+    const session = new FontSession(8_000_000, () => void clock.push(clock.length));
+    const owner = new FontOwner();
+    session.adopt(owner, 'Test');
+    session.enter(() => {
+      session.meter.begin(owner, 10, 0);
+      session.meter.tick(Number.NaN);
+      expect(clock).toEqual([0]);
+      session.meter.add(1);
+      expect(clock).toEqual([0]);
+    });
+  });
+
+  it('leaves what is read outside a render going on after the one read it stops', () => {
+    const reader = new TableReader(new FontOwner(), 'GSUB', new Uint8Array(64));
+    expect(() => reader.holdTable(Number.NaN, 1)).toThrow(RenderError);
+    expect(() => reader.holdTable(1, Number.NaN)).toThrow(RenderError);
+    expect(() => outside().hold(Number.NaN)).toThrow(RenderError);
+    outside().hold(5);
+    outside().giveBack(5);
+    expect(reader.readUInt8()).toBe(0);
   });
 });
 
@@ -491,14 +779,14 @@ describe('a table that the budget does not hold', () => {
 
   it('refuses the font at an item of a lazy list', () => {
     const { list, session } = lazyList(new r.Struct({ a: r.uint16, b: r.uint16 }), 4);
-    leaving(session, S.cache + S.slot * 17 + structOf(2) - 1);
+    leaving(session, FIRST + S.slot * 17 + structOf(2) - 1);
     const error = errorOf(() => session.enter(() => list.get(0)));
     expect([error.code, (error.details as { limit?: string }).limit]).toEqual(['LIMIT_EXCEEDED', 'maxFontTables']);
   });
 
   it('refuses the font at the cache of a lazy list, where the item is a number', () => {
     const { list, session } = lazyList(r.uint8, 2_000);
-    leaving(session, S.cache + S.slot * 167 - 1);
+    leaving(session, FIRST + S.slot * 167 - 1);
     const error = errorOf(() => session.enter(() => list.get(100)));
     expect([error.code, (error.details as { limit?: string }).limit]).toEqual(['LIMIT_EXCEEDED', 'maxFontTables']);
   });

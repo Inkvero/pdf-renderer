@@ -22,9 +22,9 @@ import { fingerprint } from './fonts.ts';
 /**
  * The fingerprint (`fingerprint` in `fonts.ts`) of each function of restructure 3.0.2 and fontkit 3.0.0 whose behaviour
  * the sizes rest on: how a lazy list and an unbounded list keep their items, how a lazy pointer keeps its value, and how
- * a struct is set up and filled (its hidden fields). Each is checked once a process, where a size first rests on it. One that is not this
- * code makes the tables be counted high from then on, never low (`standAside`): every number and position read of a
- * table counted as well, and every item asked for counted each time.
+ * a struct is set up and filled (its hidden fields). Each is checked once a process, where a size first rests on it. One
+ * that is not this code makes the tables be counted high from then on, never low (`standAside`): every number and
+ * position read of a table counted as well, and every item asked for counted each time.
  * @internal
  */
 export const TABLE_CODE: Readonly<Record<string, string>> = Object.freeze({
@@ -51,24 +51,35 @@ const isPinned = (name: string, fn: unknown): boolean => {
 
 /** The class name of a restructure or fontkit type object. */
 type Type = { constructor: { name: string }; fields?: Record<string, unknown>; process?: unknown; type?: unknown; versions?: Record<string, unknown>; options?: { lazy?: boolean } } | null | undefined;
-interface LazyList {
+interface LazyList extends Cache {
   items: unknown[];
   type: Type;
   ctx: unknown;
   stream: unknown;
   get(index: number): unknown;
-  [CAPACITY]?: number;
 }
-interface UnboundedList {
+interface UnboundedList extends Cache {
   _items: unknown[];
   type: Type;
   stream: unknown;
   getItem(index: number): unknown;
-  [CAPACITY]?: number;
 }
 
-/** The model's capacity of the cache of a list (−1: a dictionary). */
+/** The slots the cache of a list is counted for; while it is a dictionary, −1 − the slots counted before it became one. */
 const CAPACITY: unique symbol = Symbol('capacity');
+/** The items the cache holds by index, and those it holds by another name. */
+const COUNT: unique symbol = Symbol('count');
+const NAMED: unique symbol = Symbol('named');
+/** While the cache is a dictionary, or V8 may have made it one: its highest index (−1 − it once it may be a store again). */
+const REACH: unique symbol = Symbol('reach');
+
+/** What the model knows of the cache of a list. */
+interface Cache {
+  [CAPACITY]?: number;
+  [COUNT]?: number;
+  [NAMED]?: number;
+  [REACH]?: number;
+}
 
 /** How the objects one struct type makes are sized: bytes, the keys holding more than numbers with their types, the keys of numbers that may not be small integers, and the keys of lazy pointers. */
 interface Plan {
@@ -79,12 +90,11 @@ interface Plan {
   lazy: string[];
 }
 
-/** A dictionary of `entries` entries, of fields or of items: a power of two at least 1.5 times as many slots. */
-function dictionaryBytes(entries: number): number {
-  let capacity = 4;
-  while (capacity < entries + (entries >> 1)) capacity *= 2;
-  return S.fieldDictionary + S.fieldDictionarySlot * capacity;
-}
+/** The slots of a dictionary of `entries` entries: a power of two at least 1.5 times as many. */
+const dictionarySlots = (entries: number): number => (entries < 3 ? 4 : 2 ** (32 - Math.clz32(entries + (entries >> 1) - 1)));
+
+/** A dictionary of `entries` fields. */
+const dictionaryBytes = (entries: number): number => S.fieldDictionary + S.fieldDictionarySlot * dictionarySlots(entries);
 
 /**
  * What V8 holds for an object of `fields` fields and `hidden` more the decoder hides on it (4 on a struct, 2 on a CFF
@@ -214,35 +224,85 @@ function arrayBytes(n: number): number {
   return S.array + S.slot * capacity;
 }
 
-/**
- * What V8 holds for the items of an object stored at the indexes given, ascending (keys that are numbers, as the font
- * library's name table has them): a holey store grown as each one lands past it, or a dictionary once one lands far past.
- */
-function elementsBytes(indexes: readonly number[]): number {
-  if (indexes.length === 0) return 0;
-  let capacity = 0;
-  for (const index of indexes) {
-    if (index - capacity >= S.cacheGap) return dictionaryBytes(indexes.length);
-    if (index >= capacity) capacity = Math.floor(1.5 * (index + 1)) + 16;
-  }
-  return S.cache + S.slot * capacity;
-}
-
 /** A key that names an item of an object, not a field: an index. */
 const INDEX = /^(?:0|[1-9]\d{0,9})$/;
 
-/** What the cache of a list grows by when an item is first stored at `index` (V8's growth of a holey array). */
-function grow(list: { [CAPACITY]?: number }, index: number): number {
-  const capacity = list[CAPACITY] ?? 0;
-  if (capacity < 0) return S.dictionaryEntry;
-  if (index < capacity) return 0;
+/** A holey store of `capacity` slots, and a dictionary of `entries` items. */
+const storeBytes = (capacity: number): number => (capacity === 0 ? 0 : S.cache + S.slot * capacity);
+const itemsBytes = (entries: number): number => S.dictionary + S.fieldDictionarySlot * dictionarySlots(entries);
+/** The slots V8 makes when an item lands at `index`, past the store. */
+const grown = (index: number): number => Math.floor(1.5 * (index + 1)) + 16;
+
+/**
+ * What the cache of a list grows by when an item is first stored at `index`, as V8 keeps arrays: a holey store, grown to
+ * half again past the item; a dictionary once an item lands `cacheGap` past the store; and a store again once the
+ * dictionary would save less than half of it. A large store that is nearly empty V8 makes a dictionary or not by the age
+ * of the list: from then on (`REACH` set) it is counted as the larger of what the two may have become.
+ */
+function grow(cache: Cache, index: number): number {
+  const count = cache[COUNT] ?? 0;
+  const capacity = cache[CAPACITY] ?? 0;
+  const reach = cache[REACH];
+  cache[COUNT] = count + 1;
+  if (capacity < 0) return growDictionary(cache, index, count, -1 - capacity, reach!);
+  if (index < capacity && reach === undefined) return 0;
   if (index - capacity >= S.cacheGap) {
-    list[CAPACITY] = -1;
-    return S.dictionary;
+    cache[CAPACITY] = -1 - capacity;
+    cache[REACH] = index;
+    return Math.max(0, itemsBytes(count + 1) - storeBytes(capacity));
   }
-  const next = Math.floor(1.5 * (index + 1)) + 16;
-  list[CAPACITY] = next;
-  return S.slot * (next - capacity) + (capacity === 0 ? S.cache : 0);
+  let next = index < capacity ? capacity : grown(index);
+  if (reach !== undefined) {
+    const highest = Math.max(reach < 0 ? -1 - reach : reach, index);
+    // Once the dictionary may have become a store again, that store may have been grown at any item up to the highest.
+    const again = reach < 0 || 6 * dictionarySlots(count) > highest;
+    if (again) next = Math.max(next, grown(highest));
+    cache[REACH] = again ? -1 - highest : highest;
+  } else if (next > S.cacheSmall && 9 * dictionarySlots(count) <= next) cache[REACH] = index;
+  cache[CAPACITY] = next;
+  return storeBytes(next) - storeBytes(capacity);
+}
+
+/** `grow` while the cache is a dictionary of `count` items up to `reach`, a store of `before` slots counted until it became one. */
+function growDictionary(cache: Cache, index: number, count: number, before: number, reach: number): number {
+  const counted = Math.max(storeBytes(before), itemsBytes(count));
+  const highest = Math.max(reach, index);
+  if (6 * dictionarySlots(count) <= highest) {
+    cache[REACH] = highest;
+    return Math.max(0, itemsBytes(count + 1) - counted);
+  }
+  cache[CAPACITY] = highest + 1;
+  cache[REACH] = undefined;
+  return Math.max(0, storeBytes(highest + 1) + S.cacheAgain - counted);
+}
+
+/** The most names V8 keeps on an array before it keeps them in a dictionary. */
+const FEW_NAMES = 19;
+
+/**
+ * What the cache of a list grows by when an item is first stored in it under `index`, whatever was asked for: an index,
+ * or a name (one that is no number, or lies between two items).
+ */
+function stored(cache: Cache, index: unknown): number {
+  const marks = cache[COUNT] === undefined && cache[NAMED] === undefined ? S.cacheMarks : 0;
+  if (typeof index === 'number' ? Number.isInteger(index) && index >= 0 && index < 0xffffffff : INDEX.test(String(index)) && Number(index) < 0xffffffff) return marks + grow(cache, Number(index));
+  const names = cache[NAMED] ?? 0;
+  cache[NAMED] = names + 1;
+  return marks + namesBytes(names + 1) - namesBytes(names) + stringBytes(String(index));
+}
+
+/** What an array holds to keep `names` items by name, without the names. */
+const namesBytes = (names: number): number => (names === 0 ? 0 : Math.max(S.cacheName * (1 + Math.min(names, FEW_NAMES)), names > FEW_NAMES ? dictionaryBytes(names) : 0));
+
+/**
+ * What V8 holds for the items of an object stored at the indexes given, ascending (keys that are numbers, as the font
+ * library's name table has them).
+ */
+function elementsBytes(indexes: readonly number[]): number {
+  const cache: Cache = {};
+  let bytes = 0;
+  for (const index of indexes) bytes += grow(cache, index);
+  return bytes;
 }
 
 const stringBytes = (text: string): number => (S.string + (/[\u0100-\uffff]/.test(text) ? 2 : 1) * text.length + 7) & ~7;
@@ -273,11 +333,12 @@ function countedGet(this: LazyList, index: number): unknown {
   const have = items[index];
   if (have != null && lazyGetPinned && !tablesAside()) return have;
   const value = lazyGet!.call(this, index);
+  // Outside the list nothing is kept; an item of none takes its slot of the cache all the same.
+  const room = have === undefined && (value !== undefined || Object.hasOwn(items, index)) ? stored(this, index) : 0;
   if (value != null) {
-    const fresh = have == null;
     const walked = walk(value, this.type, this.stream);
-    charge(this.stream, walked.bytes + (fresh ? grow(this, index) : 0), walked.objects);
-  } else charge(this.stream, grow(this, index), 1); // an item of none still takes its slot of the cache
+    charge(this.stream, walked.bytes + room, walked.objects);
+  } else charge(this.stream, room, 1);
   return value;
 }
 
@@ -287,11 +348,12 @@ function countedGetItem(this: UnboundedList, index: number): unknown {
   const have = items[index];
   if (have != null && unboundedPinned && !tablesAside()) return have;
   const value = unboundedGetItem!.call(this, index);
+  // Outside the list nothing is kept; an item of none takes its slot of the cache all the same.
+  const room = have === undefined && (value !== undefined || Object.hasOwn(items, index)) ? stored(this, index) : 0;
   if (value != null) {
-    const fresh = have == null;
     const walked = walk(value, this.type, this.stream);
-    charge(this.stream, walked.bytes + (fresh ? grow(this, index) : 0), walked.objects);
-  } else charge(this.stream, grow(this, index), 1); // an item of none still takes its slot of the cache
+    charge(this.stream, walked.bytes + room, walked.objects);
+  } else charge(this.stream, room, 1);
   return value;
 }
 
@@ -330,7 +392,8 @@ function list(value: object): number {
       lazyGetPinned = isPinned('LazyArrayValue.get', lazyGet);
       if (!lazyGetPinned) standAside();
     } else if (lazy.get !== lazyGet) {
-      // A lazy list of other code than the one met first: its items are not counted at its door, so the tables are counted high.
+      // A lazy list of other code than the one met first: its items are not counted at its door, so the tables are
+      // counted high.
       standAside();
       return 0;
     }

@@ -41,7 +41,10 @@ export class FontSession {
   stop: Error | undefined;
   /** Whether the stop may not be one on fonts read for this render alone: it came from a count kept on a font. */
   counted = false;
-  /** What is left of the budget, in bytes, and steps until the clock is read. Below 0: something is to be done (`attend`). */
+  /**
+   * What is left of the budget, in bytes, and steps until the clock is read. Below 0, or not a number: something is to be
+   * done (`attend`).
+   */
   left: number;
   ticks: number = CLOCK_EVERY;
   /** The part of the budget used by what the render itself holds: glyphs and sets of them. */
@@ -112,7 +115,7 @@ export class FontSession {
       if (last !== this.#number) {
         last = this.#number;
         this.left = this.#max - this.charge;
-        if (this.left < 0) this.attend();
+        if (!(this.left >= 0)) this.attend();
       }
       const result = work();
       // Set by a read inside `work`, whatever became of the error there.
@@ -141,7 +144,7 @@ export class FontSession {
   /** Counts `bytes` held by the render itself. */
   hold(bytes: number): void {
     this.programs += bytes;
-    if ((this.left -= bytes) < 0) this.attend();
+    if (!((this.left -= bytes) >= 0)) this.attend();
   }
 
   /** Gives back `bytes` counted by `hold` once what they stood for is let go: once for each `hold`, never below none. */
@@ -153,17 +156,18 @@ export class FontSession {
 
   /** Counts `steps` of work about to be done, or just done, and reads the clock when it is time. */
   tick(steps: number): void {
-    if ((this.ticks -= steps) < 0) this.attend();
+    if (!((this.ticks -= steps) >= 0)) this.attend();
   }
 
   /** Looks at what ran out. */
   attend(owner?: FontOwner): void {
     if (this.stop) throw this.stop;
-    if (this.left < 0) {
+    // A count that is not a number says nothing of what is held: it is over the budget.
+    if (!(this.left >= 0) || Number.isNaN(this.ticks)) {
       if (enforced()) this.#overBudget();
       this.left = Number.MAX_SAFE_INTEGER;
     }
-    if (this.ticks < 0) {
+    if (!(this.ticks >= 0)) {
       this.ticks = CLOCK_EVERY;
       try {
         this.checkpoint();
@@ -198,7 +202,12 @@ export class FontSession {
 
   #halt(error: Error): never {
     // The session of no render is never kept stopped: the next read starts afresh.
-    if (this.#loose) throw error;
+    if (this.#loose) {
+      this.left = this.#max;
+      this.programs = 0;
+      this.ticks = CLOCK_EVERY;
+      throw error;
+    }
     this.stop = error;
     this.left = -1;
     this.ticks = -1;
@@ -321,14 +330,14 @@ export class TableReader {
     const now = active;
     this.#owner.charge += bytes;
     now.ticks -= steps;
-    if ((now.left -= bytes) < 0 || now.ticks < 0) now.attend(this.#owner);
+    if (!((now.left -= bytes) >= 0 && now.ticks >= 0)) now.attend(this.#owner);
   }
 
   #spend(bytes: number): void {
     const now = active;
     if (this.#programs) now.programs += bytes;
     else this.#owner.charge += bytes;
-    if ((now.left -= bytes) < 0) now.attend(this.#owner);
+    if (!((now.left -= bytes) >= 0)) now.attend(this.#owner);
   }
 
   /** Counts a number about to be read, `size` bytes long, and gives its place. */
@@ -346,7 +355,7 @@ export class TableReader {
     }
     if (now === loose) tally('outsideReads');
     now.ticks -= 1;
-    if ((now.left -= bytes) < 0 || now.ticks < 0) now.attend(this.#owner);
+    if (!((now.left -= bytes) >= 0 && now.ticks >= 0)) now.attend(this.#owner);
     if (this.reads > this.#cap) this.#tooMuch();
     this.at = at + size;
     return at;
