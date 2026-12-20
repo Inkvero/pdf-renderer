@@ -146,9 +146,10 @@ export function guardFont(font: Font, owner: FontOwner, meterLayout: (font: Font
     const meter = session().meter;
     meterLayout(this);
     const text = given[0] as unknown;
-    meter.begin(owner, typeof text === 'string' ? text.length : Array.isArray(text) ? text.length : 0, classRanges(this));
     let glyphs = 0;
     try {
+      // Inside the try: a run stopped as it begins (by the clock) is ended too, so that the meter of no ended run is left current.
+      meter.begin(owner, typeof text === 'string' ? text.length : Array.isArray(text) ? text.length : 0, classRanges(this));
       const run = library.layout.apply(this, given);
       glyphs = run.glyphs.length;
       return run;

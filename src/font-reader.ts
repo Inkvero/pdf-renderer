@@ -52,6 +52,8 @@ export class FontSession {
   readonly #max: number;
   /** Whether this is the session of no render: no budget, no clock, nothing kept stopped. */
   readonly #loose: boolean;
+  /** This session's number, by which `last` knows it. */
+  readonly #number: number = (sessions += 1);
 
   constructor(maxInputBytes: number, checkpoint: () => void = () => {}, loose = false) {
     this.#max = loose ? Number.MAX_SAFE_INTEGER : Math.min(Math.max(CHARGES.budgetFloor, CHARGES.budget * maxInputBytes), Number.MAX_SAFE_INTEGER);
@@ -66,7 +68,7 @@ export class FontSession {
     if (this.#owners.has(owner)) return;
     owner.uses += 1;
     this.#owners.set(owner, family);
-    if (last?.deref() === this) last = undefined;
+    if (last === this.#number) last = undefined;
   }
 
   /** The family a font was adopted under. */
@@ -101,8 +103,8 @@ export class FontSession {
     active = this;
     try {
       // Another render may have read more of a font the two share.
-      if (last?.deref() !== this) {
-        last = new WeakRef(this);
+      if (last !== this.#number) {
+        last = this.#number;
         this.left = this.#max - this.charge;
         if (this.left < 0) this.attend();
       }
@@ -210,15 +212,18 @@ export class FontSession {
   }
 }
 
+/**
+ * The number of the session that counted last: only then is its `left` up to date. A number, so that nothing of a render
+ * that has ended (its fonts, their tables, the glyph objects it made) is held by it, not even until the end of the turn.
+ */
+let last: number | undefined;
+/** Sessions made so far: each gets the next number. */
+let sessions = 0;
+
 /** Whoever reads a font outside `enter` (a font book made directly, a test): counted, without a budget or a clock. */
 const loose: FontSession = new FontSession(Infinity, () => {}, true);
 
 let active: FontSession = loose;
-/**
- * The session that counted last: only then is its `left` up to date. Held weakly, so that the fonts and glyph objects
- * of a render that has ended are not kept alive by it until the next render.
- */
-let last: WeakRef<FontSession> | undefined;
 
 /** The session whose work runs now. */
 export const session = (): FontSession => active;
