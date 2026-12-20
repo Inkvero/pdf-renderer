@@ -255,8 +255,8 @@ describe('table splitRows, keeps around the table', () => {
     const { pages } = lay([cell(4, 'A'), heading(2, ['Titel']), split(12)]);
     expect(pages.map(texts)).toEqual([[...names(4, 'A'), 'Titel', ...names(6)], names(6, 'Z', 7)]);
     // One line of the row would fit below the heading: no cut leaves two, so both move to the next page.
-    const moved = lay([cell(9, 'A'), heading(2, ['Titel']), split(12)]).pages;
-    expect(moved.map(texts)).toEqual([names(9, 'A'), ['Titel', ...names(10)], names(2, 'Z', 11)]);
+    const moved = lay([cell(9, 'A'), heading(2, ['Title']), split(12)]).pages;
+    expect(moved.map(texts)).toEqual([names(9, 'A'), ['Title', ...names(10)], names(2, 'Z', 11)]);
   });
 
   it('breaks before a block after the table, which is not kept with it', () => {

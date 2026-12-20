@@ -405,9 +405,11 @@ export function* flow(
       throw impossible('a part of the content is taller than the page body', fragment.path);
     }
     // A row that may be split is cut in the room left, also one kept with the header rows, a heading or a group
-    // before it (`cutWhereItStands`) when the cut leaves what every cell must keep. Otherwise a kept row moves
-    // first, as every kept fragment does, and is cut only where nothing can move (below).
-    if (fragment.split && (!last || fragment.breakBefore !== 'avoid' || fragment.cutWhereItStands)) {
+    // before it (`cutWhereItStands`) when the cut leaves what every cell must keep, where the run it closes could
+    // move. Otherwise a kept row moves first, as every kept fragment does, and is cut only where nothing can move
+    // (below): there the run's ordinary spacers are dropped first, so the row may fit whole.
+    const movable = fragment.cutWhereItStands && breakIndex(page, fragment, contentBefore) !== undefined;
+    if (fragment.split && (!last || fragment.breakBefore !== 'avoid' || movable)) {
       const parts = fragment.split(bodyHeight - y, !last);
       if (parts) {
         endPageWith(parts, { y });

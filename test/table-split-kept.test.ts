@@ -3,12 +3,13 @@
 
 // A body row of a table with `splitRows` that does not fit the rest of the page is cut where it stands, also when it is
 // kept with what stands before it: the header rows, a heading, or a group kept with the next block. Where no cut there
-// leaves what every cell must keep, the run moves to the next page together, as before. The documents are an invoice
-// with a long description or note on A4, with 200 pt used above the table (a kept spacer) unless a case says otherwise.
+// leaves what every cell must keep, the run moves to the next page together, as before; and where they start the page,
+// they are laid out as before (their ordinary spacers dropped first). The documents are an invoice with a long
+// description or note on A4, with 200 pt used above the table (a kept spacer) unless a case says otherwise.
 
 import { describe, expect, it } from 'vitest';
 import { FontBook } from '../src/fonts.ts';
-import { A4, beside, group, heading, paragraph, render, spacer, table } from '../src/index.ts';
+import { A4, beside, group, heading, pageBreak, paragraph, render, spacer, table } from '../src/index.ts';
 import type { Block, Column, DocumentNode, TableRules } from '../src/index.ts';
 import { createLayoutContext } from '../src/layout/blocks.ts';
 import type { Item, LaidOut, Page, TagNode } from '../src/layout/items.ts';
@@ -26,11 +27,12 @@ const COLUMNS: Column[] = [{ width: 100 }, { fr: 1 }];
 /** Every line of the table's text is 14 pt tall and no paragraph has space after it. */
 const LINE = { lineHeight: 14, spaceAfter: 0 };
 
+/** `used` points of a kept spacer stand before the content; with 0, nothing does. */
 const documentOf = (content: Block[], used = 200, leading: 'around' | 'between' = 'around'): DocumentNode => ({
   meta: { title: 'Invoice', author: 'Example Shop', lang: 'en', creationDate: '2026-12-01' },
   page: { ...A4, margins: { top: 50, right: 50, bottom: 50, left: 50 } },
   style: { font: 'Inter', size: 10, leading },
-  content: [spacer(used, { keep: true }), ...content],
+  content: [...(used > 0 ? [spacer(used, { keep: true })] : []), ...content],
 });
 
 const lay = (content: Block[], used?: number, leading?: 'around' | 'between'): LaidOut => {
@@ -74,6 +76,8 @@ const noteWords = (characters: number): string[] => {
 };
 const NOTE = noteWords(2000);
 const noteTable = (): Block => invoice([[one('1'), paragraph([NOTE.join(' ')], LINE)]]);
+/** A row whose description is `first`, then `breaks` line breaks, then `z`. */
+const blankLines = (first: string[], breaks: number): Block[][] => [[one('1'), paragraph([`${first.join('\n')}${'\n'.repeat(breaks)}z`], LINE)]];
 
 const isText = (item: Item): item is TextItem => item.kind === 'text';
 const isTagged = (item: TextItem): item is TextItem & { tag: number } => 'tag' in item;
@@ -298,6 +302,15 @@ describe('table splitRows, a row kept with what stands before it is cut where it
       [...HDR, ...numbered('Line', 23, 38), '2', 'Subtotal', '3', 'Total'],
     ]);
     checkCut(laid, content, { rows: 3 });
+    // A table with one row keeps no rows together with keepLastRows: 2, nor does any table with keepLastRows: 1: the
+    // row is cut as without the option.
+    const alone = lay([invoice([item(1, 60)])]);
+    expect(lay([invoice([item(1, 60)], { keepLastRows: 2 })])).toEqual(alone);
+    expect(lay([invoice([item(1, 60)], { keepLastRows: 1 })])).toEqual(alone);
+    expect(textsOf(lay([invoice([item(1, 60), [one('2'), one('Total')]], { keepLastRows: 1 })]))).toEqual([
+      [...HDR, '1', ...numbered('Line', 37)],
+      [...HDR, ...numbered('Line', 23, 38), '2', 'Total'],
+    ]);
   });
 
   it('a row that would fit a page whole is cut too, as a row that is not kept', () => {
@@ -355,6 +368,14 @@ describe('table splitRows, a row kept with what stands before it is cut where it
     checkCut(laid, content, { rows: 1 });
   });
 
+  it('a row whose text lines are followed by blank lines is cut between its text lines', () => {
+    // Ten lines of text, 60 line breaks, then one more line: the cut falls before the tenth line, the last one that
+    // the blank lines after it stay with.
+    const content = [invoice(blankLines(numbered('Line', 10), 60))];
+    const laid = lay(content);
+    expect(textsOf(laid)).toEqual([[...HDR, '1', ...numbered('Line', 9)], [...HDR, 'Line 10'], [...HDR, 'z']]);
+  });
+
   it("gives the same pages with leading 'between'", () => {
     const cases: { content: Block[]; header?: number; used?: number }[] = [
       { content: [invoice([item(1, 60)])] },
@@ -389,6 +410,42 @@ describe('table splitRows, documents in which no kept row is cut where it stands
     const { pdf, pageCount } = await render(documentOf(content, used), { fonts });
     return { pages: pageCount, hash: pinnedHash(pdf) };
   };
+
+  it('a kept run that starts the page drops its ordinary spacers first and is laid out as before', { timeout: 60_000 }, async () => {
+    const plain = (): Block => heading(2, [HEADING], LINE);
+    const got = [
+      // A heading, an ordinary spacer and the table at the top of the document: without the spacer the row fits.
+      await bytes([plain(), spacer(30), invoice([item(1, 50)])], 0),
+      // The same after a page break, and after the run has moved to a new page.
+      await bytes([lines(numbered('Intro', 3)), pageBreak(), plain(), spacer(30), invoice([item(1, 50)])], 0),
+      await bytes([plain(), spacer(30), invoice([item(1, 50)])], 700),
+      // A group kept with the next block, then an ordinary spacer.
+      await bytes([group([one(TERMS[0]!)], { keepWithNext: true }), spacer(30), invoice([item(1, 50)])], 0),
+    ];
+    expect(got).toEqual([
+      { pages: 1, hash: '5bf36a581ae1811ae4b9d4181370d81325258e32cd1da6ac7d9bb6c5c89eb065' },
+      { pages: 2, hash: 'd5d52e3cc30ed6afe40d9cdde331b6e9135874423196409c4cfa7dc29dc76080' },
+      { pages: 2, hash: '6e0e2149871c799234f9f316441d33e3e6f1ab30f50e0e511cda00086d036d47' },
+      { pages: 1, hash: '77a248d5962b4b6023086204804b3540a5342594a08389fb7cd2014f385568b3' },
+    ]);
+  });
+
+  it('a row with one or two text lines, then blank lines, has no cut and moves as before', { timeout: 60_000 }, async () => {
+    // A blank line stays with the line before it, and the first two and last two lines of a paragraph stay together:
+    // no cut is left, so the row moves with the header rows and is cut on the next page, where they start it.
+    const got = [
+      await bytes([invoice(blankLines(['a'], 60))]),
+      await bytes([invoice(blankLines(['a', 'b'], 60))]),
+      await bytes([invoice(blankLines(['a'], 600))]),
+      await bytes([invoice(blankLines(['a', 'b'], 600))]),
+    ];
+    expect(got).toEqual([
+      { pages: 3, hash: 'a65d654a55b6555f0c47c1262329b6f59c4dee773c7c24d5f1d7b2806a8bb9c3' },
+      { pages: 3, hash: 'd83769d761beb37f474dc9ffd584850786c32179484cd39025faba1c3dec7aa2' },
+      { pages: 13, hash: '84d3833e41b0ff3f630e5947f7a3a89fe07ca5e455134ad4a37ac2d7ff6d015e' },
+      { pages: 13, hash: '13fa9c468d7fe9e9c2921f31c06993a24edf1c427c23b7dff80d227594acb76f' },
+    ]);
+  });
 
   // Pinned as laid out before a kept row was cut where it stands.
   it('render to the bytes they had before', { timeout: 60_000 }, async () => {
