@@ -88,6 +88,23 @@ const heap = (): number => {
   return process.memoryUsage().heapUsed;
 };
 
+describe('a check that the checks before leave too little of the memory for', () => {
+  it('is checked again on the fonts read again, as a new checker checks it', { timeout: 120_000 }, async () => {
+    // The first check makes less than half of what the fonts may take, so the second starts on the same fonts; the
+    // second alone fits, but not with what the first made.
+    expect(PER_CHECK * GLYPH_CHARGE).toBeLessThan(BUDGET / 2);
+    expect(3 * PER_CHECK * GLYPH_CHARGE).toBeGreaterThan(BUDGET);
+    const longer = paragraph([ideographs(PER_CHECK, 2 * PER_CHECK)]) as TextBlock;
+    for (const rememberFonts of [true, false]) {
+      const fresh = await createTextChecker({ fonts, rememberFonts });
+      expect(verdict(fresh, longer)).toBe('ok');
+      const checker = await createTextChecker({ fonts, rememberFonts });
+      expect(verdict(checker, nth(0))).toBe('ok');
+      expect(verdict(checker, longer)).toBe('ok');
+    }
+  });
+});
+
 describe('the memory of a text checker', () => {
   it('stays level over ten openings of its fonts', { timeout: 120_000 }, async () => {
     for (const rememberFonts of [true, false]) {
