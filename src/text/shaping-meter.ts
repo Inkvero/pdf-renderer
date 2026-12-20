@@ -629,10 +629,13 @@ function lookupsForFeatures(this: Processor, features: string[] = [], exclude?: 
 /**
  * Whether a glyph of the run holds more than a few code points: a ligature gathers them one by one, and a font without
  * glyph classes tests them each time a glyph's id is set, work the tables do not tell. Then each step of the lookup is
- * counted (the twin). Looked at once a lookup, a walk of the run as long as the lookup's own first one. Within a lookup,
- * a glyph made there of many code points is not gathered again at a later place (a ligature takes the glyphs after
- * it), and the lookups a context calls at one place count the run as it was there for each of them: at most a few code
- * points a glyph of it, so what they gather stays within a few times what they count.
+ * counted (the twin). Looked at once a lookup, a walk of the run as long as the lookup's own first one. A glyph of many
+ * code points made later within the lookup (by a context, also ahead of the place it is at) is bounded by the estimate
+ * `applyLookupList` makes before each call: the records, their places, the run and each called lookup's own estimate
+ * (`scale.at`), at most `UNCOUNTED` together, else the twin counts each step, the code points its ligatures gather
+ * included. A context called from a context has the called one's estimate in its own, and so goes to the twin as soon
+ * as that is large; one level of records stays at its records times the code points of the glyph, which a piece of text
+ * bounds.
  */
 const holdsLongGlyph = (glyphs: readonly Info[]): boolean => {
   for (const glyph of glyphs) if ((glyph.codePoints?.length ?? 0) > 16) return true;
