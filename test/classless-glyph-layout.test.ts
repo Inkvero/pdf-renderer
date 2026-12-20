@@ -22,12 +22,15 @@ const MARK = 0x301;
 const M = glyphOf(INTER, MARK);
 const counts = globalThis as { __fontCounts?: Record<string, number> };
 
+/** The substitutions that set the id of the glyph they are at, and a ligature of that glyph alone, which makes it anew. */
+type Kind = 'single' | 'multiple' | 'alternate' | 'reverse' | 'ligature';
+
 /**
  * A GSUB table whose feature `ccmp` applies, in this order: a ligature of `length` glyphs `M` into one `M`, which holds
- * all their code points; then `lists` times a chaining context at glyph `M` that calls, `calls` times over, a single
- * substitution of `M` by itself.
+ * all their code points; then `lists` times a chaining context at glyph `M` that calls, `calls` times over, a
+ * substitution of `kind` of `M` by itself.
  */
-const gsubOf = (length: number, lists: number, calls: number): Uint8Array => {
+const gsubOf = (length: number, lists: number, calls: number, kind: Kind = 'single'): Uint8Array => {
   const out: number[] = [];
   const u16 = (...values: number[]): void => {
     for (const value of values) out.push((value >> 8) & 0xff, value & 0xff);
@@ -78,13 +81,31 @@ const gsubOf = (length: number, lists: number, calls: number): Uint8Array => {
   single();
   {
     const start = out.length;
-    u16(1, 0, 1);
+    u16({ single: 1, multiple: 2, alternate: 3, reverse: 8, ligature: 4 }[kind], 0, 1);
     const subtable = later(start);
     subtable();
     const at = out.length;
     u16(1);
     const coverage = later(at);
-    u16(0);
+    if (kind === 'single') u16(0);
+    else if (kind === 'reverse') u16(0, 0, 1, M);
+    else if (kind === 'ligature') {
+      // One set of one ligature: the glyph alone.
+      u16(1);
+      const set = later(at);
+      set();
+      const setAt = out.length;
+      u16(1);
+      const entry = later(setAt);
+      entry();
+      u16(M, 1);
+    } else {
+      // One sequence, or one set of alternates, of the glyph itself.
+      u16(1);
+      const one = later(at);
+      one();
+      u16(1, M);
+    }
     coverage();
     u16(1, 1, M);
   }
@@ -126,7 +147,8 @@ const gsubOf = (length: number, lists: number, calls: number): Uint8Array => {
 };
 
 /** Inter with that GSUB table and without GDEF and GPOS tables (found by no reader). */
-const fontOf = (length: number, lists: number, calls: number): Uint8Array => withTablesRenamed(withTable(INTER, 'GSUB', gsubOf(length, lists, calls)), ['GDEF', 'GPOS']);
+const fontOf = (length: number, lists: number, calls: number, kind: Kind = 'single'): Uint8Array =>
+  withTablesRenamed(withTable(INTER, 'GSUB', gsubOf(length, lists, calls, kind)), ['GDEF', 'GPOS']);
 
 const documentOf = (length: number): DocumentNode => ({
   meta: { title: 'Marks', author: 'Example Garden Supply', lang: 'en', creationDate: '2026-12-01' },
@@ -156,27 +178,29 @@ afterEach(() => {
 });
 
 describe('a glyph of many characters in a font whose GDEF table gives no glyph classes', () => {
-  it('has its characters counted at each substitution that sets it, by the copied lookup code', async () => {
-    const added = vi.spyOn(ShapingMeter.prototype, 'add');
-    const done = await render(documentOf(100), optionsOf(fontOf(100, 1, 500)));
-    expect(done.pageCount).toBe(1);
-    const steps = added.mock.calls.reduce((sum, [count]) => sum + count, 0);
-    expect(steps).toBeGreaterThan(500 * 100);
-  });
-
-  it("has its characters counted at each substitution that sets it, by the meter of fontkit's own lookup code", { timeout: 60_000 }, async () => {
-    const { render: fallbackRender, fontLookups, restore } = await fallback();
-    try {
-      expect(fontLookups()).toStrictEqual({ fast: false, reason: 'version' });
-      counts.__fontCounts = {};
-      const done = await fallbackRender(documentOf(100), optionsOf(fontOf(100, 1, 500)));
+  for (const kind of ['single', 'multiple', 'alternate', 'reverse', 'ligature'] as const) {
+    it(`has its characters counted at each ${kind} substitution that sets it, by the copied lookup code`, async () => {
+      const added = vi.spyOn(ShapingMeter.prototype, 'add');
+      const done = await render(documentOf(100), optionsOf(fontOf(100, 1, 500, kind)));
       expect(done.pageCount).toBe(1);
-      expect(counts.__fontCounts.steps).toBeGreaterThan(500 * 100);
-    } finally {
-      restore();
-      vi.resetModules();
-    }
-  });
+      const steps = added.mock.calls.reduce((sum, [count]) => sum + count, 0);
+      expect(steps).toBeGreaterThan(500 * 100);
+    });
+
+    it(`has its characters counted at each ${kind} substitution that sets it, by the meter of fontkit's own lookup code`, { timeout: 60_000 }, async () => {
+      const { render: fallbackRender, fontLookups, restore } = await fallback();
+      try {
+        expect(fontLookups()).toStrictEqual({ fast: false, reason: 'version' });
+        counts.__fontCounts = {};
+        const done = await fallbackRender(documentOf(100), optionsOf(fontOf(100, 1, 500, kind)));
+        expect(done.pageCount).toBe(1);
+        expect(counts.__fontCounts.steps).toBeGreaterThan(500 * 100);
+      } finally {
+        restore();
+        vi.resetModules();
+      }
+    });
+  }
 
   it('ends inside the time limit, and without it gives its page', { timeout: 30_000 }, async () => {
     const timeoutMs = 400;
