@@ -52,7 +52,7 @@ export const CHARGES: Readonly<{
   budgetFloor: 256_000_000,
 });
 
-/** The bounds. Those of the layout of text (`nesting` to `markDistances`) are enforced while `ENFORCE_LAYOUT` is set. */
+/** The bounds. Those of the layout of text (`nesting` to `classRanges`) are enforced while `ENFORCE_LAYOUT` is set. */
 export const CAPS: Readonly<{
   tables: number;
   readsPerByte: number;
@@ -71,6 +71,7 @@ export const CAPS: Readonly<{
   stepsPerCharacter: number;
   markSetWidth: number;
   markDistances: number;
+  classRanges: number;
   clockSteps: number;
 }> = Object.freeze({
   tables: 64,
@@ -94,6 +95,8 @@ export const CAPS: Readonly<{
   /** Glyphs of one set of marks; the distances of the marks of a run to what they are placed on, together. */
   markSetWidth: 262_144,
   markDistances: 50_000_000,
+  /** Ranges of the glyph classes and the mark attachment classes of a font, together: each glyph is looked up among them. */
+  classRanges: 2_048,
   /** Counted steps of layout between two looks at the clock, at most. */
   clockSteps: 262_144,
 });

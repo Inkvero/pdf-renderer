@@ -8,13 +8,13 @@ import { FontRefusal, readContainer } from './font-file.ts';
 import type { Contained } from './font-file.ts';
 import { guardFont } from './font-guard.ts';
 import { fontKey } from './font-key.ts';
-import { tally } from './font-limits.ts';
+import { CAPS, ENFORCE_LAYOUT, enforced, tally } from './font-limits.ts';
 import { FontOwner, FontSession } from './font-reader.ts';
 import { registerMemory } from './memory.ts';
 import { FontFeatures } from './text/features.ts';
 import type { NeutralScript } from './text/neutral-script.ts';
 import { shapeRun } from './text/shape.ts';
-import { liveMeter, meterEngine, unmeteredLayout } from './text/shaping-meter.ts';
+import { classRanges, liveMeter, meterEngine, unmeteredLayout } from './text/shaping-meter.ts';
 import { glyphInfoOf } from './vendor/fontkit-lookups/counted.ts';
 import { accountOf, cmapLookup, holdFile, keepFile, processorMethods, releaseFile } from './vendor/fontkit-lookups/lookups.ts';
 import type { FileAccount, GlyphIterator } from './vendor/fontkit-lookups/lookups.ts';
@@ -1876,6 +1876,9 @@ export class FontBook {
         if (account !== undefined && this.#files.has(account)) releaseFile(account);
         else if (account !== undefined) this.#files.add(account);
       }
+      // Every glyph a layout sets up or changes is looked up among these, one range after another: bounded once a font,
+      // before any text is laid out or checked with it.
+      if (this.#enter(() => classRanges(font)) > CAPS.classRanges && ENFORCE_LAYOUT && enforced()) this.session.refuse(owner, 'its glyph classes have too many ranges');
       const upem = this.#enter(() => font.unitsPerEm);
       // Read when first asked for: only the line-distance model between lines needs it.
       let cap: number | undefined;

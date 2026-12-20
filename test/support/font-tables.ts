@@ -214,3 +214,17 @@ const morxLigatureSubtable = (a: number, z: number, glyphs: number): number[] =>
   });
   return ligature;
 };
+
+/**
+ * A `GDEF` table (version 1.0) with a glyph class table of `glyphRanges` ranges and a mark attachment class table of
+ * `markRanges` ranges, each range one glyph id from `first` on; with `shared`, both point at one table of `glyphRanges`
+ * ranges. A font for checking the bound on the class ranges of a font.
+ */
+export const gdefOf = (glyphRanges: number, markRanges: number, first: number, shared = false): Uint8Array => {
+  const classes = (ranges: number): number[] => [...u16s(2, ranges), ...Array.from({ length: ranges }, (_, i) => u16s(first + i, first + i, 1)).flat()];
+  const glyph = glyphRanges > 0 ? classes(glyphRanges) : [];
+  const mark = shared || markRanges === 0 ? [] : classes(markRanges);
+  const glyphAt = glyph.length > 0 ? 12 : 0;
+  const markAt = shared ? glyphAt : mark.length > 0 ? 12 + glyph.length : 0;
+  return new Uint8Array([...u16s(1, 0, glyphAt, 0, 0, markAt), ...glyph, ...mark]);
+};
