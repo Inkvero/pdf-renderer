@@ -9,7 +9,8 @@
 
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { FontSession } from '../src/font-reader.ts';
 import { createTextChecker, paragraph, RenderError, text } from '../src/index.ts';
 import type { Block, DocumentNode, FontInput, TextChecker } from '../src/index.ts';
 import { manyToOneFont } from './support/cff-font.ts';
@@ -200,6 +201,62 @@ describe('the opening of the fonts again, within a check', () => {
         // The checker goes on: the next check opens the fonts and checks.
         expect(verdict(stopped, nth(2))).toBe('ok');
       }
+    }
+  });
+
+  it('reads the signal of the check when the fonts are read again for a check made once more', { timeout: 120_000 }, async () => {
+    // A check that fits alone but not with what the check before left, so it is made once more on the fonts read again.
+    const longer = (): { block: TextBlock; reads: () => number } => {
+      let reads = 0;
+      const content = paragraph([ideographs(PER_CHECK, 2 * PER_CHECK)]).content;
+      const block = {
+        type: 'paragraph',
+        get content() {
+          reads += 1;
+          return content;
+        },
+      } as unknown as TextBlock;
+      return { block, reads: () => reads };
+    };
+    const ready = async (): Promise<TextChecker> => {
+      const checker = await createTextChecker({ fonts, rememberFonts: false });
+      checker.check(nth(0), OPTIONS);
+      return checker;
+    };
+    const checker = await ready();
+    // The sessions the fonts are read in, and the checks begun on them: a read of the signal in a session other than
+    // the first, before the second check begins, is one of the second reading.
+    const entered = vi.spyOn(FontSession.prototype, 'enter');
+    const begun = vi.spyOn(FontSession.prototype, 'renew');
+    const during: number[] = [];
+    let read = 0;
+    const block = longer();
+    const signal = {
+      addEventListener() {},
+      get aborted() {
+        read += 1;
+        if (begun.mock.calls.length === 1 && new Set(entered.mock.contexts).size > 1) during.push(read);
+        return false;
+      },
+    } as unknown as AbortSignal;
+    try {
+      checker.check(block.block, { ...OPTIONS, signal });
+    } finally {
+      entered.mockRestore();
+      begun.mockRestore();
+    }
+    // Checked twice: once on the fonts as they were, once on the fonts read again.
+    expect(block.reads()).toBe(2);
+    expect(during.length).toBeGreaterThan(0);
+    // An abort at any of them stops the check before it is made again, and the checker goes on.
+    for (const at of during) {
+      const stopped = await ready();
+      const turned = turning(at);
+      const again = longer();
+      const error = errorOf(() => stopped.check(again.block, { ...OPTIONS, signal: turned.signal }));
+      expect([error.code, error.message]).toEqual(['ABORTED', 'the check was aborted']);
+      expect(again.reads()).toBe(1);
+      expect(verdict(stopped, nth(3))).toBe('ok');
     }
   });
 
