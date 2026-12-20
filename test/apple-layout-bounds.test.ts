@@ -93,6 +93,18 @@ describe('layout by Apple layout tables', () => {
     expect(steps).toBeGreaterThan(4_000 * 2_000);
   });
 
+  it('counts, once a run is done, every step it took, also the steps that do not advance', async () => {
+    const ticks = vi.spyOn(ShapingMeter.prototype, 'tick');
+    const added = vi.spyOn(ShapingMeter.prototype, 'add');
+    const font = withTable(INTER, 'morx', morxReordering([B, Z], 0));
+    const done = await render(documentOf([`bz${'a'.repeat(2_000)}z`], 0.1), optionsOf({}, font));
+    expect(done.pageCount).toBe(1);
+    const sum = (calls: number[][]): number => calls.reduce((total, [count]) => total + count!, 0);
+    // The clock was read at every so many steps; the work counted is at least every step taken, advancing or not.
+    expect(sum(ticks.mock.calls)).toBeGreaterThan(4_000 * 2_000);
+    expect(sum(added.mock.calls)).toBeGreaterThanOrEqual(sum(ticks.mock.calls));
+  });
+
   it('counts every glyph the last pass moves when it takes deleted glyphs out', async () => {
     counts.__fontCounts = {};
     const font = withTable(INTER, 'morx', morxInsertingReordering(A, B, Z, 15, 0, 0xffff));
