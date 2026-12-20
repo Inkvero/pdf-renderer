@@ -188,6 +188,37 @@ describe('a WOFF file', () => {
     expect(refused(data)).toMatch(/has the wrong size|passes the end of the file/);
   });
 
+  /** The file with the directory entry of its table `tag` given to `change`, and the entry's place in the file. */
+  const withEntry = (tag: string, change: (view: DataView, entry: number, data: Uint8Array) => void): Uint8Array => {
+    const data = new Uint8Array(file);
+    const view = new DataView(data.buffer);
+    for (let i = 0; i < view.getUint16(12); i += 1) {
+      const entry = 44 + 20 * i;
+      if (String.fromCharCode(...data.subarray(entry, entry + 4)) === tag) change(view, entry, data);
+    }
+    return data;
+  };
+
+  it('has deflated tables that unpack to exactly their size, and not a byte more', () => {
+    // glyf is deflated in the file: its size given 4 bytes short of what it unpacks to.
+    const short = withEntry('glyf', (view, entry) => {
+      expect(view.getUint32(entry + 8)).toBeLessThan(view.getUint32(entry + 12));
+      view.setUint32(entry + 12, view.getUint32(entry + 12) - 4);
+    });
+    expect(refused(short)).toBe('the table "glyf" has the wrong size');
+  });
+
+  it('has each stored table inside the file, to its last byte', () => {
+    // head is stored as it is (its packed size is its size): placed so that it ends one byte past the file, and at its end.
+    const placed = (past: number): Uint8Array =>
+      withEntry('head', (view, entry, data) => {
+        expect(view.getUint32(entry + 8)).toBe(view.getUint32(entry + 12));
+        view.setUint32(entry + 4, data.length - view.getUint32(entry + 8) + past);
+      });
+    expect(refused(placed(1))).toBe('the table "head" passes the end of the file');
+    expect(read(placed(0))).not.toBe('the table "head" passes the end of the file');
+  });
+
   it('counts against maxInputBytes by the size it unpacks to', async () => {
     const document: DocumentNode = {
       meta: { title: 'Note', author: 'Example Garden Supply', lang: 'en', creationDate: '2026-12-01' },
