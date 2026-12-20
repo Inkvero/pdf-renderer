@@ -716,6 +716,8 @@ export class PdfkitWriter implements Writer {
         `);
 
     const chunks: Uint8Array[] = [];
+    // Whether the output reported an error: the fonts are in use until the drawing is done, whatever it reports.
+    let failed = false;
     const done = new Promise<Uint8Array>((resolve, reject) => {
       doc.on('data', (chunk) => chunks.push(chunk));
       doc.on('end', () => {
@@ -730,7 +732,7 @@ export class PdfkitWriter implements Writer {
         resolve(out);
       });
       doc.on('error', (error) => {
-        doc.letGoOfFonts();
+        failed = true;
         reject(error);
       });
     });
@@ -744,6 +746,8 @@ export class PdfkitWriter implements Writer {
       doc.letGoOfFonts();
       throw error;
     }
+    // The output reported an error while the pages were drawn: they are done, and nothing reads the fonts again.
+    if (failed) doc.letGoOfFonts();
     return done;
   }
 
