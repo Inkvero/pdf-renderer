@@ -725,9 +725,14 @@ export class PdfkitWriter implements Writer {
           out.set(c, at);
           at += c.length;
         }
+        // The output has ended: nothing reads the fonts again.
+        doc.letGoOfFonts();
         resolve(out);
       });
-      doc.on('error', reject);
+      doc.on('error', (error) => {
+        doc.letGoOfFonts();
+        reject(error);
+      });
     });
     // Handled here too, so a stream error while drawing is not reported as unhandled before it is awaited.
     done.catch(() => {});
@@ -736,6 +741,7 @@ export class PdfkitWriter implements Writer {
     } catch (error) {
       // Nothing of a document that was stopped half way is kept or left open.
       doc.destroy();
+      doc.letGoOfFonts();
       throw error;
     }
     return done;

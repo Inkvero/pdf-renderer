@@ -34,6 +34,10 @@ const optionsOf = (data: Uint8Array, more: Partial<RenderOptions> = {}): RenderO
 
 /** Objects of the class alive now, after a full collection. */
 setFlagsFromString('--expose-gc');
+// The optimizing compiler, working beside the tests, holds the objects it compiles code for until its job is installed:
+// compiled where the tests run, nothing it holds is counted.
+setFlagsFromString('--no-concurrent-recompilation');
+setFlagsFromString('--no-concurrent-osr');
 const collect = runInNewContext('gc') as () => void;
 const alive = (type: abstract new (...args: never[]) => unknown): number => {
   collect();
@@ -91,10 +95,8 @@ describe('renders without the font memory', () => {
     }
     expect(kept.filter((error) => error instanceof RenderError)).toHaveLength(4);
     expect(alive(FontSession)).toBe(sessions);
-    // Until the event loop turns, the last render's document may still be reachable from the stack of its caller (with its
-    // two font objects, for laying out and for drawing): no more than that, however many renders ran.
-    expect(alive(FONT_CLASS) - fonts).toBeLessThanOrEqual(2);
-    await new Promise((resolve) => setImmediate(resolve));
+    // The last render's document may still be reachable from the stack of its caller until the event loop turns, but not
+    // its fonts: the document let go of them once its output ended.
     expect(alive(FONT_CLASS)).toBe(fonts);
   });
 });
