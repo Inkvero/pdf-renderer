@@ -212,7 +212,7 @@ Tells whether `render` would refuse the text of one paragraph or heading, and wi
 | `paragraph` | The whole paragraph or heading as the document will hold it: `{ type: 'paragraph', content }` or `{ type: 'heading', level, content }`, with the typed text in place and its inlines composed as in the document (see below). Any other block type is refused at `paragraph.type`. |
 | `style` | The document style, the `style` of the document (its `font` is required). A `lang` in it wins over `lang` below, as `style.lang` wins over `meta.lang` in a render. For a paragraph in a section with a language of its own, pass that language as `style.lang`: `{ ...documentStyle, lang: sectionLang }`, as a render applies the section's. |
 | `lang` | The document's language, `meta.lang`. |
-| `signal`, `timeoutMs` | As for `render`. Nothing yields inside one paragraph, so a check under way is stopped only by `timeoutMs`; an aborted signal is read before any work. For text you do not control, set `timeoutMs`: it bounds a check as it bounds a render. |
+| `signal`, `timeoutMs` | As for `render`. Nothing yields inside one paragraph, so a check under way is stopped only by `timeoutMs`; an aborted signal is read before any work. For text or fonts you do not control, set `timeoutMs`: it bounds a check as it bounds a render, and without it a check with a damaged font can take a very long time. |
 
 ### The promise
 
