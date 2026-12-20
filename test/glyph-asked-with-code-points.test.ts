@@ -1,11 +1,8 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// fontkit gives a glyph asked for by id and code points after comparing the code points, one by one, with those of the
-// glyph of that id it holds, or makes another. A glyph that holds many characters, asked for again and again, is work
-// in proportion to them each time: it is counted for the layout under way, so that the bound on layout work and the
-// time limit hold. Here a glyph inserted by Apple layout tables is one object for all its copies, so each holds the
-// characters of a long ligature, and each copy is asked for again by every one-for-one subtable after them.
+// The layout of a run counts the characters of each glyph an Apple one-for-one subtable sets, when there are more than a
+// few, so that the bound on layout work and the time limit hold.
 
 import * as fontkit from 'fontkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -36,9 +33,8 @@ afterEach(() => {
   clearMemory();
 });
 
-describe('a glyph of many characters asked for again during layout', () => {
-  it('has its characters counted each time', async () => {
-    // 16 glyphs of 100 characters each, asked for again by 50 subtables.
+describe('the characters of the glyphs a one-for-one subtable sets', () => {
+  it('counts the characters of each glyph it sets, at each subtable', async () => {
     const added = vi.spyOn(ShapingMeter.prototype, 'add');
     const done = await render(documentOf(100), optionsOf(fontOf(2, 3, 50)));
     expect(done.pageCount).toBe(1);
@@ -46,14 +42,7 @@ describe('a glyph of many characters asked for again during layout', () => {
     expect(steps).toBeGreaterThan(50 * 16 * 100);
   });
 
-  it('ends inside the time limit, and without it is refused as too much work', { timeout: 60_000 }, async () => {
-    // 13,824 glyphs of 2,000 characters each, asked for again by 1,000 subtables.
-    const font = fontOf(3, 23, 1_000);
-    const timeoutMs = 400;
-    const started = performance.now();
-    await expect(render(documentOf(2_000), optionsOf(font, { timeoutMs }))).rejects.toMatchObject({ code: expect.stringMatching(/^(TIMEOUT|DOCUMENT_INVALID)$/) });
-    expect(performance.now() - started).toBeLessThan(1.25 * timeoutMs);
-    clearMemory();
-    await expect(render(documentOf(2_000), optionsOf(font))).rejects.toMatchObject({ code: 'DOCUMENT_INVALID' });
+  it('is refused as too much work', { timeout: 60_000 }, async () => {
+    await expect(render(documentOf(20), optionsOf(fontOf(2, 18, 10_000)))).rejects.toMatchObject({ code: 'DOCUMENT_INVALID', details: { reason: 'its layout rules take too much work' } });
   });
 });

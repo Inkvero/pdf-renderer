@@ -195,10 +195,8 @@ export const morxLigatureThenContextual = (a: number, z: number, x: number, glyp
 };
 
 /**
- * An Apple `morx` table, every subtable on by default: the ligature subtable of `morxLigature` with glyph `x` as the
- * ligature (each glyph `z` after a glyph `a` joined with the glyph before it); a contextual subtable that changes glyph
- * `x` to glyph `y`; `levels` insertion subtables, each putting `count` glyphs `y` after each glyph `y`; then `passes`
- * subtables that change glyph `y` to itself, one glyph for one glyph.
+ * An Apple `morx` table of a ligature, a contextual, `levels` insertion and `passes` one-for-one subtables, on by
+ * default: a font for checking that the characters of the glyphs a one-for-one subtable sets are counted.
  */
 export const morxSharedGlyph = (a: number, z: number, x: number, y: number, glyphs: number, levels: number, count: number, passes: number): Uint8Array => {
   const ligature = morxLigatureSubtable(a, z, glyphs, x);
