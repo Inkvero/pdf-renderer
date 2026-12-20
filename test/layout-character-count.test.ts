@@ -1,10 +1,9 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// In a font whose GDEF table gives no glyph classes, fontkit finds whether a glyph is a mark from its code points, each
-// time a substitution sets the glyph: for a glyph made of many characters, that is work in proportion to them. It is
-// counted for the layout under way, by the copied lookup code and by the meter of fontkit's own, so that the bound on
-// layout work and the time limit hold.
+// The layout of a run counts the characters of a glyph each time a substitution sets the glyph, and the characters a
+// ligature gathers, in the copied lookup code and in fontkit's own, so that the bound on layout work and the time limit
+// hold for fonts with and without glyph classes.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { OTProcessor } from 'fontkit/shapers/DefaultShaper';
@@ -22,13 +21,13 @@ const MARK = 0x301;
 const M = glyphOf(INTER, MARK);
 const counts = globalThis as { __fontCounts?: Record<string, number> };
 
-/** The substitutions that set the id of the glyph they are at, and a ligature of that glyph alone, which makes it anew. */
+/** The substitutions that set the glyph they are at, and a ligature of that glyph alone. */
 type Kind = 'single' | 'multiple' | 'alternate' | 'reverse' | 'ligature';
 
 /**
- * A GSUB table whose feature `ccmp` applies, in this order: a ligature of `length` glyphs `M` into one `M`, which holds
- * all their code points; then `lists` times a chaining context at glyph `M` that calls, `calls` times over, a
- * substitution of `kind` of `M` by itself.
+ * A GSUB table with one feature, `ccmp`, of three lookups: a ligature of `length` glyphs `M` into one `M`; `lists` times
+ * a chaining context at glyph `M` that calls the third lookup `calls` times; and a substitution of `kind` of `M` by
+ * itself: a font for checking the count of the characters of one glyph of `length` characters.
  */
 const gsubOf = (length: number, lists: number, calls: number, kind: Kind = 'single'): Uint8Array => {
   const out: number[] = [];
@@ -177,9 +176,9 @@ afterEach(() => {
   clearMemory();
 });
 
-describe('a glyph of many characters in a font whose GDEF table gives no glyph classes', () => {
+describe('the characters of a glyph, counted each time a substitution sets it', () => {
   for (const kind of ['single', 'multiple', 'alternate', 'reverse', 'ligature'] as const) {
-    it(`has its characters counted at each ${kind} substitution that sets it, by the copied lookup code`, async () => {
+    it(`counts every character of a glyph each time a ${kind} substitution sets it, in the copied lookups`, async () => {
       const added = vi.spyOn(ShapingMeter.prototype, 'add');
       const done = await render(documentOf(100), optionsOf(fontOf(100, 1, 500, kind)));
       expect(done.pageCount).toBe(1);
@@ -187,7 +186,7 @@ describe('a glyph of many characters in a font whose GDEF table gives no glyph c
       expect(steps).toBeGreaterThan(500 * 100);
     });
 
-    it(`has its characters counted at each ${kind} substitution that sets it, by the meter of fontkit's own lookup code`, { timeout: 60_000 }, async () => {
+    it(`counts every character of a glyph each time a ${kind} substitution sets it, in fontkit's own lookups`, { timeout: 60_000 }, async () => {
       const { render: fallbackRender, fontLookups, restore } = await fallback();
       try {
         expect(fontLookups()).toStrictEqual({ fast: false, reason: 'version' });
@@ -202,7 +201,7 @@ describe('a glyph of many characters in a font whose GDEF table gives no glyph c
     });
   }
 
-  it('ends inside the time limit, and without it gives its page', { timeout: 30_000 }, async () => {
+  it('answers inside the time limit, and without it gives its page', { timeout: 30_000 }, async () => {
     const timeoutMs = 400;
     const started = performance.now();
     await expect(render(documentOf(2_000), optionsOf(fontOf(2_000, 16, 15_000), { timeoutMs }))).rejects.toMatchObject({ code: expect.stringMatching(/^(TIMEOUT|DOCUMENT_INVALID)$/) });
@@ -213,8 +212,8 @@ describe('a glyph of many characters in a font whose GDEF table gives no glyph c
   });
 });
 
-describe('a ligature of a glyph of many characters made again and again, in a font with glyph classes', () => {
-  it("has the characters it gathers counted each time, by the meter of fontkit's own lookup code", { timeout: 60_000 }, async () => {
+describe('the characters a ligature gathers, in a font with glyph classes', () => {
+  it("counts what a ligature gathers in fontkit's own lookups, each time", { timeout: 60_000 }, async () => {
     const { render: fallbackRender, restore } = await fallback();
     try {
       const steps: number[] = [];

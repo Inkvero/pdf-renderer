@@ -86,7 +86,7 @@ describe('the reads of the layout tables of a font', () => {
   });
 });
 
-describe('a lookup try as large as its tables allow', () => {
+describe('a lookup try, counted in full', () => {
   it('is checked against the bound on layout work and the time limit before its search of the coverage runs', () => {
     // The coverage of the lookup's one subtable holds as many entries as a coverage can, `a` the last of them.
     const widest = 65_535;
@@ -102,7 +102,7 @@ describe('a lookup try as large as its tables allow', () => {
     }
   });
 
-  it('is checked before the walk back over a reverse chaining backtrack as long as its tables allow', () => {
+  it('checks the walk back over a reverse chaining backtrack before it is made', () => {
     // A reverse chaining lookup whose backtrack has as many entries as offsets to one shared coverage can reach.
     const longest = 32_761;
     const font = withTable(INTER, 'GSUB', gsubTable([{ reverse: { glyph: A, to: B, backtrack: longest } }]));

@@ -119,10 +119,9 @@ export const morxTable = (settings: readonly (readonly [number, number])[], from
 };
 
 /**
- * An Apple `morx` table with one rearrangement subtable, on by default: glyphs `edge` (the others are of no class it
- * names) start and end a range. At the second `edge` glyph of a text the range starts at its first glyph; at every later
- * `edge` glyph the range is reordered (the first two glyphs and the last two exchanged) and the machine stays there, as
- * long as the library's own limit on such steps allows.
+ * An Apple `morx` table with one rearrangement subtable, on by default, in which glyphs `edge` start and end a range
+ * that is reordered by `verb` at each later `edge` glyph without moving on: a font for checking that every glyph a
+ * reordering moves is counted.
  */
 export const morxReordering = (edge: readonly number[], verb = 0xf): Uint8Array => {
   const u16 = (...values: number[]): number[] => values.flatMap((value) => [(value >> 8) & 0xff, value & 0xff]);
@@ -163,9 +162,9 @@ const morxOf = (subtables: number[][]): Uint8Array => {
 };
 
 /**
- * An Apple `morx` table of two subtables, on by default: the first puts `count` glyphs `inserted` (by default `a`) after
- * each glyph `a`; the second starts a range at glyph `b` and, at glyph `z`, ends it there, reorders it by `verb` and
- * stays, as long as the library's own limit on such steps allows.
+ * An Apple `morx` table of two subtables, on by default: an insertion of `count` glyphs `inserted` (by default `a`)
+ * after each glyph `a`, then a rearrangement of the range from glyph `b` to glyph `z` by `verb`, without moving on: a
+ * font for checking that the glyphs inserted into a run and then moved are counted.
  */
 export const morxInsertingReordering = (a: number, b: number, z: number, count: number, verb = 3, inserted = a): Uint8Array => {
   const insertion = morxSubtable(5, 5, classesOf(new Map([[a, 4]])), u16s(0, 0, 0, 0, 1, 0, 0, 0, 0, 1), u16s(0, 0, 0xffff, 0xffff, 0, (count & 31) << 5, 0, 0xffff), {
@@ -177,9 +176,9 @@ export const morxInsertingReordering = (a: number, b: number, z: number, count: 
 };
 
 /**
- * An Apple `morx` table of two subtables, on by default: the ligature subtable of `morxLigature` (each glyph `z` after a
- * glyph `a` joined with the glyph before it into one glyph `a`), then a contextual subtable that changes glyph `a` to
- * glyph `x`, and glyph `x` to itself, and stays, as long as the library's own limit on such steps allows.
+ * An Apple `morx` table of two subtables, on by default: the ligature subtable of `morxLigature`, then a contextual
+ * subtable that sets glyph `a` to glyph `x`, and glyph `x` to itself, without moving on: a font for checking that the
+ * characters of a glyph are counted each time a step sets it.
  */
 export const morxLigatureThenContextual = (a: number, z: number, x: number, glyphs: number): Uint8Array => {
   const ligature = morxLigatureSubtable(a, z, glyphs);
@@ -196,8 +195,9 @@ export const morxLigatureThenContextual = (a: number, z: number, x: number, glyp
 };
 
 /**
- * An Apple `morx` table with one ligature subtable, on by default: after a glyph `a`, each glyph `z` is joined with the
- * glyph before it into one glyph `a`, which holds the characters of both. The font has `glyphs` glyphs.
+ * An Apple `morx` table with one ligature subtable, on by default, that joins each glyph `z` after a glyph `a` with the
+ * glyph before it into one glyph `a`; the font has `glyphs` glyphs: a font for checking that the characters a ligature
+ * gathers are counted.
  */
 export const morxLigature = (a: number, z: number, glyphs: number): Uint8Array => morxOf([morxLigatureSubtable(a, z, glyphs)]);
 

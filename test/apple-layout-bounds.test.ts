@@ -50,19 +50,18 @@ describe('layout by Apple layout tables', () => {
   it('counts every glyph a reordering moves', async () => {
     counts.__fontCounts = {};
     await render(documentOf([word(100)]), optionsOf());
-    // The machine stays at the last glyph as long as the library allows (4,096 steps a glyph), each time reordering all
-    // 104 glyphs.
+    // Each of the library's 4,096 steps a glyph counts the 104 glyphs it reorders.
     expect(counts.__fontCounts.steps).toBeGreaterThan(4_096 * 104 * 100);
   });
 
-  it('ends inside the time limit when reorderings fill a long text', { timeout: 30_000 }, async () => {
+  it('answers inside the time limit for a long text laid out with reordering', { timeout: 30_000 }, async () => {
     const timeoutMs = 400;
     const started = performance.now();
     await expect(render(documentOf(Array.from({ length: 40 }, (_, i) => word(200 + i))), optionsOf({ timeoutMs }))).rejects.toMatchObject({ code: 'TIMEOUT' });
     expect(performance.now() - started).toBeLessThan(1.25 * timeoutMs);
   });
 
-  it('ends inside the time limit when a text holds one long reordered run', { timeout: 30_000 }, async () => {
+  it('answers inside the time limit for one long run laid out with reordering', { timeout: 30_000 }, async () => {
     const timeoutMs = 400;
     const font = withTable(INTER, 'morx', morxReordering([B, Z], 3));
     const started = performance.now();
@@ -75,7 +74,7 @@ describe('layout by Apple layout tables', () => {
     ['one', 7, 3, 2_000],
     ['another', 15, 1, 500],
   ] as const) {
-    it(`ends inside the time limit when inserted glyphs lengthen a run that is then reordered (${name})`, { timeout: 30_000 }, async () => {
+    it(`answers inside the time limit when a run is lengthened and reordered (${name})`, { timeout: 30_000 }, async () => {
       const timeoutMs = 400;
       const font = withTable(INTER, 'morx', morxInsertingReordering(A, B, Z, count, verb));
       const started = performance.now();
@@ -89,7 +88,7 @@ describe('layout by Apple layout tables', () => {
     const font = withTable(INTER, 'morx', morxReordering([B, Z], 0));
     const done = await render(documentOf([`bz${'a'.repeat(2_000)}z`], 0.1), optionsOf({}, font));
     expect(done.pageCount).toBe(1);
-    // The machine stays at the last glyph as long as the library allows, 4,096 steps a glyph, without moving any glyph.
+    // Each of the library's 4,096 steps a glyph is counted, also when it moves no glyph.
     const steps = ticks.mock.calls.reduce((sum, [count]) => sum + count, 0);
     expect(steps).toBeGreaterThan(4_000 * 2_000);
   });
@@ -132,7 +131,7 @@ describe('layout by Apple layout tables', () => {
     }
   });
 
-  describe('a glyph that holds many characters, made again at every step of a run', () => {
+  describe('the characters of a glyph, counted at each step of a run that sets it', () => {
     const X = glyphOf(INTER, 0x62);
     const font = withTable(INTER, 'morx', morxLigatureThenContextual(A, Z, X, GLYPHS));
     /** fontkit's own ligature step in place of the copy, as when its code is not the code copied. */
@@ -159,7 +158,7 @@ describe('layout by Apple layout tables', () => {
         const added = vi.spyOn(ShapingMeter.prototype, 'add');
         const done = await around(() => render(documentOf([`a${'z'.repeat(100)}`], 0.1), optionsOf({}, font)));
         expect(done.pageCount).toBe(1);
-        // The machine stays as long as the library allows, 4,096 steps a glyph, each making the glyph of 101 characters.
+        // Each of the library's 4,096 steps a glyph counts the 101 characters of the glyph it sets.
         const steps = added.mock.calls.reduce((sum, [count]) => sum + count, 0);
         expect(steps).toBeGreaterThan(4_000 * 101 * 101);
       });
@@ -174,7 +173,7 @@ describe('layout by Apple layout tables', () => {
         expect(steps).toBeGreaterThan(1.5 * 4_000 * 101 * 101);
       });
 
-      it(`ends inside the time limit for a long text (${name})`, { timeout: 30_000 }, async () => {
+      it(`answers inside the time limit for a long text (${name})`, { timeout: 30_000 }, async () => {
         const timeoutMs = 400;
         const started = performance.now();
         await around(() =>
