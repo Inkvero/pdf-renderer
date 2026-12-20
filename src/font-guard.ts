@@ -117,7 +117,7 @@ export function guardFont(font: Font, owner: FontOwner, meterLayout: (font: Font
     // metrics, by the subset of a CFF font for each glyph it writes): counted while it is alive (`letPathGo`), or, where
     // that cannot be done, as kept with the object.
     const letGo = letPathGo(glyph, found);
-    now.hold(glyphCharge(kept, owner, id) + 16 * (characters?.length ?? 0) + (letGo ? 0 : found * CHARGES.pathCommand));
+    now.hold(glyphCharge(kept, owner, id) + CHARGES.glyphEntries + 16 * (characters?.length ?? 0) + (letGo ? 0 : found * CHARGES.pathCommand));
     if (kept.directory.tables['CFF ']) holdSubroutines(kept, owner, id, letGo);
   };
 

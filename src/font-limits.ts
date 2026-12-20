@@ -14,6 +14,7 @@ export const CHARGES: Readonly<{
   glyphCFF: number;
   glyphSimple: number;
   glyphOther: number;
+  glyphEntries: number;
   pathCommand: number;
   timesGPOS: number;
   timesGDEF: number;
@@ -45,6 +46,11 @@ export const CHARGES: Readonly<{
   glyphCFF: 1_304,
   glyphSimple: 776,
   glyphOther: 712,
+  /**
+   * The entries a glyph object made takes in what the library keeps by glyph while it reads a font (the glyphs counted,
+   * the checks of their programs, their outlines): as the tables they are in hold them, up to twice that as they double.
+   */
+  glyphEntries: 192,
   /** A path command of a glyph's path while the path is alive. */
   pathCommand: 300,
   /** What numbers and positions of these tables count for more than elsewhere: their structs are larger. */

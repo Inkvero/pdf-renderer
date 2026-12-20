@@ -271,7 +271,7 @@ describe('the paths of the glyphs of a font', () => {
     }
   });
 
-  it('counts a glyph object by its kind, and 16 bytes for each of its characters', () => {
+  it('counts a glyph object by its kind, with its entries in what is kept by glyph, and 16 bytes for each of its characters', () => {
     const made = (fonts: FontInput[], family: string, id: number, characters?: number[]): number => {
       const book = new FontBook(fonts, {});
       const now = book.session;
@@ -282,11 +282,12 @@ describe('the paths of the glyphs of a font', () => {
       return held.mock.calls[0]![0];
     };
     // A glyph with an outline of its own, one made of parts, an empty one: TrueType; and a CFF glyph.
-    expect(made(inter(), 'Inter', glyphOf(INTER, 0x61), [0x61])).toBe(CHARGES.glyphSimple + 16);
-    expect(made(inter(), 'Inter', glyphOf(INTER, 0xe9), [0xe9, 0x301])).toBe(CHARGES.glyphOther + 32);
-    expect(made(inter(), 'Inter', glyphOf(INTER, 0x20))).toBe(CHARGES.glyphOther);
-    expect(made(optionsOf('Calls', subroutinesFont('Calls', FIRST, 2, 4, 8)).fonts, 'Calls', 2)).toBe(CHARGES.glyphCFF);
-    expect([CHARGES.glyphCFF, CHARGES.glyphSimple, CHARGES.glyphOther]).toEqual([1_304, 776, 712]);
+    const entries = CHARGES.glyphEntries;
+    expect(made(inter(), 'Inter', glyphOf(INTER, 0x61), [0x61])).toBe(CHARGES.glyphSimple + entries + 16);
+    expect(made(inter(), 'Inter', glyphOf(INTER, 0xe9), [0xe9, 0x301])).toBe(CHARGES.glyphOther + entries + 32);
+    expect(made(inter(), 'Inter', glyphOf(INTER, 0x20))).toBe(CHARGES.glyphOther + entries);
+    expect(made(optionsOf('Calls', subroutinesFont('Calls', FIRST, 2, 4, 8)).fonts, 'Calls', 2)).toBe(CHARGES.glyphCFF + entries);
+    expect([CHARGES.glyphCFF, CHARGES.glyphSimple, CHARGES.glyphOther, entries]).toEqual([1_304, 776, 712, 192]);
   });
 
   it('keeps counted what making a path leaves for good: the glyph objects of the parts of a glyph', () => {
@@ -301,7 +302,7 @@ describe('the paths of the glyphs of a font', () => {
     expect(now.enter(() => glyph.path.commands.length)).toBeGreaterThan(0);
     const parts = held.mock.calls.slice(1).map(([bytes]) => bytes);
     expect(parts.length).toBeGreaterThanOrEqual(2);
-    expect(parts.every((bytes) => bytes === CHARGES.glyphSimple)).toBe(true);
+    expect(parts.every((bytes) => bytes === CHARGES.glyphSimple + CHARGES.glyphEntries)).toBe(true);
     expect(given.mock.calls).toHaveLength(1);
     // What is given back is the path and the numbers read for it; the parts stay counted, and so does what the fonts read.
     expect(now.programs).toBe(before.programs + parts.reduce((sum, bytes) => sum + bytes, 0));

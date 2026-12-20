@@ -8,7 +8,7 @@ import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import * as r from 'restructure';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { TABLE_SIZES as S } from '../src/font-limits.ts';
+import { CHARGES, TABLE_SIZES as S } from '../src/font-limits.ts';
 import { FontOwner, TableReader } from '../src/font-reader.ts';
 import { FontBook } from '../src/fonts.ts';
 import { clearMemory } from '../src/index.ts';
@@ -326,6 +326,27 @@ describe('the sizes what a table holds is counted by', () => {
       return list;
     });
     sized(S.layoutList, counted - shell, 'count of the work of a list');
+  }, LONG);
+
+  it('counts the entries of the glyphs a font makes in what is kept by glyph at no less than the engine holds, on both sides of each doubling', () => {
+    // A glyph object made is kept in a weak set, and its id in two maps: of the checks of its program, and of its outline.
+    const glyphs = Array.from({ length: 4_097 }, (_, id) => ({ id }));
+    const outline = { commands: 1 };
+    for (const count of [1, 2, 3, 4, 5, 8, 9, 16, 17, 32, 33, 64, 65, 128, 129, 256, 257, 512, 513, 1_024, 1_025, 2_048, 2_049, 4_000, 4_096, 4_097]) {
+      const held = measured(() => {
+        const seen = new WeakSet<object>();
+        const checked = new Map<number, number>();
+        const outlines = new Map<number, object>();
+        for (let id = 0; id < count; id += 1) {
+          seen.add(glyphs[id]!);
+          checked.set(id, 3);
+          outlines.set(id, outline);
+        }
+        return [seen, checked, outlines];
+      }, count > 1_000 ? 40 : count > 100 ? 400 : FEWER);
+      const bare = measured(() => [new WeakSet(), new Map(), new Map()], FEWER);
+      expect(CHARGES.glyphEntries * count, `${count} glyphs: ${CHARGES.glyphEntries * count} for ${(held - bare).toFixed(0)} held`).toBeGreaterThanOrEqual(held - bare);
+    }
   }, LONG);
 
   it('counts a string read from a table as the engine holds it', () => {
