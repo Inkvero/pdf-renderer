@@ -19,6 +19,7 @@ import type { AppleLigatureProcessor } from '../vendor/fontkit-lookups/apple-lig
 interface Info {
   isMark: boolean;
   markAttachment: number | null;
+  codePoints?: readonly number[];
 }
 interface Coverage {
   version: number;
@@ -625,6 +626,19 @@ function lookupsForFeatures(this: Processor, features: string[] = [], exclude?: 
   return all.sort((a, b) => a.index - b.index);
 }
 
+/**
+ * Whether a glyph of the run holds more than a few code points: a ligature gathers them one by one, and a font without
+ * glyph classes tests them each time a glyph's id is set, work the tables do not tell. Then each step of the lookup is
+ * counted (the twin). Looked at once a lookup, a walk of the run as long as the lookup's own first one. Within a lookup,
+ * a glyph made there of many code points is not gathered again at a later place (a ligature takes the glyphs after
+ * it), and the lookups a context calls at one place count the run as it was there for each of them: at most a few code
+ * points a glyph of it, so what they gather stays within a few times what they count.
+ */
+const holdsLongGlyph = (glyphs: readonly Info[]): boolean => {
+  for (const glyph of glyphs) if ((glyph.codePoints?.length ?? 0) > 16) return true;
+  return false;
+};
+
 /** As the library does it, but for the counts and the twin. */
 function applyLookups(this: Processor, lookups: LookupEntry[], glyphs: Info[], positions: unknown): void {
   library!.applyLookups.call(this, [], glyphs, positions);
@@ -639,7 +653,7 @@ function applyLookups(this: Processor, lookups: LookupEntry[], glyphs: Info[], p
     let { length } = glyphs;
     let each = scale.at(index, length);
     // From a quarter of what the run may take each step is counted, so that no font is refused for work it does not do.
-    const limit = meter.steps + each * length > meter.roughly ? 0 : most;
+    const limit = meter.steps + each * length > meter.roughly || holdsLongGlyph(glyphs) ? 0 : most;
     let whole = each * length <= limit;
     meter.add(whole ? (1 + each) * length : length);
     let worker = each <= limit ? this : twinOf(this as Metered);

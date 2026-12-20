@@ -146,9 +146,9 @@ const gsubOf = (length: number, lists: number, calls: number, kind: Kind = 'sing
   return new Uint8Array(out);
 };
 
-/** Inter with that GSUB table and without GDEF and GPOS tables (found by no reader). */
-const fontOf = (length: number, lists: number, calls: number, kind: Kind = 'single'): Uint8Array =>
-  withTablesRenamed(withTable(INTER, 'GSUB', gsubOf(length, lists, calls, kind)), ['GDEF', 'GPOS']);
+/** Inter with that GSUB table and without GPOS and (unless `classes`) GDEF tables (found by no reader). */
+const fontOf = (length: number, lists: number, calls: number, kind: Kind = 'single', classes = false): Uint8Array =>
+  withTablesRenamed(withTable(INTER, 'GSUB', gsubOf(length, lists, calls, kind)), classes ? ['GPOS'] : ['GDEF', 'GPOS']);
 
 const documentOf = (length: number): DocumentNode => ({
   meta: { title: 'Marks', author: 'Example Garden Supply', lang: 'en', creationDate: '2026-12-01' },
@@ -210,5 +210,26 @@ describe('a glyph of many characters in a font whose GDEF table gives no glyph c
     clearMemory();
     const done = await render(documentOf(2_000), optionsOf(fontOf(2_000, 1, 15_000)));
     expect(done.pageCount).toBe(1);
+  });
+});
+
+describe('a ligature of a glyph of many characters made again and again, in a font with glyph classes', () => {
+  it("has the characters it gathers counted each time, by the meter of fontkit's own lookup code", { timeout: 60_000 }, async () => {
+    const { render: fallbackRender, restore } = await fallback();
+    try {
+      const steps: number[] = [];
+      for (const calls of [1, 500]) {
+        counts.__fontCounts = {};
+        const done = await fallbackRender(documentOf(1_000), optionsOf(fontOf(1_000, 1, calls, 'ligature', true)));
+        expect(done.pageCount).toBe(1);
+        steps.push(counts.__fontCounts.steps!);
+      }
+      console.info(`steps ${steps.join(' ')}`);
+      // 499 more ligatures of the one glyph, each gathering its 1,000 characters.
+      expect(steps[1]! - steps[0]!).toBeGreaterThan(499 * 1_000);
+    } finally {
+      restore();
+      vi.resetModules();
+    }
   });
 });
