@@ -340,7 +340,7 @@ Its bounds are its own, and each refuses (a text over one is never accepted), ch
 | fonts, fallback families, font bytes | as for `render`: 64, 8, `maxInputBytes` | as for `render` |
 | the copy of the paragraph | what `maxInputBytes` leaves after the fonts; a string used by several inlines counts at every use | `LIMIT_EXCEEDED`, `maxInputBytes` |
 
-`render` takes longer left-to-right texts, so a text over a cap can be drawn by a render and still be refused by the check. A check does no shaping and its work is linear in the text. Nothing yields inside one paragraph, so a check under way holds the event loop until it ends; `timeoutMs` stops it (with `TIMEOUT`), and an aborted `signal` is read before any work. A checker holds its parsed fonts until it is dropped, outside the bound of `rememberFonts`.
+`render` takes longer left-to-right texts, so a text over a cap can be drawn by a render and still be refused by the check. A check does no shaping and its work is linear in the text. Nothing yields inside one paragraph, so a check under way holds the event loop until it ends; `timeoutMs` stops it (with `TIMEOUT`), and an aborted `signal` is read before any work. A checker holds its parsed fonts until it is dropped, outside the bound of `rememberFonts`. What its checks make of the fonts is counted against `maxFontTables` and let go once it passes half of that, when the next check reads the fonts again within its own time limit.
 
 ## Determinism
 

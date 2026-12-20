@@ -259,10 +259,12 @@ These are documented, and a text that meets one is either refused by the check a
 | Code | When | `details` |
 | --- | --- | --- |
 | `DOCUMENT_INVALID` | An option, the `style` or the `lang` is not accepted (more than 8 fallback families included), or the paragraph is malformed. | `path`, starting at `options`, `paragraph`, `options.style` or `options.lang`; for more than 8 fallback families it is `options.fallbackFonts` |
-| `LIMIT_EXCEEDED` | A cap above, a limit on the fonts (`maxFonts`, `maxInputBytes`), or the input over what `maxInputBytes` leaves after the fonts. | `limit` and `value` |
+| `LIMIT_EXCEEDED` | A cap above, a limit on the fonts (`maxFonts`, `maxInputBytes`, `maxFontTables`), or the input over what `maxInputBytes` leaves after the fonts. | `limit` and `value` |
 | `TIMEOUT`, `ABORTED` | Past `timeoutMs`, or the signal was aborted. | as for `render` |
 
 A checker holds the parsed fonts until it is dropped. They are outside the 16,000,000 bytes that `rememberFonts` keeps between renders, so many checkers with large fonts hold that much memory each.
+
+The glyphs the checks make of the fonts stay with the checker, and are counted against the memory the fonts of one render may take (`maxFontTables`, see [Font files](limits.md#font-files)). Once they pass half of it, the next check reads the fonts again first, within its own `timeoutMs` and `signal`, and what the checks before made is let go: a checker used for any number of checks stays within that memory and is not refused for what earlier checks made. One check whose text alone makes more than the fonts may take is refused with `LIMIT_EXCEEDED`, `{ limit: 'maxFontTables', value }`, and the checks after it go on.
 
 ```ts
 const checker = await createTextChecker({ fonts, fallbackFonts: ['DejaVu Sans Mono'] });

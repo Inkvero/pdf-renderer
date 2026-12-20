@@ -124,6 +124,8 @@ export interface FontCounts {
   budget?: number;
   /** Renders that were done again on fonts read for them alone (a count kept on a shared font passed a bound). */
   secondRuns?: number;
+  /** Books of a text checker opened again because what its checks made of the fonts passed half of their budget. */
+  checkerReopened?: number;
   /** Reads of a font table that no render or checker was counting (outside `FontSession.enter`). */
   outsideReads?: number;
   /** Reads of one table over its length: the largest ratio of `reads` to `readsPerByte * length + readsBase`. */
