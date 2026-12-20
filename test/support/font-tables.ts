@@ -124,7 +124,7 @@ export const morxTable = (settings: readonly (readonly [number, number])[], from
  * `edge` glyph the range is reordered (the first two glyphs and the last two exchanged) and the machine stays there, as
  * long as the library's own limit on such steps allows.
  */
-export const morxReordering = (edge: readonly number[]): Uint8Array => {
+export const morxReordering = (edge: readonly number[], verb = 0xf): Uint8Array => {
   const u16 = (...values: number[]): number[] => values.flatMap((value) => [(value >> 8) & 0xff, value & 0xff]);
   const u32 = (...values: number[]): number[] => values.flatMap((value) => [...u16(value >>> 16), ...u16(value & 0xffff)]);
   const low = Math.min(...edge);
@@ -134,9 +134,62 @@ export const morxReordering = (edge: readonly number[]): Uint8Array => {
   // Three states by five classes (end of text, none, deleted, end of line, edge), and four entries: advance; mark the
   // first and go to state 1; go to state 2; mark the last, reorder and stay.
   const states = u16(0, 0, 0, 0, 1, 0, 2, 0, 0, 2, 0, 2, 0, 0, 3);
-  const entries = u16(0, 0, 1, 0x8000, 2, 0, 2, 0x2000 | 0x4000 | 0xf);
+  const entries = u16(0, 0, 1, 0x8000, 2, 0, 2, 0x2000 | 0x4000 | verb);
   const header = 16;
   const table = [...u32(5, header, header + classes.length, header + classes.length + states.length), ...classes, ...states, ...entries];
   const subtable = [...u32(12 + table.length, 0, 1), ...table];
   return new Uint8Array([...u16(2, 0), ...u32(1), ...u32(1, 16 + subtable.length, 0, 1), ...subtable]);
+};
+
+const u16s = (...values: number[]): number[] => values.flatMap((value) => [(value >> 8) & 0xff, value & 0xff]);
+const u32s = (...values: number[]): number[] => values.flatMap((value) => [...u16s(value >>> 16), ...u16s(value & 0xffff)]);
+/** A class look-up of format 8 over the glyphs `classes` names; others are of class 1 (none). */
+const classesOf = (classes: ReadonlyMap<number, number>): number[] => {
+  const low = Math.min(...classes.keys());
+  const high = Math.max(...classes.keys());
+  return [...u16s(8, low, high - low + 1), ...u16s(...Array.from({ length: high - low + 1 }, (_, i) => classes.get(low + i) ?? 1))];
+};
+/** A subtable of an Apple `morx` table, on by default: its type, its state table, and data after it at `tail(offset)`. */
+const morxSubtable = (type: number, nClasses: number, classes: number[], states: number[], entries: number[], tail: { pointers: number; data: (at: number) => [number[], number[]] } = { pointers: 0, data: () => [[], []] }): number[] => {
+  const header = 16 + 4 * tail.pointers;
+  const end = header + classes.length + states.length + entries.length;
+  const [pointers, data] = tail.data(end);
+  const table = [...u32s(nClasses, header, header + classes.length, header + classes.length + states.length), ...pointers, ...classes, ...states, ...entries, ...data];
+  return [...u32s(12 + table.length, type, 1), ...table];
+};
+const morxOf = (subtables: number[][]): Uint8Array => {
+  const all = subtables.flat();
+  return new Uint8Array([...u16s(2, 0), ...u32s(1), ...u32s(1, 16 + all.length, 0, subtables.length), ...all]);
+};
+
+/**
+ * An Apple `morx` table of two subtables, on by default: the first puts `count` glyphs `inserted` (by default `a`) after
+ * each glyph `a`; the second starts a range at glyph `b` and, at glyph `z`, ends it there, reorders it by `verb` and
+ * stays, as long as the library's own limit on such steps allows.
+ */
+export const morxInsertingReordering = (a: number, b: number, z: number, count: number, verb = 3, inserted = a): Uint8Array => {
+  const insertion = morxSubtable(5, 5, classesOf(new Map([[a, 4]])), u16s(0, 0, 0, 0, 1, 0, 0, 0, 0, 1), u16s(0, 0, 0xffff, 0xffff, 0, (count & 31) << 5, 0, 0xffff), {
+    pointers: 1,
+    data: (at) => [u32s(at), u16s(...Array.from({ length: 31 }, () => inserted))],
+  });
+  const reordering = morxSubtable(0, 5, classesOf(new Map([[b, 4], [z, 4]])), u16s(0, 0, 0, 0, 1, 0, 0, 0, 0, 2), u16s(0, 0, 1, 0x8000, 1, 0x2000 | 0x4000 | verb));
+  return morxOf([insertion, reordering]);
+};
+
+/**
+ * An Apple `morx` table with one ligature subtable, on by default: after a glyph `a`, each glyph `z` is joined with the
+ * glyph before it into one glyph `a`, which holds the characters of both. The font has `glyphs` glyphs.
+ */
+export const morxLigature = (a: number, z: number, glyphs: number): Uint8Array => {
+  // Six classes (end of text, none, deleted, end of line, a, z); state 1 is after an `a`. Entries: nothing; take the
+  // glyph as a component; take it and join the last two.
+  const ligature = morxSubtable(2, 6, classesOf(new Map([[a, 4], [z, 5]])), u16s(0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 2), u16s(0, 0, 0, 1, 0x8000, 0, 1, 0x8000 | 0x2000, 0), {
+    pointers: 3,
+    data: (at) => {
+      const actions = u32s(0, 0x80000000);
+      const parts = u16s(...Array.from({ length: glyphs }, () => 0));
+      return [u32s(at, at + actions.length, at + actions.length + parts.length), [...actions, ...parts, ...u16s(a)]];
+    },
+  });
+  return morxOf([ligature]);
 };

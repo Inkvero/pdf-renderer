@@ -656,7 +656,7 @@ function installOnEngine(font: object, layoutEngine: unknown, account: FileAccou
     if (aside !== undefined) {
       if (faster) fasterLookups.declined += 1;
       tally('layoutsFallback');
-      meterEngine(layoutEngine, font as Font, meter, true);
+      meterEngine(layoutEngine, font as Font, meter, true, codeOf);
     } else {
       for (const [processor, isGpos, Iterator, GlyphInfo] of processors) {
         const methods = processorMethods(
@@ -676,7 +676,7 @@ function installOnEngine(font: object, layoutEngine: unknown, account: FileAccou
         if (faster) fasterLookups.installed += 1;
       }
       if (processors.length > 0) tally('layoutsCopied');
-      meterEngine(layoutEngine, font as Font, meter, false);
+      meterEngine(layoutEngine, font as Font, meter, false, codeOf);
     }
   } catch (error) {
     meteredEngines.set(engine, error instanceof RenderError ? error : unmeteredLayout());

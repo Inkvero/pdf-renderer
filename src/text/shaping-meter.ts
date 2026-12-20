@@ -3,15 +3,17 @@
 
 // The work of laying out text, counted for one render (`ShapingMeter`, bounds of row 13 of the font rules): by the
 // copied lookup code (`src/vendor/fontkit-lookups/`) where it is installed; by the meter of this file on fontkit's own
-// processors where that copy stands aside (another fontkit); and on the processor of Apple's tables (`morx`), which the
-// copy does not cover. Everything is put on the processors of one font object as own properties, never on their
-// prototypes.
+// processors where that copy stands aside (another fontkit); and on the processor of Apple's tables (`morx`), with its
+// ligature step copied (`src/vendor/fontkit-lookups/apple-ligature.ts`) where fontkit's code is the code copied.
+// Everything is put on the processors of one font object as own properties, never on their prototypes.
 
 import type { Font } from 'fontkit';
 import { RenderError } from '../errors.ts';
 import { CAPS, CHARGES, ENFORCE_LAYOUT, enforced, most } from '../font-limits.ts';
 import type { FontOwner, FontSession } from '../font-reader.ts';
 import type { LayoutMeter } from '../vendor/fontkit-lookups/counted.ts';
+import { countedLigature } from '../vendor/fontkit-lookups/apple-ligature.ts';
+import type { AppleLigatureProcessor } from '../vendor/fontkit-lookups/apple-ligature.ts';
 
 interface Info {
   isMark: boolean;
@@ -123,11 +125,6 @@ interface AppleProcessor {
   processSubtable(subtable: unknown, glyphs: unknown[]): unknown;
   glyphs: unknown[];
   _insertGlyphs(index: number, action: number, count: number, before: boolean): number;
-  /** Its own property, bound to it: the name is the library's. */
-  processIndicRearragement(glyph: unknown, entry: { flags: number }, index: number): unknown;
-  /** The glyphs marked first and last by the rearrangement subtable that runs. */
-  firstGlyph: number | null;
-  lastGlyph: number | null;
 }
 interface Inside extends Font {
   _variationProcessor?: unknown;
@@ -337,10 +334,10 @@ const rangesOf = new WeakMap<Font, number>();
  * copied lookup code is not on: the fallback by method name, and on Apple's tables. Throws `unmeteredLayout()` when
  * a processor lacks a method the counts need.
  */
-export function meterEngine(engine: unknown, font: Font, meter: LayoutMeter, fallback: boolean): void {
+export function meterEngine(engine: unknown, font: Font, meter: LayoutMeter, fallback: boolean, codeOf: (fn: object) => string): void {
   const inner = (engine as { engine?: { GSUBProcessor?: Processor | null; GPOSProcessor?: Processor | null; morxProcessor?: AppleProcessor } } | null)?.engine;
   if (typeof inner !== 'object' || inner === null) return;
-  if (inner.morxProcessor) meterApple(inner.morxProcessor, meter);
+  if (inner.morxProcessor) meterApple(inner.morxProcessor, meter, codeOf);
   if (!fallback) return;
   const ranges = classRanges(font);
   for (const processor of [inner.GSUBProcessor, inner.GPOSProcessor]) if (processor) meterProcessor(processor, ranges);
@@ -809,22 +806,55 @@ const markBase = (glyphs: readonly Info[], index: number): number => {
 };
 
 /**
- * The state machines of Apple's tables. The library holds each layout to a number of steps that do not advance (and of
- * glyphs inserted), `limits.ops`, which it counts down itself as a plain number. A run of one subtable is checked before
- * it starts as if it took all the steps left (against the bound and the clock), and counted exactly once it is done: one
- * step for each glyph it advances over, and the steps it took from `limits.ops`. A verb that reorders glyphs is counted
- * inside the run by the glyphs it moves, so that the clock is read and the bound checked as those add up; a glyph inserted
- * is checked against the cap on the glyphs of a run where it is inserted.
+ * fontkit 3.0.0's functions of the processor of Apple's tables that the copied ligature step (`countedLigature`) stands
+ * in for or rests on, by fingerprint (`fingerprint` in `src/fonts.ts`). Where they differ, fontkit's own ligature step
+ * runs and the code points it joins are counted as it reads them (`countSpreads`).
+ * @internal
  */
-function meterApple(processor: AppleProcessor, meter: LayoutMeter): void {
-  if (typeof processor.processSubtable !== 'function' || typeof processor._insertGlyphs !== 'function' || !Object.hasOwn(processor, 'processIndicRearragement')) throw unmeteredLayout();
-  const { processSubtable, _insertGlyphs, processIndicRearragement } = processor;
-  processor.processIndicRearragement = (glyph, entry, index) => {
-    const done = processIndicRearragement(glyph, entry, index);
-    // A verb moves the glyphs from the first marked to the last, if both are marked (counted also when too few to move).
-    if ((entry.flags & 0xf) !== 0 && processor.lastGlyph !== null) meter.add(Math.max(1, processor.lastGlyph - (processor.firstGlyph ?? 0) + 1));
-    return done;
-  };
+export const FONTKIT_APPLE_CODE: Readonly<Record<string, string>> = Object.freeze({
+  'AATMorxProcessor.processLigature': '1de73def235b8c:1292',
+  'AATMorxProcessor.getProcessor': '0cf1391f3e8a22:384',
+});
+
+/** The methods by which fontkit's code for Apple's tables changes an array; each is counted on the run's glyphs. */
+export const COUNTED_ARRAY_METHODS = ['splice', 'push', 'pop', 'shift', 'unshift', 'reverse', 'sort', 'fill', 'copyWithin'] as const;
+
+/**
+ * The state machines of Apple's tables, counted in one place, the array of the run's glyphs that fontkit's code changes:
+ * for the time of a layout it has methods of its own (`COUNTED_ARRAY_METHODS`) that count the glyphs each call moves,
+ * wherever fontkit calls them (a verb that reorders, an insertion, the last pass that takes deleted glyphs out), so the
+ * clock is read and the bound checked as they add up. The steps of the machines: the library holds each layout to a
+ * number of steps that do not advance (and of glyphs inserted), `limits.ops`, which it counts down itself; a run of one
+ * subtable is checked before it starts as if it took all the steps left, and counted exactly once it is done (one step
+ * for each glyph it advances over, and the steps taken from `limits.ops`); inside it, the clock is read every
+ * `CAPS.clockSteps` steps. The code points a ligature joins are counted inside its loop, by the copied ligature step
+ * where fontkit's code is the code it was copied from, else as fontkit reads them. A glyph inserted is checked against
+ * the cap on the glyphs of a run where it is inserted.
+ */
+function meterApple(processor: AppleProcessor, meter: LayoutMeter, codeOf: (fn: object) => string): void {
+  const own = (name: string): boolean => Object.hasOwn(processor, name) && typeof (processor as unknown as Record<string, unknown>)[name] === 'function';
+  if (typeof processor.process !== 'function' || typeof processor.processSubtable !== 'function' || typeof processor._insertGlyphs !== 'function') throw unmeteredLayout();
+  if (!STEPS.every(own)) throw unmeteredLayout();
+  const { process, processSubtable, _insertGlyphs } = processor;
+  const proto = Object.getPrototypeOf(processor) as Record<string, unknown>;
+  const copied = Object.entries(FONTKIT_APPLE_CODE).every(([key, code]) => {
+    const fn = proto[key.slice(key.indexOf('.') + 1)];
+    return typeof fn === 'function' && codeOf(fn) === code;
+  });
+  const steps = processor as unknown as Record<string, (glyph: unknown, entry: unknown, index: number) => unknown>;
+  if (copied) steps.processLigature = countedLigature(meter).bind(processor as unknown as AppleLigatureProcessor) as never;
+  // Each step a machine takes calls one of these; every `CAPS.clockSteps` of them the clock is read.
+  let taken = 0;
+  for (const name of STEPS) {
+    const step = steps[name]!;
+    steps[name] = (glyph, entry, index) => {
+      if (++taken === TICK) {
+        taken = 0;
+        meter.tick(TICK);
+      }
+      return step(glyph, entry, index);
+    };
+  }
   processor._insertGlyphs = function (index, action, count, before) {
     most('sequence', count);
     meter.glyphs(this.glyphs.length + count);
@@ -839,6 +869,110 @@ function meterApple(processor: AppleProcessor, meter: LayoutMeter): void {
     meter.add(1 + glyphs.length + (left - limits.ops));
     most('runGlyphs', glyphs.length);
     return done;
+  };
+  processor.process = function (glyphs, features) {
+    const spreads = copied ? undefined : countSpreads(this as unknown as AppleLigatureProcessor, glyphs as Spread[], meter);
+    countMoves(glyphs, meter);
+    try {
+      return process.call(this, glyphs, features);
+    } finally {
+      uncount(glyphs, COUNTED_ARRAY_METHODS);
+      spreads?.();
+    }
+  };
+}
+
+/** The steps of fontkit's machines for Apple's tables, each its own property of the processor, bound to it. */
+const STEPS = ['processIndicRearragement', 'processContextualSubstitution', 'processLigature', 'processGlyphInsertion'] as const;
+/** Steps between two counts towards the clock: a power of two that divides `CAPS.clockSteps`. */
+const TICK = 4096;
+
+/** Puts on `glyphs` its own array methods that count, into `meter`, the elements each call moves or adds. */
+function countMoves(glyphs: unknown[], meter: LayoutMeter): void {
+  const proto = Array.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+  const at = (start: unknown, length: number): number => {
+    const n = Math.trunc(Number(start)) || 0;
+    return n < 0 ? Math.max(0, length + n) : Math.min(n, length);
+  };
+  const moves: Record<(typeof COUNTED_ARRAY_METHODS)[number], (array: unknown[], args: unknown[]) => number> = {
+    // From where it starts to the end, all may move; and what it puts in.
+    splice: (array, args) => array.length - at(args[0], array.length) + Math.max(0, args.length - 2),
+    push: (_, args) => args.length,
+    pop: () => 1,
+    shift: (array) => array.length,
+    unshift: (array, args) => array.length + args.length,
+    reverse: (array) => array.length,
+    sort: (array) => array.length * Math.max(1, Math.ceil(Math.log2(array.length + 1))),
+    fill: (array) => array.length,
+    copyWithin: (array) => array.length,
+  };
+  for (const name of COUNTED_ARRAY_METHODS) {
+    const method = proto[name]!;
+    const moved = moves[name];
+    Object.defineProperty(glyphs, name, {
+      configurable: true,
+      writable: true,
+      enumerable: false,
+      value(this: unknown[], ...args: unknown[]) {
+        meter.add(1 + moved(this, args));
+        return method.apply(this, args);
+      },
+    });
+  }
+}
+
+/** Takes the own methods of `names` off `array` again, the last put on first. */
+function uncount(array: object, names: readonly string[]): void {
+  for (let i = names.length - 1; i >= 0; i -= 1) delete (array as Record<string, unknown>)[names[i]!];
+}
+
+/** A glyph of the run, whose code points a ligature step of fontkit's own spreads. */
+type Spread = { codePoints: number[] };
+
+/**
+ * Where fontkit's own ligature step runs (its code is not the code copied): gives the code points of each glyph of the
+ * run, and of each glyph made while it is laid out, an own iterator that counts, into `meter`, each spread of them,
+ * with all spread since the last glyph was made (which a step puts behind them): at most what the step moves. Returns
+ * the function that takes them off again.
+ */
+function countSpreads(processor: AppleLigatureProcessor, glyphs: Spread[], meter: LayoutMeter): () => void {
+  const lists = new Set<number[]>();
+  let gathered = 0;
+  const watch = (list: unknown): void => {
+    if (!Array.isArray(list) || lists.has(list) || Object.hasOwn(list, Symbol.iterator)) return;
+    lists.add(list);
+    const values = Array.prototype[Symbol.iterator];
+    Object.defineProperty(list, Symbol.iterator, {
+      configurable: true,
+      writable: true,
+      enumerable: false,
+      value(this: unknown[]) {
+        meter.add(1 + gathered + this.length);
+        gathered += this.length;
+        return values.call(this);
+      },
+    });
+  };
+  for (const glyph of glyphs) watch(glyph?.codePoints);
+  const font = processor.font;
+  const hadOwn = Object.hasOwn(font, 'getGlyph');
+  const getGlyph = font.getGlyph;
+  Object.defineProperty(font, 'getGlyph', {
+    configurable: true,
+    writable: true,
+    enumerable: false,
+    value(this: unknown, id: number, codePoints?: number[]) {
+      // A glyph made with code points ends what a step has gathered; one made without (a deleted glyph) does not.
+      if (codePoints !== undefined) gathered = 0;
+      const made = getGlyph.call(this, id, codePoints);
+      watch(made?.codePoints);
+      return made;
+    },
+  });
+  return () => {
+    if (hadOwn) Object.defineProperty(font, 'getGlyph', { configurable: true, writable: true, enumerable: false, value: getGlyph });
+    else delete (font as unknown as Record<string, unknown>).getGlyph;
+    for (const list of lists) delete (list as unknown as Record<symbol, unknown>)[Symbol.iterator];
   };
 }
 

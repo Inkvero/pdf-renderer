@@ -105,8 +105,10 @@ so that a lookup is tried only at the glyphs one of its subtables can apply to;
 OTProcessor.lookupsForFeatures and CmapProcessor.lookup (src/CmapProcessor.js)
 are fontkit's own, with their results kept in bounded tables; and
 OTProcessor.getClassID is modified to answer class definitions of format 2 from
-a bounded array instead of a loop over their ranges (the README in that
-directory names the changes). Its LICENSE is copied unchanged; added for this
+a bounded array instead of a loop over their ranges; and
+AATMorxProcessor.processLigature (src/aat/AATMorxProcessor.js) is copied and
+modified to count the work it does (the README in that directory names the
+changes). Its LICENSE is copied unchanged; added for this
 package is a README.
 Built into dist/index.mjs. Its licence:
 

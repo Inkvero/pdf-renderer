@@ -48,6 +48,13 @@ functions call fontkit's for the rest (`applyContext`, `applyPositionValue`, `ap
 `getAnchor` and the matching of sequences); like the functions above, their code is checked to be 3.0.0's before any
 copy is put in place, and the copy stands aside otherwise.
 
+`apple-ligature.ts` holds **`AATMorxProcessor.processLigature`** (fontkit's `src/aat/AATMorxProcessor.js`), the step
+of a ligature subtable of Apple's layout table (`morx`), line for line, changed only to count, inside its loop, the
+characters each component puts in front of those already gathered, with those gathered. It is put on the processor of a
+font object only where fontkit's own function and `getProcessor` are 3.0.0's code (`FONTKIT_APPLE_CODE` in
+`src/text/shaping-meter.ts`); elsewhere fontkit's own step runs, and the characters it gathers are counted as it reads
+them.
+
 Nothing else of fontkit is copied. The original functions are called for everything the changes do not cover. Like
 the other copied sources, this directory is not linted (`.oxlintrc.json`); it is type-checked with the rest.
 
