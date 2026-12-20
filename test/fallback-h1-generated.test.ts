@@ -32,14 +32,17 @@ import {
 } from "./support/fallback-documents.ts";
 import { pinnedHash } from "./support/pinned.ts";
 
-/** The sha256 of the pinned hashes (or refusals) of the documents of one part, in order. */
+/**
+ * The sha256 of the pinned hashes (or refusals) of the documents of one part, in order; these and `PINNED_SHORT` pinned
+ * again for a row of a table with `splitRows` kept with what stands before it, which is cut where it stands when it does not fit the rest of the page.
+ */
 const PINNED = [
-  "a2fbab614b54e19d627187798368b6f0735974be511c977e0c2b13427080df47",
-  "5c5acac25f66c56dac30e40a729b49d4566a2c069d6ad57bb6eece47665a515b",
-  "bd8d49710b1cf36d2fba4546668f0b8e3d04aaa6ab1a969f9681b28434697398",
+  "ef4909da739922e6cfcbd64b382074250b1e7f5e4183257a824cdeb083503f2e",
+  "560e723f2a35d21cdbfb6aee1a945844d6f1378f02ae76bfe805aee86a16c022",
+  "20038dac82691d2fc108de198ff69467cd978d98f0fbd12f13e1a8c80cc52af2",
 ];
 const PINNED_SHORT =
-  "6112ba25b27a3b02ac7af94f1d68b5f68dc005efcfc0879a4581c6499f344136";
+  "d58baf0e3c06186a623594fc12ef52254166acc93d0515aa4d8eed3bd2b6aed6";
 
 const books = new Map<string, FontBook>();
 const bookFor = (

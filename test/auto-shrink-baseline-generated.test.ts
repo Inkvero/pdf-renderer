@@ -218,13 +218,13 @@ async function optionExists(): Promise<boolean> {
 /** The outcome of each generated document, kept by the first test for the last one. */
 const outcomes = new Map<number, string>();
 
-/** The outcomes of the base (0.9.0, with a piece without letters shaped with the script of the text around it: the amounts and dates that stand alone in a cell move; and with a space at the end of each line that a newline ends) for each run of `RUN` documents. */
+/** The outcomes of the base (0.9.0, with a piece without letters shaped with the script of the text around it: the amounts and dates that stand alone in a cell move; with a space at the end of each line that a newline ends; and with a row of a table with `splitRows` kept with what stands before it, which is cut where it stands when it does not fit the rest of the page) for each run of `RUN` documents. */
 const PINNED: string[] = [
-  '2834aee0fe0f0a1a474cc019981136c2d308f3b3e1e0739d48d2c638bf5a04a5',
-  'd6304654d7c38d80cef4565d0a4f6396c9cd2e3c69c191ba228ba3e0a0acd6ff',
-  '1ae095b8a0ed3126aa939f1474c1f70a1a427684cc03d2479711031d054b4ab3',
-  'c6a95de56aa1a956879534f82dda5cfc6264b294e2dbd48741bce48041c46373',
-  '2a31a0bdfc581876f259a4d091ffddfad39dd3c017ec6833b1e7a1436b5428db',
+  'f0523ad302dcfb047a98458725ea4edaa231470f9f03e534345cf323fcbcc3c4',
+  'dfe118aacfa5d9c3849dc79e39c149ce4421f8d4b8ddc745ab265831032a7644',
+  'b7a32efce1a8ec824cac1e129830f57b6e2248360ae973061af2c4102c27184c',
+  '8d5d4c0f3842444e03a747770759e476fd95473302d3a4691a2db0435d446939',
+  'e6136576772f039d3979f9e6507a4aae5f7f97206cf4091f55af5851f13a2bea',
   'b112d690ca915c7edfd41080747e9b198eaf1f52b576d685fac710406f7964c6',
 ];
 

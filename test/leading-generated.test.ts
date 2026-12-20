@@ -33,9 +33,10 @@ const CHECKED = 2000;
 /**
  * The bytes of the documents of `mixedDocument` rendered without `style.leading`: the sha256 of their pinned hashes
  * (or error codes and details), in order. As before the option existed, but for lines with a character from a
- * fallback font, which are placed by the metrics of the font of their text, and for a space at the end of each line that a newline ends.
+ * fallback font, which are placed by the metrics of the font of their text, for a space at the end of each line that a newline ends,
+ * and for a row of a table with `splitRows` kept with what stands before it, which is cut where it stands when it does not fit the rest of the page.
  */
-const PINNED = '2c2d1db703df737956a2dd61ab76067dafc04bb450b7aaeae7f141e5c786e62d';
+const PINNED = '1803ee6baedab7a2da8746221825a2a341703b03180875b55ad9834fdcbd72ab';
 
 const book = new FontBook(fonts, { fallbackFonts: FALLBACK_FONTS });
 const TOP = 20;

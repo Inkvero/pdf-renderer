@@ -525,6 +525,10 @@ export function layoutTable(block: TableBlock, width: number, ctx: LayoutContext
   // The last `keepLastRows` rows go on one page together.
   const keep = Math.min(Math.floor(block.keepLastRows ?? 0), rows.length);
   if (keep > 1) rows.slice(rows.length - keep + 1).forEach(avoidBreak);
+  // A row that may be split is cut where it stands when it does not fit, unless it is one of those last rows.
+  if (block.splitRows) {
+    for (const row of rows.slice(0, keep > 1 ? rows.length - keep : rows.length)) row.cutWhereItStands = true;
+  }
 
   const fragments = [...heads, ...rows];
   fragments[fragments.length - 1]!.spaceAfter = spaceAfterOf(ctx.style);
