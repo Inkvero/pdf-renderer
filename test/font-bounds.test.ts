@@ -4,7 +4,7 @@
 // The bounds a font is read and laid out within, each at its value (passes) and one past it (refused): the reads of a
 // table, the memory the fonts of a render are counted for, the rules of text layout, and how often the clock is read.
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CAPS, CHARGES } from '../src/font-limits.ts';
 import { FontOwner, FontSession, TableReader } from '../src/font-reader.ts';
 import { FontBook } from '../src/fonts.ts';
@@ -64,13 +64,29 @@ describe('the memory the fonts of a render are counted for', () => {
 describe('the reads of a table', () => {
   const table = (length: number): Uint8Array => new Uint8Array(length);
 
-  it('counts a number of GPOS for 45 bytes and a place asked for for 112 bytes, 2.8 times those of other tables', () => {
+  it('counts a number or a place read of a table for the time of the render alone: what the table makes is counted by its size', () => {
     const { session, owner } = opened();
+    for (const tag of ['GPOS', 'GSUB', 'CFF ']) {
+      const reader = new TableReader(owner, tag, table(16));
+      const before = owner.charge;
+      session.enter(() => reader.readUInt16BE());
+      session.enter(() => reader.pos);
+      expect([owner.charge - before, reader.reads, reader.positions]).toEqual([0, 1, 1]);
+    }
+  });
+
+  it('counts a number of GPOS for 45 bytes and a place asked for for 112 bytes, 2.8 times those of other tables, once the tables are counted high', async () => {
+    vi.resetModules();
+    const reading = await import('../src/font-reader.ts');
+    reading.standAside();
+    const session = new reading.FontSession(8_000_000);
+    const owner = new reading.FontOwner();
+    session.adopt(owner, 'Test');
     for (const [tag, number, place] of [
       ['GPOS', 45, 112],
       ['GSUB', 16, 40],
     ] as const) {
-      const reader = new TableReader(owner, tag, table(16));
+      const reader = new reading.TableReader(owner, tag, table(16));
       const before = owner.charge;
       session.enter(() => reader.readUInt16BE());
       expect(owner.charge - before).toBe(number);

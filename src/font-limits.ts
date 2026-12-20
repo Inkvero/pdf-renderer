@@ -74,6 +74,89 @@ export const CHARGES: Readonly<{
   budgetFloor: 256_000_000,
 });
 
+/**
+ * What V8 keeps for each kind of object the font library makes from a font's tables, in bytes (`table-memory.ts`), the
+ * largest of Node 22, 24 and 26: what the fonts of a render are counted for.
+ * - A struct: `struct` with no field, and `structFields` + `slot` × (fields + 2) more with any; with `manyFields` fields
+ *   or more, the hidden ones counted, a dictionary: `fieldDictionary` + `fieldDictionarySlot` × its capacity (a power of
+ *   two at least 1.5 times its fields). One that holds lazy pointers is a dictionary however many fields it has:
+ *   `accessorDictionary` + `fieldDictionarySlot` × its capacity (at least `accessorDictionaryCapacity`), and
+ *   `lazyPointer` each.
+ * - A value record of a positioning table (a dictionary): `valueRecord` + `valueRecordField` a field.
+ * - An array made by pushing: `array` + `slot` × its capacity, or `emptyArray` with no item; `arrayFields` more when the
+ *   decoder hides its fields on it (an array read with its count in front).
+ * - The cache of a lazy list: `cache` + `slot` × its capacity, or, once a store lands far past it, `dictionary` and
+ *   `dictionaryEntry` an item.
+ * - A string: `string` + its length (twice that when a character is above U+00FF), rounded up to 8.
+ */
+export const TABLE_SIZES: Readonly<{
+  struct: number;
+  structFields: number;
+  slot: number;
+  valueRecord: number;
+  valueRecordField: number;
+  manyFields: number;
+  fieldDictionary: number;
+  fieldDictionarySlot: number;
+  accessorDictionary: number;
+  accessorDictionaryCapacity: number;
+  lazyPointer: number;
+  array: number;
+  emptyArray: number;
+  arrayFields: number;
+  cache: number;
+  cacheGap: number;
+  dictionary: number;
+  dictionaryEntry: number;
+  lazyList: number;
+  lazyContext: number;
+  byteView: number;
+  function: number;
+  heapNumber: number;
+  string: number;
+  indexEntry: number;
+  stateMachine: number;
+  runGlyph: number;
+}> = Object.freeze({
+  struct: 56,
+  structFields: 16,
+  slot: 8,
+  valueRecord: 480,
+  valueRecordField: 24,
+  manyFields: 20,
+  fieldDictionary: 96,
+  fieldDictionarySlot: 24,
+  accessorDictionary: 232,
+  accessorDictionaryCapacity: 16,
+  /** A lazy pointer: the getter the decoder makes, with what it keeps, and the counting accessor put in its place. */
+  lazyPointer: 392,
+  array: 48,
+  emptyArray: 32,
+  arrayFields: 64,
+  cache: 16,
+  /** How far past its capacity a store may land and the cache still grows; further, it becomes a dictionary. */
+  cacheGap: 1_024,
+  dictionary: 144,
+  dictionaryEntry: 32,
+  /**
+   * A lazy list (restructure's or fontkit's unbounded one) before any item, with the own property that counts its items,
+   * and the context object one may make.
+   */
+  lazyList: 120,
+  lazyContext: 56,
+  byteView: 96,
+  function: 64,
+  /** A number that is not a small integer. */
+  heapNumber: 16,
+  string: 16,
+  /** An entry of a CFF INDEX of no type: its offset and length, with the slot that holds it (V8 holds 40 and 8 to 12). */
+  indexEntry: 48,
+  /** What the font library keeps for each subtable of a morx table it runs. */
+  stateMachine: 256,
+  /** What the layout engine of a font object keeps of its last run, a glyph, until its next run. */
+  runGlyph: 512,
+});
+
 /** The bounds. Those of the layout of text (`nesting` to `classRanges`) are enforced while `ENFORCE_LAYOUT` is set. */
 export const CAPS: Readonly<{
   tables: number;

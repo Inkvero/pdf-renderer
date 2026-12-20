@@ -42,23 +42,44 @@ const drawn = (lines: number): Buffer => {
   return Buffer.from(code);
 };
 
-const cffTable = (lines: number, glyphs = 1): Buffer => {
+/** How the glyphs of a CFF table are named and encoded: by a charset of ranges of one glyph each (else a list), and with an encoding of its own (else the standard one). */
+export interface CffShape {
+  ranges?: boolean;
+  encoded?: boolean;
+}
+
+const cffTable = (lines: number, glyphs = 1, shape: CffShape = {}): Buffer => {
   const header = Buffer.from([1, 0, 4, 4]);
   const names = cffIndex([Buffer.from('Generated', 'latin1')]);
   const strings = cffIndex([]);
   const globals = cffIndex([]);
   const charStrings = cffIndex([Buffer.from([14]), ...Array.from({ length: glyphs }, () => drawn(lines))]);
-  // Format 0: the SID of each glyph after .notdef.
-  const charset = Buffer.concat([Buffer.from([0]), ...Array.from({ length: glyphs }, () => u16(34))]);
+  // Format 0: the SID of each glyph after .notdef. Format 1: a range a glyph, each its first SID and no more.
+  const charset = shape.ranges
+    ? Buffer.concat([Buffer.from([1]), ...Array.from({ length: glyphs }, () => Buffer.concat([u16(34), Buffer.from([0])]))])
+    : Buffer.concat([Buffer.from([0]), ...Array.from({ length: glyphs }, () => u16(34))]);
+  // Format 0: a code for each of the first glyphs after .notdef.
+  const codes = Math.min(glyphs, 255);
+  const encoding = shape.encoded ? Buffer.from([0, codes, ...Array.from({ length: codes }, (_, i) => i + 1)]) : Buffer.alloc(0);
   const privateDict = Buffer.from([small(0), 20]); // defaultWidthX 0
-  const topOf = (charsetAt: number, charStringsAt: number, privateAt: number): Buffer =>
-    Buffer.concat([int5(charsetAt), Buffer.from([15]), int5(charStringsAt), Buffer.from([17]), int5(privateDict.length), int5(privateAt), Buffer.from([18])]);
-  const topSize = cffIndex([topOf(0, 0, 0)]).length;
+  const topOf = (charsetAt: number, charStringsAt: number, privateAt: number, encodingAt: number): Buffer =>
+    Buffer.concat([
+      int5(charsetAt),
+      Buffer.from([15]),
+      ...(shape.encoded ? [int5(encodingAt), Buffer.from([16])] : []),
+      int5(charStringsAt),
+      Buffer.from([17]),
+      int5(privateDict.length),
+      int5(privateAt),
+      Buffer.from([18]),
+    ]);
+  const topSize = cffIndex([topOf(0, 0, 0, 0)]).length;
   const charsetAt = header.length + names.length + topSize + strings.length + globals.length;
-  const charStringsAt = charsetAt + charset.length;
+  const encodingAt = charsetAt + charset.length;
+  const charStringsAt = encodingAt + encoding.length;
   const privateAt = charStringsAt + charStrings.length;
-  const top = cffIndex([topOf(charsetAt, charStringsAt, privateAt)]);
-  return Buffer.concat([header, names, top, strings, globals, charset, charStrings, privateDict]);
+  const top = cffIndex([topOf(charsetAt, charStringsAt, privateAt, encodingAt)]);
+  return Buffer.concat([header, names, top, strings, globals, charset, encoding, charStrings, privateDict]);
 };
 
 /** A CFF number of three bytes (-32,768 to 32,767). */
@@ -223,11 +244,11 @@ export const manyToOneFont = (family: string, ranges: readonly (readonly [number
 /**
  * A CFF font named `family` with `glyphs` drawn glyphs, each a move and `lines` lines (so `lines + 2` path commands),
  * mapped one to one from the code points `first` to `first + glyphs - 1` by a character map of format 12: the shape of a
- * font for a large script.
+ * font for a large script. `shape` names and encodes its glyphs otherwise (`CffShape`).
  */
-export const manyGlyphsFont = (family: string, first: number, glyphs: number, lines: number): Uint8Array =>
+export const manyGlyphsFont = (family: string, first: number, glyphs: number, lines: number, shape: CffShape = {}): Uint8Array =>
   assemble({
-    'CFF ': cffTable(lines, glyphs),
+    'CFF ': cffTable(lines, glyphs, shape),
     'OS/2': os2Table(),
     cmap: cmapOneToOne(first, glyphs),
     head: headTable(),

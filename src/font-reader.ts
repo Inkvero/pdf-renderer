@@ -239,6 +239,18 @@ let last: number | undefined;
 /** Sessions made so far: each gets the next number. */
 let sessions = 0;
 
+/**
+ * Set once the font library is found not to be the code the sizes of what it makes rest on (`TABLE_CODE`): from then on
+ * every number and position read of a table is counted as well, at rates that are never under what the tables make.
+ */
+let aside = false;
+/** Whether the tables are counted high (`standAside`). */
+export const tablesAside = (): boolean => aside;
+/** Counts the tables high from now on (see `aside`). */
+export function standAside(): void {
+  aside = true;
+}
+
 /** Whoever reads a font outside `enter` (a font book made directly, a test): counted, without a budget or a clock. */
 const loose: FontSession = new FontSession(Infinity, () => {}, true);
 
@@ -265,9 +277,10 @@ export class TableReader {
   /** Set when what is read from now on are glyph programs, run by each render again and held by none of the tables. */
   #programs: boolean;
   readonly #cap: number;
-  readonly #times: number;
+  /** What a number and a position of the table are counted for where its objects cannot be counted by their size (`standAside`). */
+  readonly #asideNumber: number;
+  readonly #asidePosition: number;
   #perNumber: number;
-  #perPosition: number;
   readonly #owner: FontOwner;
 
   constructor(owner: FontOwner, tag: string, bytes: Uint8Array) {
@@ -278,26 +291,37 @@ export class TableReader {
     this.view = new DataView(this.buffer.buffer, this.buffer.byteOffset, this.buffer.byteLength);
     this.#programs = false;
     this.#cap = CAPS.readsPerByte * bytes.length + CAPS.readsBase;
-    this.#times = tag === 'GPOS' ? CHARGES.timesGPOS : tag === 'GDEF' ? CHARGES.timesGDEF : tag === 'CFF ' ? CHARGES.timesCFF : 1;
+    const times = tag === 'GPOS' ? CHARGES.timesGPOS : tag === 'GDEF' ? CHARGES.timesGDEF : tag === 'CFF ' ? CHARGES.timesCFF : 1;
+    this.#asideNumber = Math.round(CHARGES.number * times);
+    this.#asidePosition = Math.round(CHARGES.position * times);
     this.#perNumber = 0;
-    this.#perPosition = 0;
     this.runPrograms(tag === 'glyf');
   }
 
-  /** Whether the table is read for glyph programs from now on: counted for the render, not for the table. */
+  /**
+   * Whether the table is read for glyph programs from now on: counted for the render, not for the table. What the table
+   * itself makes is counted by its size where it is made (`table-memory.ts`), not by what is read for it.
+   */
   runPrograms(on: boolean): void {
     this.#programs = on;
-    this.#perNumber = on ? CHARGES.programNumber : Math.round(CHARGES.number * this.#times);
-    this.#perPosition = on ? 0 : Math.round(CHARGES.position * this.#times);
+    this.#perNumber = on ? CHARGES.programNumber : 0;
   }
 
   get pos(): number {
     this.positions += 1;
-    if (this.#perPosition !== 0) this.#spend(this.#perPosition);
+    if (aside && !this.#programs) this.#spend(this.#asidePosition);
     return this.at;
   }
   set pos(at: number) {
     this.at = at;
+  }
+
+  /** Counts `bytes` the font library holds of the table, made in `steps` objects: for the font, whichever render read it. */
+  holdTable(bytes: number, steps: number): void {
+    const now = active;
+    this.#owner.charge += bytes;
+    now.ticks -= steps;
+    if ((now.left -= bytes) < 0 || now.ticks < 0) now.attend(this.#owner);
   }
 
   #spend(bytes: number): void {
@@ -311,7 +335,7 @@ export class TableReader {
   #next(size: number): number {
     const at = this.at;
     const now = active;
-    const bytes = this.#perNumber;
+    const bytes = this.#programs ? this.#perNumber : aside ? this.#asideNumber : 0;
     if (this.#programs) {
       this.programReads += 1;
       now.programs += bytes;

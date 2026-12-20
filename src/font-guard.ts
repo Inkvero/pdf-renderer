@@ -13,6 +13,7 @@ import { fingerprint } from './fonts.ts';
 import { session, TableReader } from './font-reader.ts';
 import type { FontOwner, FontSession } from './font-reader.ts';
 import { classRanges, liveMeter } from './text/shaping-meter.ts';
+import { countTable, endLastRun, holdLastRun } from './table-memory.ts';
 
 /** The private parts of a fontkit 3.0.0 font the guard stands on. */
 interface Inside extends Font {
@@ -83,6 +84,8 @@ export function guardFont(font: Font, owner: FontOwner, meterLayout: (font: Font
       if (error instanceof RenderError || session().stop) throw error;
       return undefined;
     }
+    // What the table holds, counted by its size (door 1 of `table-memory.ts`).
+    countTable(table.tag, read, owner.readers.get(table.tag));
     if (table.tag === 'kern') checkKern(read as { tables?: unknown[] }, owner);
     if (table.tag === 'CFF ') owner.readers.get('CFF ')?.runPrograms(true);
     return read;
@@ -164,10 +167,12 @@ export function guardFont(font: Font, owner: FontOwner, meterLayout: (font: Font
     return subset;
   });
 
-  // Each run is counted from its start: the work of its layout (`ShapingMeter`) on the render that lays it out.
+  // Each run is counted from its start: the work of its layout (`ShapingMeter`) on the render that lays it out. The
+  // layout engine keeps the last run of the font object until the next one begins: counted while it is kept.
   put('layout', function (this: Font, ...given: Parameters<Font['layout']>) {
     const meter = session().meter;
     meterLayout(this);
+    endLastRun(this);
     const text = given[0] as unknown;
     let glyphs = 0;
     try {
@@ -175,6 +180,7 @@ export function guardFont(font: Font, owner: FontOwner, meterLayout: (font: Font
       meter.begin(owner, typeof text === 'string' ? text.length : Array.isArray(text) ? text.length : 0, classRanges(this));
       const run = library.layout.apply(this, given);
       glyphs = run.glyphs.length;
+      holdLastRun(this, glyphs);
       return run;
     } finally {
       meter.end(glyphs);
