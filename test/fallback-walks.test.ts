@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as fontkit from 'fontkit';
 import { OTProcessor } from 'fontkit/shapers/DefaultShaper';
 import { clearMemory } from '../src/index.ts';
+import { TABLE_SIZES as S } from '../src/font-limits.ts';
 import type { DocumentNode, RenderOptions } from '../src/index.ts';
 import { glyphOf, gsubTable } from './support/font-build.ts';
 import { withTable } from './support/font-tables.ts';
@@ -166,4 +167,67 @@ describe('the counts of layout when fontkit runs its own lookup code', () => {
       }
     });
   }
+
+  // The lists of a subtable the lookup goes through at each glyph: the glyphs one becomes, the ligatures that start
+  // with it, the pairs it is the first of.
+  const A = glyphOf(INTER, 0x61);
+  /** Pair positioning by glyphs: for `q` and for `z` a set of `count` pairs, each with a glyph that is not in the text. */
+  const pairSets = (count: number): number[] => {
+    const set = u16(count, ...Array.from({ length: count }, () => A));
+    const [first, second] = Q < Z ? [Q, Z] : [Z, Q];
+    return [...u16(1, 14 + 2 * set.length, 0, 0, 2, 14, 14 + set.length), ...set, ...set, ...coverageOf(first, second)];
+  };
+  const gone: [string, (count: number) => Uint8Array, string][] = [
+    ['ligatures', (count) => withTable(INTER, 'GSUB', gsubTable([{ ligatures: { glyph: Q, count, components: [Z] } }])), 'q'],
+    ['pairs', (count) => gpos(2, pairSets(count))(), 'qz'],
+  ];
+  const listed = 15_000;
+  for (const [kind, build, unit] of gone) {
+    it(`hold each item of the lists gone through at each glyph: ${kind}`, { timeout: 60_000 }, async () => {
+      const { render, restore } = await fallback();
+      try {
+        // Each glyph more goes through its list once more: the steps it adds, beside a font whose lists are of one.
+        const added = async (count: number): Promise<number> => {
+          const steps: number[] = [];
+          for (const glyphs of [20, 60]) {
+            counts.__fontCounts = {};
+            await render(documentOf(unit.repeat(glyphs / unit.length)), optionsOf(build(count)));
+            steps.push(counts.__fontCounts.steps!);
+          }
+          return steps[1]! - steps[0]!;
+        };
+        expect((await added(listed)) - (await added(1))).toBeGreaterThanOrEqual(40 * (listed - 1));
+      } finally {
+        restore();
+      }
+    });
+  }
+
+  it('count what they keep to count the lists of a layout table with the table', { timeout: 60_000 }, async () => {
+    const { render, restore } = await fallback();
+    const { TableReader } = await import('../src/font-reader.ts');
+    const held = vi.spyOn(TableReader.prototype, 'holdTable');
+    try {
+      await render(documentOf('qzqz'), optionsOf(gone[1]![1](3)));
+      // Kept by the count of work alone: no object of the table, so no step.
+      const kept = held.mock.calls.filter(([, steps]) => steps === 0).map(([bytes]) => bytes);
+      expect(kept.filter((bytes) => bytes === S.layoutList).length).toBeGreaterThanOrEqual(1);
+      expect(kept.filter((bytes) => bytes === S.layoutItem).length).toBeGreaterThanOrEqual(2);
+      expect(kept.filter((bytes) => bytes === S.lookupWeight).length).toBeGreaterThanOrEqual(1);
+    } finally {
+      restore();
+    }
+  });
+
+  it('hold the glyphs of a run to their bound where a lookup makes many of one', { timeout: 60_000 }, async () => {
+    const multiplied = (count: number): Uint8Array => withTable(INTER, 'GSUB', gsubTable([{ multiple: { glyph: A, into: Array.from({ length: count }, () => B) } }]));
+    const { render, restore } = await fallback();
+    try {
+      // Four characters: at most 16 x 4 + 64 = 128 glyphs.
+      await render(documentOf('aaaa'), optionsOf(multiplied(32)));
+      await expect(render(documentOf('aaaa'), optionsOf(multiplied(33)))).rejects.toThrow('its layout rules make too many glyphs of a text');
+    } finally {
+      restore();
+    }
+  });
 });

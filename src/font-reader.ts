@@ -114,8 +114,8 @@ export class FontSession {
       // Another render may have read more of a font the two share.
       if (last !== this.#number) {
         last = this.#number;
-        this.left = this.#max - this.charge;
-        if (!(this.left >= 0)) this.attend();
+        this.left = this.#max;
+        this.take(this.charge, 0);
       }
       const result = work();
       // Set by a read inside `work`, whatever became of the error there.
@@ -141,10 +141,21 @@ export class FontSession {
     if (read + more > 0) this.giveBack(read + more);
   }
 
+  /**
+   * Takes `bytes` off what is left of the budget and `steps` off those until the clock is read: the one place both are
+   * taken. Stops the render unless a number of 0 or more is left; a count below 0, or not a number, is one of nothing
+   * this code holds, and stops it too. `owner`: the font being read.
+   */
+  take(bytes: number, steps: number, owner?: FontOwner): void {
+    this.left -= bytes >= 0 ? bytes : Infinity;
+    this.ticks -= steps;
+    if (!(this.left >= 0 && this.ticks >= 0)) this.attend(owner);
+  }
+
   /** Counts `bytes` held by the render itself. */
   hold(bytes: number): void {
     this.programs += bytes;
-    if (!((this.left -= bytes) >= 0)) this.attend();
+    this.take(bytes, 0);
   }
 
   /** Gives back `bytes` counted by `hold` once what they stood for is let go: once for each `hold`, never below none. */
@@ -156,7 +167,7 @@ export class FontSession {
 
   /** Counts `steps` of work about to be done, or just done, and reads the clock when it is time. */
   tick(steps: number): void {
-    if (!((this.ticks -= steps) >= 0)) this.attend();
+    this.take(0, steps);
   }
 
   /** Looks at what ran out. */
@@ -327,17 +338,15 @@ export class TableReader {
 
   /** Counts `bytes` the font library holds of the table, made in `steps` objects: for the font, whichever render read it. */
   holdTable(bytes: number, steps: number): void {
-    const now = active;
     this.#owner.charge += bytes;
-    now.ticks -= steps;
-    if (!((now.left -= bytes) >= 0 && now.ticks >= 0)) now.attend(this.#owner);
+    active.take(bytes, steps, this.#owner);
   }
 
   #spend(bytes: number): void {
     const now = active;
     if (this.#programs) now.programs += bytes;
     else this.#owner.charge += bytes;
-    if (!((now.left -= bytes) >= 0)) now.attend(this.#owner);
+    now.take(bytes, 0, this.#owner);
   }
 
   /** Counts a number about to be read, `size` bytes long, and gives its place. */
@@ -354,8 +363,7 @@ export class TableReader {
       this.#owner.charge += bytes;
     }
     if (now === loose) tally('outsideReads');
-    now.ticks -= 1;
-    if (!((now.left -= bytes) >= 0 && now.ticks >= 0)) now.attend(this.#owner);
+    now.take(bytes, 1, this.#owner);
     if (this.reads > this.#cap) this.#tooMuch();
     this.at = at + size;
     return at;

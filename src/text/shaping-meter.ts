@@ -9,8 +9,9 @@
 
 import type { Font } from 'fontkit';
 import { RenderError } from '../errors.ts';
-import { CAPS, CHARGES, ENFORCE_LAYOUT, enforced, most } from '../font-limits.ts';
-import type { FontOwner, FontSession } from '../font-reader.ts';
+import { CAPS, CHARGES, ENFORCE_LAYOUT, TABLE_SIZES as S, enforced, most } from '../font-limits.ts';
+import type { FontOwner, FontSession, TableReader } from '../font-reader.ts';
+import { layer, layerOf } from '../list-layers.ts';
 import { classless, markTests } from '../vendor/fontkit-lookups/counted.ts';
 import type { LayoutMeter } from '../vendor/fontkit-lookups/counted.ts';
 import { countedLigature } from '../vendor/fontkit-lookups/apple-ligature.ts';
@@ -389,6 +390,7 @@ class Scale {
   }
 
   #weigh(lookup: Lookup | null | undefined): Weight {
+    if (this.#lookups) holdOf(this.#lookups, S.lookupWeight);
     // The library fails there: the twin does too.
     if (!lookup) return { steps: Infinity, walks: 0 };
     const { flags, markAttachmentType } = lookup.flags;
@@ -495,18 +497,25 @@ class Scale {
 /**
  * Has the lists of a subtable that are read when they are used counted then: each as a whole before it is gone through,
  * a long one as the library gets to each of its items. `made`: its items are glyphs put in the run for one.
+ * @internal
  */
-function countLists(lists: Lazy<Sequence>, cost: (item: unknown) => number, made = false): void {
+export function countLists(lists: Lazy<Sequence>, cost: (item: unknown) => number, made = false): void {
   // Done already, by a render that was stopped before the lookup was weighed.
-  if (Object.hasOwn(lists, 'get')) return;
-  const costs: number[] = [];
-  const { get } = lists;
-  lists.get = function (index) {
-    const list = get.call(this, index);
+  if (layerOf(lists.get) !== undefined) return;
+  const costs = new Map<number, number>();
+  // The `get` of the list, or the one that counts its memory, which may also come under this one later.
+  const under = { get: lists.get };
+  const get: Lazy<Sequence>['get'] = function (this: unknown, index) {
+    const list = under.get.call(this as Lazy<Sequence>, index);
     // A table kept in the memory may be used by a render that counts nothing.
     const meter = currentMeter();
     if (!list || meter === undefined) return list;
-    const steps = (costs[index] ??= list.reduce<number>((sum, item) => sum + cost(item), 1));
+    let steps = costs.get(index);
+    if (steps === undefined) {
+      steps = list.reduce<number>((sum, item) => sum + cost(item), 1);
+      costs.set(index, steps);
+      holdOf(lists, S.layoutItem);
+    }
     if (made) {
       meter.glyphs(meter.run.length + list.length - 1);
       // Each of them is looked up among the classes, all in one go.
@@ -525,6 +534,15 @@ function countLists(lists: Lazy<Sequence>, cost: (item: unknown) => number, made
       },
     } as unknown as Sequence;
   };
+  layer(get, under);
+  lists.get = get;
+  holdOf(lists, S.layoutList);
+}
+
+/** Counts `bytes` kept as long as a lazy list of a table: with the table, through the reader the list is read from. */
+function holdOf(list: object, bytes: number): void {
+  const { stream } = list as { stream?: Partial<Pick<TableReader, 'holdTable'>> | null };
+  stream?.holdTable?.(bytes, 0);
 }
 
 /** The largest sum of `walks` over the items of one of the lists: each list is read (and counted) once here. */

@@ -90,7 +90,7 @@ export const CHARGES: Readonly<{
  *   decoder hides its fields on it (an array read with its count in front).
  * - The cache of a lazy list, with `cacheMarks` for what is noted of it on the list: `cache` + `slot` × its capacity,
  *   or, once an item lands `cacheGap` past it, a dictionary: `dictionary` + `fieldDictionarySlot` × its capacity;
- *   `cacheAgain` more once it is a store again. An item kept under a name that is no index: the name, and `cacheName`
+ *   `cacheAgain` more once it is, or may be, a store again. An item kept under a name that is no index: the name, and `cacheName`
  *   for each of the first 19 (and once more), then a dictionary of fields.
  * - A string: `string` + its length (twice that when a character is above U+00FF), rounded up to 8.
  */
@@ -116,6 +116,12 @@ export const TABLE_SIZES: Readonly<{
   cacheMarks: number;
   cacheName: number;
   dictionary: number;
+  metItems: number;
+  metItem: number;
+  foundSlot: number;
+  layoutList: number;
+  layoutItem: number;
+  lookupWeight: number;
   lazyList: number;
   lazyContext: number;
   byteView: number;
@@ -150,6 +156,15 @@ export const TABLE_SIZES: Readonly<{
   cacheMarks: 40,
   cacheName: 112,
   dictionary: 48,
+  /** The weak set a list keeps of the objects its door counted, and each object in it. */
+  metItems: 96,
+  metItem: 48,
+  /** The most the slot of one item takes, in a dictionary or in the store one becomes. */
+  foundSlot: 216,
+  /** What counts the work of a list of a subtable, each of its items gone through, and what one use of a lookup costs. */
+  layoutList: 480,
+  layoutItem: 56,
+  lookupWeight: 64,
   /**
    * A lazy list (restructure's or fontkit's unbounded one) before any item, with the own property that counts its items,
    * and the context object one may make.

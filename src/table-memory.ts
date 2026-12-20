@@ -18,13 +18,15 @@
 import { TABLE_SIZES as S } from './font-limits.ts';
 import { session, standAside, TableReader, tablesAside } from './font-reader.ts';
 import { fingerprint } from './fonts.ts';
+import { layerOf } from './list-layers.ts';
 
 /**
  * The fingerprint (`fingerprint` in `fonts.ts`) of each function of restructure 3.0.2 and fontkit 3.0.0 whose behaviour
  * the sizes rest on: how a lazy list and an unbounded list keep their items, how a lazy pointer keeps its value, and how
  * a struct is set up and filled (its hidden fields). Each is checked once a process, where a size first rests on it. One
  * that is not this code makes the tables be counted high from then on, never low (`standAside`): every number and
- * position read of a table counted as well, and every item asked for counted each time.
+ * position read of a table counted as well, and every item given by a list of other code counted unless it is the very object its door
+ * counted before.
  * @internal
  */
 export const TABLE_CODE: Readonly<Record<string, string>> = Object.freeze({
@@ -72,6 +74,10 @@ const COUNT: unique symbol = Symbol('count');
 const NAMED: unique symbol = Symbol('named');
 /** While the cache is a dictionary, or V8 may have made it one: its highest index (−1 − it once it may be a store again). */
 const REACH: unique symbol = Symbol('reach');
+/** The objects the list gave that its door counted, where the code of the list does not say that each is made once. */
+const MET: unique symbol = Symbol('met');
+/** The length of the list's cache when its door last looked, where the code of the list is not the pinned one. */
+const LENGTH: unique symbol = Symbol('length');
 
 /** What the model knows of the cache of a list. */
 interface Cache {
@@ -79,6 +85,8 @@ interface Cache {
   [COUNT]?: number;
   [NAMED]?: number;
   [REACH]?: number;
+  [MET]?: WeakSet<object>;
+  [LENGTH]?: number;
 }
 
 /** How the objects one struct type makes are sized: bytes, the keys holding more than numbers with their types, the keys of numbers that may not be small integers, and the keys of lazy pointers. */
@@ -258,9 +266,14 @@ function grow(cache: Cache, index: number): number {
     const again = reach < 0 || 6 * dictionarySlots(count) > highest;
     if (again) next = Math.max(next, grown(highest));
     cache[REACH] = again ? -1 - highest : highest;
-  } else if (next > S.cacheSmall && 9 * dictionarySlots(count) <= next) cache[REACH] = index;
+  }
+  let made = 0;
+  if (reach === undefined && next > S.cacheSmall && 9 * dictionarySlots(count) <= next) {
+    cache[REACH] = index;
+    made = S.cacheAgain;
+  }
   cache[CAPACITY] = next;
-  return storeBytes(next) - storeBytes(capacity);
+  return storeBytes(next) - storeBytes(capacity) + made;
 }
 
 /** `grow` while the cache is a dictionary of `count` items up to `reach`, a store of `before` slots counted until it became one. */
@@ -327,33 +340,132 @@ let lazyGetPinned = false;
 let unboundedGetItem: ((this: UnboundedList, index: number) => unknown) | undefined;
 let unboundedPinned = false;
 
-/** Door 2: an item of a lazy list, counted when it is first decoded (each time it is asked for where `get` is not the pinned one). */
+/** Counts an item the pinned code of a list just gave for `index`, and what the cache grew by. `had`: it held the index before. */
+function countItem(list: LazyList | UnboundedList, items: unknown[], index: number, had: boolean, value: unknown): void {
+  // Only what the list keeps takes a slot: nothing outside the list does, and an item of none does.
+  const room = !had && Object.hasOwn(items, index) ? stored(list, index) : 0;
+  const walked = walk(value, list.type, list.stream);
+  charge(list.stream, walked.bytes + room, walked.objects || 1);
+}
+
+/** Set once a list of other code was found to store more than it was asked for: what each keeps is then gone through at every item made. */
+let storesMore = false;
+
+/** The items a list keeps now: its code may put another array in place of the one it had. */
+/** Where a list keeps its items: `items` for a lazy list, `_items` for an unbounded one. */
+type ItemsKey = 'items' | '_items';
+const itemsOf = (list: LazyList | UnboundedList, key: ItemsKey): unknown[] => (key === '_items' ? (list as UnboundedList)._items : (list as LazyList).items);
+
+/**
+ * Asks a list for `index` where the code it is read by is not the pinned one, and counts what it gives and keeps, read
+ * from the list after its code ran, also where that failed. An object is counted unless it is the very one this door
+ * counted before (`MET`, which keeps none of them, and is counted itself), whatever index it came from; asking for it
+ * again is a step.
+ */
+function askOther(list: LazyList | UnboundedList, get: (this: never, index: number) => unknown, index: number, key: ItemsKey): unknown {
+  const before = itemsOf(list, key);
+  const had = before[index] !== undefined || Object.hasOwn(before, index);
+  let value: unknown;
+  try {
+    value = get.call(list as never, index);
+    return value;
+  } finally {
+    // An object counted before, kept where it was, and nothing more kept: a step.
+    if (had && isObject(value) && list[MET]?.has(value) === true && itemsOf(list, key) === before && before.length === list[LENGTH]) {
+      charge(list.stream, 0, 1);
+    } else countOther(list, key, before, index, had, value);
+  }
+}
+
+function countOther(list: LazyList | UnboundedList, key: ItemsKey, before: unknown[], index: number, had: boolean, value: unknown): void {
+  const items = itemsOf(list, key);
+  let bytes = items === before ? 0 : S.array + storeBytes(items.length);
+  if (!had && Object.hasOwn(items, index)) bytes += stored(list, index);
+  // What was stored past the index as well.
+  const { length } = items;
+  if (length !== list[LENGTH]) {
+    list[LENGTH] = length;
+    const capacity = list[CAPACITY] ?? 0;
+    if (capacity < 0 ? length - 1 > (list[REACH] ?? 0) : length > capacity) bytes += stored(list, length - 1);
+  }
+  let objects = 1;
+  const object = isObject(value);
+  let given = object && list[MET]?.has(value) !== true;
+  // Each time the cache has doubled, its items are numbered: more than were asked for are counted as they are found.
+  if (given || !had) {
+    bytes += numbered(list, items, value);
+    objects += numberedObjects;
+  }
+  if (object) {
+    if (given) bytes += meet(list, value) + (had ? S.foundSlot : 0);
+  } else given = true;
+  if (given) {
+    const walked = walk(value, list.type, list.stream);
+    bytes += walked.bytes;
+    objects += walked.objects;
+  }
+  charge(list.stream, bytes, objects);
+}
+
+/** The objects `numbered` went through, the last time. */
+let numberedObjects = 0;
+
+/**
+ * Numbers the items the cache of `list` holds each time it has doubled, and at every item made once a list was found to
+ * store more than it was asked for; counts those found, but `value`: gives their bytes, their objects in `numberedObjects`.
+ */
+function numbered(list: LazyList | UnboundedList, items: unknown[], value: unknown): number {
+  const counted = (list[COUNT] ?? 0) + (list[NAMED] ?? 0);
+  numberedObjects = 0;
+  if (!storesMore && (counted & (counted - 1)) !== 0) return 0;
+  const keys = Object.keys(items);
+  const more = keys.length - counted;
+  numberedObjects = keys.length;
+  if (more <= 0) return 0;
+  storesMore = true;
+  list[COUNT] = (list[COUNT] ?? 0) + more;
+  let bytes = more * (S.foundSlot + S.heapNumber);
+  for (const key of keys) {
+    const item = (items as unknown as Record<string, unknown>)[key];
+    if (item !== value && isObject(item) && list[MET]?.has(item) !== true) {
+      const walked = walk(item, list.type, list.stream);
+      bytes += meet(list, item) + walked.bytes;
+      numberedObjects += walked.objects;
+    }
+  }
+  return bytes;
+}
+
+const isObject = (value: unknown): value is object => (typeof value === 'object' ? value !== null : typeof value === 'function');
+
+/** Notes that the door of `list` counts `value`; gives what the note takes. */
+function meet(list: Cache, value: object): number {
+  let met = list[MET];
+  const first = met === undefined;
+  if (met === undefined) list[MET] = met = new WeakSet();
+  met.add(value);
+  return S.metItem + (first ? S.metItems : 0);
+}
+
+/** Door 2: an item of a lazy list, counted when it is first decoded. */
 function countedGet(this: LazyList, index: number): unknown {
-  const items = this.items;
-  const have = items[index];
-  if (have != null && lazyGetPinned && !tablesAside()) return have;
+  if (!lazyGetPinned) return askOther(this, lazyGet!, index, 'items');
+  const have = this.items[index];
+  if (have != null) return have;
+  const had = have !== undefined || Object.hasOwn(this.items, index);
   const value = lazyGet!.call(this, index);
-  // Outside the list nothing is kept; an item of none takes its slot of the cache all the same.
-  const room = have === undefined && (value !== undefined || Object.hasOwn(items, index)) ? stored(this, index) : 0;
-  if (value != null) {
-    const walked = walk(value, this.type, this.stream);
-    charge(this.stream, walked.bytes + room, walked.objects);
-  } else charge(this.stream, room, 1);
+  countItem(this, this.items, index, had, value);
   return value;
 }
 
 /** Door 3: an item of an unbounded list (fontkit's morx tables), the same way. */
 function countedGetItem(this: UnboundedList, index: number): unknown {
-  const items = this._items;
-  const have = items[index];
-  if (have != null && unboundedPinned && !tablesAside()) return have;
+  if (!unboundedPinned) return askOther(this, unboundedGetItem!, index, '_items');
+  const have = this._items[index];
+  if (have != null) return have;
+  const had = have !== undefined || Object.hasOwn(this._items, index);
   const value = unboundedGetItem!.call(this, index);
-  // Outside the list nothing is kept; an item of none takes its slot of the cache all the same.
-  const room = have === undefined && (value !== undefined || Object.hasOwn(items, index)) ? stored(this, index) : 0;
-  if (value != null) {
-    const walked = walk(value, this.type, this.stream);
-    charge(this.stream, walked.bytes + room, walked.objects);
-  } else charge(this.stream, room, 1);
+  countItem(this, this._items, index, had, value);
   return value;
 }
 
@@ -365,16 +477,18 @@ function lazyDoor(holder: object, key: string, stream: unknown): void {
   const property = Object.getOwnPropertyDescriptor(holder, key);
   const get = property?.get;
   if (get === undefined || counting.has(get)) return;
-  // The pinned getter decodes once and keeps the value: what a later read returns is counted already. Another one is
-  // counted at every read.
+  // The pinned getter decodes once and keeps the value: what a later read returns is counted already. What another one
+  // returns is counted unless it is the very value the last read returned (kept here, and counted).
   const pinned = isPinned('Pointer.lazyValue', get);
-  let counted = false;
+  let counted: unknown = counting;
   const own = function (this: unknown): unknown {
     const value: unknown = get.call(this);
-    if (!counted || !pinned || tablesAside()) {
-      counted = true;
+    if (pinned && counted !== counting) return value;
+    if (value === counted) charge(stream, 0, 1);
+    else {
+      counted = value;
       const walked = walk(value, undefined, stream);
-      charge(stream, walked.bytes, walked.objects);
+      charge(stream, walked.bytes, walked.objects || 1);
     }
     return value;
   };
@@ -386,18 +500,22 @@ function lazyDoor(holder: object, key: string, stream: unknown): void {
 function list(value: object): number {
   const lazy = value as Partial<LazyList> & { base?: unknown };
   if (typeof lazy.get === 'function' && Array.isArray(lazy.items) && 'base' in lazy) {
-    if (lazy.get === countedGet) return -1;
+    // The count of work may be on the list already: the door then goes under it.
+    const over = layerOf(lazy.get);
+    const get = over === undefined ? lazy.get : over.get;
+    if (get === countedGet) return -1;
     if (lazyGet === undefined) {
-      lazyGet = lazy.get as (this: LazyList, index: number) => unknown;
+      lazyGet = get as (this: LazyList, index: number) => unknown;
       lazyGetPinned = isPinned('LazyArrayValue.get', lazyGet);
       if (!lazyGetPinned) standAside();
-    } else if (lazy.get !== lazyGet) {
+    } else if (get !== lazyGet) {
       // A lazy list of other code than the one met first: its items are not counted at its door, so the tables are
       // counted high.
       standAside();
       return 0;
     }
-    Object.defineProperty(lazy, 'get', { value: countedGet, configurable: true, writable: true });
+    if (over === undefined) Object.defineProperty(lazy, 'get', { value: countedGet, configurable: true, writable: true });
+    else over.get = countedGet as (index: number) => unknown;
     const context = lazy.ctx as object | null | undefined;
     const made = typeof context === 'object' && context !== null && Object.prototype.propertyIsEnumerable.call(context, '_startOffset');
     return S.lazyList + (made ? S.lazyContext : 0);
@@ -608,10 +726,21 @@ export function endLastRun(font: object): void {
   if (last.on === session()) last.on.giveBack(last.bytes);
 }
 
+/** Counts a run of at most `glyphs` while it is laid out, on the render that lays it out; gives what it counted. */
+export function holdRun(glyphs: number): number {
+  const bytes = S.runGlyph * glyphs;
+  session().hold(bytes);
+  return bytes;
+}
+
 /** Counts the run of `glyphs` a font object's layout engine keeps until its next run. */
 export function holdLastRun(font: object, glyphs: number): void {
   const bytes = S.runGlyph * glyphs;
-  const now = session();
-  lastRuns.set(font, { bytes, on: now });
-  now.hold(bytes);
+  keepRun(font, bytes);
+  session().hold(bytes);
+}
+
+/** Notes `bytes`, counted on the render that runs, as the last run of a font object's layout engine. */
+export function keepRun(font: object, bytes: number): void {
+  lastRuns.set(font, { bytes, on: session() });
 }

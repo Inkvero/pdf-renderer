@@ -14,6 +14,7 @@ import { FontBook } from '../src/fonts.ts';
 import { clearMemory } from '../src/index.ts';
 import * as fontkit from 'fontkit';
 import { walk } from '../src/table-memory.ts';
+import { countLists } from '../src/text/shaping-meter.ts';
 import { manyGlyphsFont } from './support/cff-font.ts';
 import { tableOf } from './support/font-tables.ts';
 import { interWithNames } from './support/name-records.ts';
@@ -298,6 +299,33 @@ describe('the sizes what a table holds is counted by', () => {
       if (upper) sized(model, held, name);
       else expect(model, `${name}: ${model} for ${held.toFixed(1)} held`).toBeGreaterThanOrEqual(Math.min(held * 0.98, held - 4));
     }
+  }, LONG);
+
+  it('counts what a list of other code keeps to know the objects it was counted for, and what counts its work, as the engine holds them', () => {
+    const marks: symbol[] = Array.from({ length: 4 }, (_, i) => Symbol(`mark ${i}`));
+    const met = Symbol('met');
+    for (const count of [1, 6, 22, 86, 342]) {
+      const objects = Array.from({ length: count }, (_, i) => ({ i }));
+      const list = (): Record<symbol, unknown> => Object.assign({ a: 1, b: 2, c: 3, d: 4, e: 5 }, Object.fromEntries(marks.map((mark) => [mark, 1])));
+      const copies = count > 100 ? 500 : FEWER;
+      const bare = measured(list, copies);
+      const held = measured(() => {
+        const made = list();
+        const set = new WeakSet<object>();
+        for (const object of objects) set.add(object);
+        made[met] = set;
+        return made;
+      }, copies);
+      sized(S.metItems + S.metItem * count, held - bare, `${count} objects counted`);
+    }
+    const get = (): null => null;
+    const shell = measured(() => ({ stream: null, get }));
+    const counted = measured(() => {
+      const list = { stream: null, get };
+      countLists(list, () => 1);
+      return list;
+    });
+    sized(S.layoutList, counted - shell, 'count of the work of a list');
   }, LONG);
 
   it('counts a string read from a table as the engine holds it', () => {

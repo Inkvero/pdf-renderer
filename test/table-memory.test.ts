@@ -5,24 +5,30 @@
 // decoded, an item of a lazy list, an item of an unbounded list, the value of a lazy pointer), each counted once, by the
 // size of what is made; and the last run a font object's layout engine keeps.
 
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import * as fontkit from 'fontkit';
 import { OTProcessor } from 'fontkit/shapers/DefaultShaper';
 import * as r from 'restructure';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TABLE_SIZES as S } from '../src/font-limits.ts';
-import { FontOwner, FontSession, TableReader, session as outside } from '../src/font-reader.ts';
+import { FontOwner, FontSession, TableReader, session as outside, tablesAside } from '../src/font-reader.ts';
 import { FontBook, fingerprint } from '../src/fonts.ts';
 import { RenderError, clearMemory, render } from '../src/index.ts';
 import type { DocumentNode, FontInput } from '../src/index.ts';
 import { TABLE_CODE, walk } from '../src/table-memory.ts';
+import { countLists } from '../src/text/shaping-meter.ts';
 import { manyGlyphsFont } from './support/cff-font.ts';
-import { glyphOf } from './support/font-build.ts';
+import { glyphCount, glyphOf } from './support/font-build.ts';
 import { morxInsertingReordering, morxLigature, morxTable, withTable } from './support/font-tables.ts';
 import { loadFont } from './support/fixtures.ts';
 import { interWithCmap, interWithVariations } from './support/cmap-records.ts';
 import { interWithSharedLookup, type SharedKind } from './support/shared-lookups.ts';
 
 const INTER = loadFont('Inter-Regular.ttf');
+
+setFlagsFromString('--expose-gc');
+const collect = runInNewContext('gc') as () => void;
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -76,6 +82,17 @@ const lazyList = (
 };
 
 describe('the four places the font library makes what it holds of a table', () => {
+  it('counts each ask for an item past the end of a lazy list as a step', () => {
+    const { list, session } = lazyList(r.uint16, 4);
+    const held = vi.spyOn(TableReader.prototype, 'holdTable');
+    try {
+      for (let i = 0; i < 3; i += 1) expect(session.enter(() => list.get(20))).toBeUndefined();
+      expect(held.mock.calls.map(([, steps]) => steps >= 1)).toEqual([true, true, true]);
+    } finally {
+      held.mockRestore();
+    }
+  });
+
   it('rests on the restructure and fontkit code it was written for', () => {
     const code = (fn: unknown): string => fingerprint(Function.prototype.toString.call(fn));
     const font = fontkit.create(Buffer.from(INTER)) as unknown as { GPOS: { lookupList: object }; cmap: { tables: object[] } };
@@ -134,13 +151,13 @@ describe('the four places the font library makes what it holds of a table', () =
     expect(charged()).toBe(0);
     // Past the capacity, within the gap: grown to 1.5 times the index and 16 slots.
     list.get(1000);
-    expect(charged()).toBe(S.slot * (1517 - 17));
+    expect(charged()).toBe(S.slot * (1517 - 17) + S.cacheAgain);
     list.get(1023);
     expect(charged()).toBe(0);
     // Nearly empty as it grows: as a store that grows only once an item lands past it.
     const apart = lazyList(r.uint16, 10_000);
     for (let i = 999; i < 10_000; i += 1_000) apart.list.get(i);
-    expect(apart.charged()).toBe(FIRST + S.slot * 10_516);
+    expect(apart.charged()).toBe(FIRST + S.slot * 10_516 + S.cacheAgain);
     // A list filled from its start: grown once an item lands past it, and no sooner.
     const full = lazyList(r.uint16, 3000);
     full.list.toArray();
@@ -148,7 +165,7 @@ describe('the four places the font library makes what it holds of a table', () =
     // A fresh list first asked at 1,000 and at 1,023.
     const other = lazyList(r.uint16, 3000);
     other.list.get(1000);
-    expect(other.charged()).toBe(FIRST + S.slot * 1517);
+    expect(other.charged()).toBe(FIRST + S.slot * 1517 + S.cacheAgain);
     // Far past its capacity: a dictionary, then an entry an item.
     const far = lazyList(r.uint16, 3000);
     far.list.get(1500);
@@ -182,7 +199,7 @@ describe('the four places the font library makes what it holds of a table', () =
     const { list, charged } = lazyList(r.uint16, 3_000);
     for (const i of [0, 400]) list.get(i);
     for (let i = 1; i < 70; i += 1) list.get(i);
-    expect(charged()).toBe(FIRST + S.slot * 617);
+    expect(charged()).toBe(FIRST + S.slot * 617 + S.cacheAgain);
     list.get(1_517);
     expect(charged()).toBe(S.slot * (2_293 - 617));
     list.get(1_600);
@@ -312,7 +329,8 @@ describe('the two ways of laying out text', () => {
     const font = book.face('S', 400, false)._font as unknown as { layout(text: string): unknown };
     const held = vi.spyOn(TableReader.prototype, 'holdTable');
     book.session.enter(() => font.layout(text));
-    const bytes = held.mock.calls.reduce((sum, [counted]) => sum + counted, 0);
+    // What the count of work itself keeps on the lists is no object of the tables: it is counted in no steps.
+    const bytes = held.mock.calls.reduce((sum, [counted, steps]) => sum + (steps > 0 ? counted : 0), 0);
     held.mockRestore();
     return bytes;
   };
@@ -417,7 +435,7 @@ describe('the last run of a font object', () => {
 });
 
 describe('the font library when it is not the code the sizes rest on', () => {
-  it('counts every item of a lazy list each time it is asked for, and every number and place read as before', async () => {
+  it('counts every number and place read, beside the items of a lazy list, and draws the same document', async () => {
     const data = interWithSharedLookup(40, 'single', [0x61, 0x62, 0x63].map((code) => glyphOf(INTER, code)));
     const charged = async (aside: boolean): Promise<{ charge: number; sha: string }> => {
       vi.resetModules();
@@ -632,7 +650,7 @@ describe('an index asked of a list', () => {
       });
     };
     const alone = asked([]);
-    expect(alone.slice(0, 2)).toEqual([FIRST + S.slot * 1_516, S.slot * (3_767 - 1_516)]);
+    expect(alone.slice(0, 2)).toEqual([FIRST + S.slot * 1_516 + S.cacheAgain, S.slot * (3_767 - 1_516)]);
     expect(asked([2_501, 5_000, 60_000, -1, Infinity, -Infinity])).toEqual(alone);
   });
 });
@@ -668,7 +686,7 @@ describe('the lists of a font read in a render', () => {
 
   it('are counted in full for each item in them', async () => {
     const counts = await rendered(naming(2_501, { x: 5_000, b: 999, c: 2_500 }), 'xbc');
-    expect(counts).toContain(FIRST + S.slot * 1_516);
+    expect(counts).toContain(FIRST + S.slot * 1_516 + S.cacheAgain);
     expect(counts).toContain(S.slot * (3_767 - 1_516));
   });
 });
@@ -686,6 +704,18 @@ describe('a count that is not a number', () => {
     refused((_, reader) => reader.holdTable(Number.NaN, 1));
     refused((_, reader) => reader.holdTable(1, Number.NaN));
     refused((session) => session.hold(undefined as unknown as number));
+    refused((session) => session.hold(-1));
+    refused((_, reader) => reader.holdTable(-Infinity, 1));
+  });
+
+  it('lets go of the font whose table was read as the clock stopped the render', () => {
+    const { reader, owner, session } = readerOf(new Uint8Array(64));
+    const forget = vi.spyOn(owner, 'forget');
+    session.checkpoint = () => {
+      throw new RenderError('TIMEOUT', 'the render took too long');
+    };
+    expect(errorOf(() => session.enter(() => reader.holdTable(1, 100_000))).code).toBe('TIMEOUT');
+    expect(forget).toHaveBeenCalledTimes(1);
   });
 
   it('refuses the render at the next thing counted, where it was set or given back', () => {
@@ -792,22 +822,22 @@ describe('a table that the budget does not hold', () => {
   });
 });
 
-describe('each function the sizes rest on, when it is not the pinned code', () => {
-  /** Runs `work` with fresh modules of the font library while `method` of `owner` is a function that calls it. */
-  const wrapped = async <T>(owner: Record<string, unknown>, method: string, work: (memory: typeof import('../src/table-memory.ts'), reading: typeof import('../src/font-reader.ts')) => T): Promise<T> => {
-    const own = owner[method] as (...args: unknown[]) => unknown;
-    owner[method] = function (this: unknown, ...args: unknown[]) {
-      return own.apply(this, args);
-    };
-    try {
-      vi.resetModules();
-      return work(await import('../src/table-memory.ts'), await import('../src/font-reader.ts'));
-    } finally {
-      owner[method] = own;
-      vi.resetModules();
-    }
+/** Runs `work` with fresh modules of the font library while `method` of `owner` is a function that calls it. */
+const wrapped = async <T>(owner: Record<string, unknown>, method: string, work: (memory: typeof import('../src/table-memory.ts'), reading: typeof import('../src/font-reader.ts')) => T | Promise<T>): Promise<T> => {
+  const own = owner[method] as (...args: unknown[]) => unknown;
+  owner[method] = function (this: unknown, ...args: unknown[]) {
+    return own.apply(this, args);
   };
+  try {
+    vi.resetModules();
+    return await work(await import('../src/table-memory.ts'), await import('../src/font-reader.ts'));
+  } finally {
+    owner[method] = own;
+    vi.resetModules();
+  }
+};
 
+describe('each function the sizes rest on, when it is not the pinned code', () => {
   for (const method of ['_setup', '_parseFields', 'decode'] as const)
     it(`counts the tables high once a struct is set up by another \`${method}\``, async () => {
       const type = new r.Struct({ a: r.uint16 });
@@ -827,7 +857,7 @@ describe('each function the sizes rest on, when it is not the pinned code', () =
     expect(aside).toBe(true);
   });
 
-  it('counts the value of a lazy pointer at every read where its getter is not the pinned one', async () => {
+  it('counts the value of a lazy pointer once where its getter is not the pinned one, as long as it returns that very value', async () => {
     const target = new r.Struct({ a: r.uint16, b: r.uint16 });
     const holder = new r.Struct({ at: r.uint16, value: new r.Pointer(r.uint16, target, { type: 'global', lazy: true }) });
     const counts = await wrapped(r.Pointer.prototype as unknown as Record<string, unknown>, 'decode', (memory, reading) => {
@@ -837,8 +867,13 @@ describe('each function the sizes rest on, when it is not the pinned code', () =
         const made = decode.apply(this, args) as { get?: () => unknown } | null;
         if (made !== null && typeof made === 'object' && typeof made.get === 'function') {
           const get = made.get;
+          let reads = 0;
+          let other: object | undefined;
           made.get = function (this: unknown) {
-            return get.call(this);
+            const value = get.call(this) as object;
+            reads += 1;
+            if (reads === 3) other = { ...value };
+            return reads < 3 ? value : reads < 5 ? other : { ...value };
           };
         }
         return made;
@@ -852,15 +887,18 @@ describe('each function the sizes rest on, when it is not the pinned code', () =
         session.enter(() => memory.walk(item, holder as never, reader));
         const read = (): number => {
           const before = owner.charge;
+          const { ticks } = session;
           session.enter(() => item.value);
+          expect(session.ticks).toBeLessThan(ticks);
           return owner.charge - before;
         };
-        return [read(), read()];
+        return [read(), read(), read(), read(), read(), read()];
       } finally {
         r.Pointer.prototype.decode = decode as never;
       }
     });
-    expect(counts).toEqual([structOf(2), structOf(2)]);
+    // The same struct twice, another one twice, then one more at each read.
+    expect(counts).toEqual([structOf(2), 0, structOf(2), 0, structOf(2), structOf(2)]);
   });
 
   it('counts the tables high once an unbounded list of other code is met', async () => {
@@ -885,5 +923,259 @@ describe('each function the sizes rest on, when it is not the pinned code', () =
       return reading.tablesAside();
     });
     expect(aside).toBe(true);
+  });
+});
+
+/** A list of other code over `items`, which `give` answers for; `kind`: which of the two kinds of list it is taken for. */
+type Give = (items: unknown[], index: number, list: { items: unknown[] }) => unknown;
+const KINDS = ['lazy', 'unbounded'] as const;
+
+describe('the lists of a font library whose code is not the code the sizes rest on', () => {
+  /** The bytes and steps each ask at `asked` is counted for, of a list that answers with `give`. */
+  const asks = async (kind: (typeof KINDS)[number], give: Give, asked: readonly unknown[]): Promise<{ bytes: number[]; steps: number[]; list: object }> => {
+    vi.resetModules();
+    const memory = await import('../src/table-memory.ts');
+    const reading = await import('../src/font-reader.ts');
+    const session = new reading.FontSession(8_000_000);
+    const owner = new reading.FontOwner();
+    session.adopt(owner, 'Test');
+    const stream = new reading.TableReader(owner, 'GSUB', new Uint8Array(16));
+    const items: unknown[] = [];
+    const own = kind === 'lazy' ? 'items' : '_items';
+    const answer = (index: number): unknown => {
+      const at = list as unknown as Record<string, unknown[]>;
+      return give(at[own]!, index, { set items(array: unknown[]) { at[own] = array; } } as { items: unknown[] });
+    };
+    const list = kind === 'lazy' ? { items, type: null, ctx: null, stream, base: 0, get: answer } : { _items: items, type: null, stream, getItem: answer };
+    session.enter(() => memory.walk({ list }, undefined, stream));
+    expect(reading.tablesAside()).toBe(true);
+    const held = vi.spyOn(reading.TableReader.prototype, 'holdTable');
+    const at = list as unknown as Record<'get' | 'getItem', (index: unknown) => unknown>;
+    const counted = asked.map((index) => {
+      held.mockClear();
+      try {
+        session.enter(() => (kind === 'lazy' ? at.get(index) : at.getItem(index)));
+      } catch (error) {
+        expect((error as Error).message).toBe('not read');
+      }
+      return held.mock.calls.reduce(([bytes, steps], call) => [bytes + call[0], steps + call[1]], [0, 0]);
+    });
+    vi.resetModules();
+    return { bytes: counted.map(([bytes]) => bytes!), steps: counted.map(([, steps]) => steps!), list };
+  };
+  const ITEM = walk({ n: 1 }, undefined, undefined).bytes;
+  const MET = ITEM + S.metItem;
+  const made = (): object => ({ n: 1 });
+
+  for (const kind of KINDS) {
+    it(`counts an item once for as long as the list gives that very object, each ask a step (${kind})`, async () => {
+      const { bytes, steps } = await asks(kind, (items, index) => (items[index] ??= made()), [0, 0, 0, 1, 1, 0]);
+      expect(bytes).toEqual([S.metItems + MET + FIRST + S.slot * 17, 0, 0, MET, 0, 0]);
+      expect(steps.every((count) => count >= 1)).toBe(true);
+    });
+
+    it(`counts an item at each ask where each gives another object, kept by the list or not (${kind})`, async () => {
+      const kept = await asks(kind, (items, index) => (items[index] = made()), [0, 0, 0]);
+      expect(kept.bytes).toEqual([S.metItems + MET + FIRST + S.slot * 17, MET + S.foundSlot, MET + S.foundSlot]);
+      const given = await asks(kind, made, [0, 0, 0]);
+      expect(given.bytes).toEqual([S.metItems + MET, MET, MET]);
+    });
+
+    it(`counts one object given for two indexes once, with the slot each index takes (${kind})`, async () => {
+      const one = made();
+      const { bytes } = await asks(kind, (items, index) => (items[index] = one), [0, 1, 100, 100]);
+      const grown = Math.floor(1.5 * 101) + 16;
+      expect(bytes).toEqual([S.metItems + MET + FIRST + S.slot * 17, 0, S.slot * (grown - 17), 0]);
+    });
+
+    it(`counts what the list keeps besides when it gives an object it gave before (${kind})`, async () => {
+      // Another array in place of the one it had.
+      const copied = await asks(kind, (items, index, list) => (items[index] === undefined ? (items[index] = made()) : (list.items = [...items])[index]), [0, 0]);
+      expect(copied.bytes[1]).toBeGreaterThanOrEqual(S.array);
+      // An item stored far past the one asked for.
+      const ahead = await asks(kind, (items, index) => (items[index] === undefined ? (items[index] = made()) : ((items[index + 40] ??= 7), items[index])), [0, 0]);
+      expect(ahead.bytes[1]).toBeGreaterThan(0);
+      // Ever further past the end, once the cache is not a store.
+      const further = await asks(kind, (items, index) => (items[index] === undefined ? (items[index] = made()) : ((items[items.length + 5_000] = 7), items[index])), Array.from({ length: 60 }, () => 0));
+      expect(further.bytes.slice(2).reduce((sum, bytes) => sum + bytes, 0)).toBeGreaterThan(0);
+      // The object of one index stored at others, in a cache that is not a store: as it grows.
+      const one = made();
+      const filled = await asks(kind, (items, index) => (items[index] = one), [0, 5_000, ...Array.from({ length: 60 }, (_, i) => i + 1)]);
+      expect(filled.bytes.slice(2).reduce((sum, bytes) => sum + bytes, 0)).toBeGreaterThan(0);
+    });
+
+    it(`counts what the list stored without being asked for it as it is found, once (${kind})`, async () => {
+      // All at the first ask, in one go.
+      const all = await asks(
+        kind,
+        (items, index) => {
+          for (let i = 0; items.length < 100; i += 1) items[i] = made();
+          return items[index];
+        },
+        [0, 1, 99, 1, 99],
+      );
+      const room = S.slot * (Math.floor(1.5 * 100) + 16);
+      const found = S.foundSlot + S.heapNumber;
+      expect(all.bytes).toEqual([S.metItems + FIRST + room + 100 * MET + 98 * found, 0, 0, 0, 0]);
+      expect(all.steps[0]).toBeGreaterThanOrEqual(100);
+      // Two at a time: after each ask, what is kept by then.
+      const pairs = await asks(kind, (items, index) => ((items[index + 8] ??= made()), (items[index] ??= made())), [0, 1, 2, 3, 4, 5, 6, 7]);
+      let sum = 0;
+      for (const [i, bytes] of pairs.bytes.entries()) {
+        sum += bytes;
+        expect(sum).toBeGreaterThanOrEqual(S.metItems + FIRST + 2 * (i + 1) * MET);
+        expect(sum).toBeLessThanOrEqual(S.metItems + FIRST + S.slot * 46 + 2 * (i + 1) * (MET + found));
+      }
+      // Two at a time, the other one below: after each ask, what is kept by then.
+      const below = await asks(kind, (items, index) => ((items[index - 20] ??= made()), (items[index] ??= made())), [40, 39, 38, 37, 36, 35, 34]);
+      sum = 0;
+      for (const [i, bytes] of below.bytes.entries()) {
+        sum += bytes;
+        expect(sum).toBeGreaterThanOrEqual(S.metItems + FIRST + S.slot * 17 + 2 * (i + 1) * MET + (i + 1) * S.foundSlot);
+      }
+      // Numbers: each found is a step.
+      const numbers = await asks(kind, (items, index) => ((items[index + 50] ??= 1), (items[index] ??= 2)), [0, 1, 2, 3]);
+      expect(numbers.steps.reduce((total, steps) => total + steps, 0)).toBeGreaterThanOrEqual(8);
+      // Under names.
+      const named = await asks(kind, (items, index) => ((items as unknown as Record<string, unknown>)[`of ${index}`] ??= made()), [0, 1, 2]);
+      for (const bytes of named.bytes) expect(bytes).toBeGreaterThanOrEqual(MET + S.cacheName);
+    });
+
+    it(`counts an item of none, or a number, for its slot once and for its own size (${kind})`, async () => {
+      const none = await asks(kind, (items, index) => (items[index] = null), [1_500, 1_500, 1_500, 1_500, 1_501, 1_502]);
+      expect(none.bytes).toEqual([S.cacheMarks + dictionaryOf(1), 0, 0, 0, 0, dictionaryOf(3) - dictionaryOf(2)]);
+      const numbers = await asks(kind, (items, index) => (items[index] ??= index + 0.5), [0, 0, 1]);
+      expect(numbers.bytes).toEqual([FIRST + S.slot * 17 + S.heapNumber, S.heapNumber, S.heapNumber]);
+    });
+
+    it(`counts what the list stored where its code failed after it, or put another array in place (${kind})`, async () => {
+      const failing = await asks(
+        kind,
+        (items, index) => {
+          items[index] ??= made();
+          throw new Error('not read');
+        },
+        [400, 400],
+      );
+      expect(failing.bytes[0]).toBeGreaterThanOrEqual(FIRST + S.slot * (Math.floor(1.5 * 401) + 16) + ITEM);
+      expect(failing.bytes[1]).toBe(0);
+      const replaced = await asks(kind, (items, index, list) => ((items = list.items = [...items]), (items[index] = made())), [50, 2_000]);
+      expect(replaced.bytes[1]).toBeGreaterThanOrEqual(S.array + S.slot * 2_001);
+    });
+
+    it(`counts an ask outside the list, or for no number, for what the list keeps of it (${kind})`, async () => {
+      const outside = await asks(kind, (items, index) => (index >= 10 ? undefined : (items[index] ??= made())), [20, 5, 5]);
+      expect(outside.bytes).toEqual([0, S.metItems + MET + FIRST + S.slot * (Math.floor(1.5 * 6) + 16), 0]);
+      const named = await asks(kind, (items, index) => (items[index] ??= made()), [undefined, Number.NaN, undefined, 0.5, 3]);
+      expect(named.bytes.every((count) => count >= 0)).toBe(true);
+      for (const at of [0, 1, 3, 4]) expect(named.bytes[at]).toBeGreaterThan(MET);
+      expect(named.bytes[2]).toBe(0);
+    });
+
+    it(`keeps none of the objects it counted (${kind})`, async () => {
+      const given: WeakRef<object>[] = [];
+      const { list } = await asks(
+        kind,
+        () => {
+          const item = made();
+          given.push(new WeakRef(item));
+          return item;
+        },
+        Array.from({ length: 100 }, () => 0),
+      );
+      await new Promise((resolve) => setImmediate(resolve));
+      collect();
+      expect(given.filter((item) => item.deref() !== undefined).length).toBeLessThan(5);
+      expect(list).toBeDefined();
+    });
+  }
+
+  it('draws a text of many words within the limit, the same document, and counts the tables no higher for more words', async () => {
+    const words = (count: number): string => Array.from({ length: count }, (_, i) => `${String.fromCharCode(0x61 + (i % 25), 0x61 + ((i * 7) % 25), 0x61 + (Math.floor(i / 25) % 25))}${i}`).join(' ');
+    const apple = withTable(INTER, 'morx', morxLigature(glyphOf(INTER, 0x61), glyphOf(INTER, 0x7a), glyphCount(INTER)));
+    for (const [data, method] of [
+      [INTER, 'get'],
+      [apple, 'getItem'],
+    ] as const) {
+      const fonts: FontInput[] = [{ family: 'P', weight: 400, style: 'normal', data }];
+      const plain = await render(documentOf('P', words(400)), { fonts });
+      const alone = fontkit.create(Buffer.from(data)) as unknown as Record<string, object>;
+      const list = method === 'get' ? (alone.GSUB as unknown as { lookupList: object }).lookupList : findObject(alone.morx, (o) => typeof (o as { getItem?: unknown }).getItem === 'function')!;
+      const charges: number[] = [];
+      // The font library's own lookup code runs as well, as in a copy of it all of whose code was changed.
+      const sha = await wrapped(OTProcessor.prototype as unknown as Record<string, unknown>, 'applyLookups', () =>
+        wrapped(Object.getPrototypeOf(list) as Record<string, unknown>, method, async () => {
+          const entry = await import('../src/index.ts');
+          const out = await entry.render(documentOf('P', words(400)), { fonts });
+          expect((await import('../src/font-reader.ts')).tablesAside()).toBe(true);
+          const counts = globalThis as { __fontCounts?: { charge?: number } };
+          try {
+            for (const count of [400, 1_600]) {
+              counts.__fontCounts = {};
+              await entry.render(documentOf('P', words(count)), { fonts });
+              charges.push(counts.__fontCounts.charge!);
+            }
+          } finally {
+            delete counts.__fontCounts;
+          }
+          return out.sha256;
+        }),
+      );
+      expect(sha).toBe(plain.sha256);
+      expect(charges[1]! - charges[0]!).toBeLessThan(1_000_000);
+    }
+  }, 60_000);
+});
+
+describe('a run while it is laid out', () => {
+  it('is counted at the most glyphs it may have, until it is done, and as the last run where it was stopped', () => {
+    const book = new FontBook([{ family: 'Inter', weight: 400, style: 'normal', data: INTER }], {});
+    const font = book.face('Inter', 400, false)._font as unknown as { layout(text: string): { glyphs: unknown[] } };
+    const { session } = book;
+    const library = Object.getPrototypeOf(font) as { layout(this: unknown, text: string): unknown };
+    const layout = library.layout;
+    const most = S.runGlyph * (16 * 5 + 64);
+    let during = 0;
+    const spy = vi.spyOn(library, 'layout').mockImplementation(function (this: unknown, text: string) {
+      during = session.programs;
+      if (text === 'Stops') throw new RenderError('TIMEOUT', 'the render took too long');
+      return layout.call(this, text);
+    });
+    try {
+      session.enter(() => font.layout('Seeds'));
+      const laid = session.programs;
+      session.enter(() => font.layout('Seeds'));
+      // The last run given back, the most counted while it is laid out, and the run counted once it is.
+      expect([during - laid, session.programs - laid]).toEqual([most - S.runGlyph * 5, 0]);
+      expect(() => session.enter(() => font.layout('Stops'))).toThrow('the render took too long');
+      expect(session.programs - laid).toBe(most - S.runGlyph * 5);
+      session.enter(() => font.layout('Seeds'));
+      expect(session.programs - laid).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+describe('a lazy list whose work is counted as well', () => {
+  it('has its memory counted once and the count of its work put on once, whichever is put on it first', () => {
+    for (const first of ['memory', 'work'] as const) {
+      const { reader, owner, session } = readerOf(new Uint8Array(64));
+      const list = session.enter(() => new r.LazyArray(new r.Array(r.uint16, 2), 8).decode(reader)) as { get(index: number): readonly unknown[] | null };
+      const meet = (): unknown => session.enter(() => walk({ list }, undefined, reader));
+      if (first === 'memory') meet();
+      const before = owner.charge;
+      countLists(list, () => 1);
+      const work = list.get;
+      expect(owner.charge - before).toBe(S.layoutList);
+      // Met again, and weighed again: nothing is put on it twice.
+      countLists(list, () => 1);
+      meet();
+      meet();
+      const asked = owner.charge;
+      for (let i = 0; i < 3; i += 1) session.enter(() => list.get(0));
+      expect([list.get, owner.charge - asked]).toEqual([work, FIRST + S.slot * 17 + pushed(2)]);
+    }
+    expect(tablesAside()).toBe(false);
   });
 });

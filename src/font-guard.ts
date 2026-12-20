@@ -13,7 +13,7 @@ import { fingerprint } from './fonts.ts';
 import { session, TableReader } from './font-reader.ts';
 import type { FontOwner, FontSession } from './font-reader.ts';
 import { classRanges, liveMeter } from './text/shaping-meter.ts';
-import { countTable, endLastRun, holdLastRun } from './table-memory.ts';
+import { countTable, endLastRun, holdLastRun, holdRun, keepRun } from './table-memory.ts';
 
 /** The private parts of a fontkit 3.0.0 font the guard stands on. */
 interface Inside extends Font {
@@ -175,14 +175,21 @@ export function guardFont(font: Font, owner: FontOwner, meterLayout: (font: Font
     endLastRun(this);
     const text = given[0] as unknown;
     let glyphs = 0;
+    // While it is laid out, the run may hold as many glyphs as it may have: counted so until it is done.
+    let held = 0;
     try {
       // Inside the try: a run stopped as it begins (by the clock) is ended too, so that the meter of no ended run is left current.
       meter.begin(owner, typeof text === 'string' ? text.length : Array.isArray(text) ? text.length : 0, classRanges(this));
+      held = holdRun(meter.mostGlyphs);
       const run = library.layout.apply(this, given);
       glyphs = run.glyphs.length;
+      meter.session.giveBack(held);
+      held = 0;
       holdLastRun(this, glyphs);
       return run;
     } finally {
+      // A run stopped as it is laid out stays on the layout engine as its last run, as far as it got.
+      if (held > 0) keepRun(this, held);
       meter.end(glyphs);
     }
   });
