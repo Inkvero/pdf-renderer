@@ -11,6 +11,7 @@ import type { Font } from 'fontkit';
 import { RenderError } from '../errors.ts';
 import { CAPS, CHARGES, ENFORCE_LAYOUT, enforced, most } from '../font-limits.ts';
 import type { FontOwner, FontSession } from '../font-reader.ts';
+import { classless, markTests } from '../vendor/fontkit-lookups/counted.ts';
 import type { LayoutMeter } from '../vendor/fontkit-lookups/counted.ts';
 import { countedLigature } from '../vendor/fontkit-lookups/apple-ligature.ts';
 import type { AppleLigatureProcessor } from '../vendor/fontkit-lookups/apple-ligature.ts';
@@ -88,7 +89,7 @@ interface LookupEntry {
 }
 interface GlyphIterator {
   index: number;
-  readonly cur: { features: object };
+  readonly cur: { features: object; codePoints?: readonly number[] };
   move(direction: number): unknown;
   reset(options: unknown, index: number, markFilteringSet: Set<number> | null): void;
 }
@@ -576,8 +577,9 @@ function meterProcessor(processor: Processor, ranges: number): void {
   library ??= Object.getPrototypeOf(processor) as Processor;
   const metered = processor as Metered;
   metered.scale = scale;
-  // With variations a position is worked out from as many numbers as the font likes.
-  metered.limit = (processor.font as Inside)._variationProcessor ? 0 : UNCOUNTED;
+  // With variations a position is worked out from as many numbers as the font likes; without glyph classes a glyph set by
+  // a substitution has its code points tested (`markTests`), which the tables do not tell: each step is counted.
+  metered.limit = (processor.font as Inside)._variationProcessor || classless(processor.font) ? 0 : UNCOUNTED;
   metered.twin = undefined;
   metered.markSets = new Set();
   metered.lookupsForFeatures = lookupsForFeatures;
@@ -716,6 +718,8 @@ function meterSteps(processor: Processor, scale: Scale): void {
     const meter = running!;
     meter.add(1);
     meter.first = undefined;
+    // The glyph a substitution changes, whose code points fontkit may test one by one (`markTests`).
+    const changed = positioning ? undefined : this.glyphIterator.cur;
     twinWork += 1;
     let done;
     try {
@@ -726,7 +730,12 @@ function meterSteps(processor: Processor, scale: Scale): void {
     if (positioning) {
       // Walked in one go by the step just done.
       if ((type === 4 || type === 5) && meter.first !== undefined && meter.first !== -1) meter.add(this.glyphIterator.index + 1 - markBase(this.glyphs, this.glyphIterator.index));
-    } else if (done && type !== 5 && type !== 6 && type !== 7) meter.add(meter.ranges);
+    } else if (done && type !== 5 && type !== 6 && type !== 7) {
+      // A ligature is made of the code points of its parts, gathered one by one, and tested as a changed glyph's are.
+      const made = this.glyphIterator.cur;
+      const tests = type === 4 ? Math.max(markTests(this.font, made), (made.codePoints?.length ?? 0) > 16 ? made.codePoints!.length : 0) : markTests(this.font, changed);
+      meter.add(meter.ranges + tests);
+    }
     return done;
   };
 

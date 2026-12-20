@@ -97,6 +97,34 @@ interface Processor {
   getAnchor(anchor: Table): { x: number; y: number };
 }
 
+/** Whether each font object has no glyph classes in its `GDEF` table: read once, as the table does not change. */
+const classlessFonts = new WeakMap<object, boolean>();
+
+/**
+ * Whether `font` has no glyph classes in its `GDEF` table: fontkit's `GlyphInfo` then tests the code points of a glyph,
+ * one by one, for being marks each time the glyph is made or its id is set, where it otherwise looks up its class.
+ * @internal
+ */
+export function classless(font: unknown): boolean {
+  if (typeof font !== 'object' || font === null) return false;
+  let none = classlessFonts.get(font);
+  if (none === undefined) {
+    none = !(font as { GDEF?: { glyphClassDef?: unknown } | null }).GDEF?.glyphClassDef;
+    classlessFonts.set(font, none);
+  }
+  return none;
+}
+
+/**
+ * The code points of `glyph` tested one by one when its id is set, in a font without glyph classes (`classless`):
+ * counted where there are more than a few, as the characters a glyph is asked for with are.
+ * @internal
+ */
+export function markTests(font: unknown, glyph: { codePoints?: ArrayLike<unknown> } | null | undefined): number {
+  const length = glyph?.codePoints?.length ?? 0;
+  return length > 16 && classless(font) ? length : 0;
+}
+
 const markCoverages = new WeakMap<object, WeakMap<Lookup, Table | null>>();
 
 /**
@@ -328,7 +356,7 @@ function makeCountedMethods(meter: LayoutMeter, gpos: boolean, GlyphInfo: GlyphI
         let index = this.coverageIndex(table.coverage);
         if (index === -1) return false;
         let glyph = this.glyphIterator.cur;
-        add(meter.ranges);
+        add(meter.ranges + markTests(this.font, glyph));
         switch (table.version) {
           case 1:
             glyph.id = (glyph.id + table.deltaGlyphID) & 65535;
@@ -350,7 +378,7 @@ function makeCountedMethods(meter: LayoutMeter, gpos: boolean, GlyphInfo: GlyphI
           }
           flush();
           meter.glyphs(this.glyphs.length + sequence.length - 1);
-          add(this.glyphs.length + sequence.length * (1 + meter.ranges));
+          add(this.glyphs.length + sequence.length * (1 + meter.ranges) + markTests(this.font, this.glyphIterator.cur));
           this.glyphIterator.cur.id = sequence[0];
           this.glyphIterator.cur.ligatureComponent = 0;
           let features = this.glyphIterator.cur.features;
@@ -377,7 +405,7 @@ function makeCountedMethods(meter: LayoutMeter, gpos: boolean, GlyphInfo: GlyphI
           let userIndex = Number.isInteger(alt) && (alt as number) > 0 ? (alt as number) - 1 : 0;
           let alternates = table.alternateSet.get(index);
           if (userIndex >= alternates.length) userIndex = 0;
-          add(meter.ranges);
+          add(meter.ranges + markTests(this.font, this.glyphIterator.cur));
           this.glyphIterator.cur.id = alternates[userIndex];
           return true;
         }
@@ -446,7 +474,7 @@ function makeCountedMethods(meter: LayoutMeter, gpos: boolean, GlyphInfo: GlyphI
         let index = this.coverageIndex(table.coverage);
         if (index === -1) return false;
         if (this.coverageSequenceMatches(-table.backtrackGlyphCount, table.backtrackCoverage) && this.coverageSequenceMatches(1, table.lookaheadCoverage)) {
-          add(meter.ranges);
+          add(meter.ranges + markTests(this.font, this.glyphIterator.cur));
           this.glyphIterator.cur.id = table.substitute.get(index);
           return true;
         }
