@@ -65,8 +65,6 @@ describe('renders one after another', () => {
           (rejected: unknown) => rejected,
         );
         expect((error as RenderError).code).toBe('MISSING_GLYPH');
-        // Read, the stack trace of the error holds text only (see the test below).
-        void (error as Error).stack;
         if (turn) await new Promise((resolve) => setImmediate(resolve));
       }
       // No session of a render is left; of the font objects, the 64 the memory keeps and no more.
@@ -81,13 +79,17 @@ describe('renders without the font memory', () => {
     await new Promise((resolve) => setImmediate(resolve));
     const sessions = alive(FontSession);
     const fonts = alive(FONT_CLASS);
+    // Pages and rejections in turn; the rejections are kept, as a caller that logs them later would.
+    const kept: unknown[] = [];
     for (let n = 0; n < 8; n += 1) {
-      const result = await render(documentOf(n % 2 === 0 ? 'Seeds and bulbs.' : 'Seeds and bulbs ก.'), optionsOf(fileOf(n), { rememberFonts: false })).then(
-        () => undefined,
-        (rejected: unknown) => rejected,
+      kept.push(
+        await render(documentOf(n % 2 === 0 ? 'Seeds and bulbs.' : 'Seeds and bulbs ก.'), optionsOf(fileOf(n), { rememberFonts: false })).then(
+          () => undefined,
+          (rejected: unknown) => rejected,
+        ),
       );
-      if (result !== undefined) void (result as Error).stack;
     }
+    expect(kept.filter((error) => error instanceof RenderError)).toHaveLength(4);
     expect(alive(FontSession)).toBe(sessions);
     // Until the event loop turns, the last render's document may still be reachable from the stack of its caller (with its
     // two font objects, for laying out and for drawing): no more than that, however many renders ran.
@@ -127,8 +129,6 @@ describe('a render stopped as a run of its text begins', () => {
         (rejected: unknown) => rejected,
       );
       expect(error).toBeInstanceOf(RenderError);
-      // The error's stack trace, until it is read, holds the functions it was thrown through: read, it holds text only.
-      void (error as Error).stack;
       expect((error as RenderError).code).toBe('ABORTED');
       // Stopped by the clock read as a run began.
       expect(spy).toHaveBeenCalled();
