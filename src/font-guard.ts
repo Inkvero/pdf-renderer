@@ -11,7 +11,7 @@ import { walkCharstring, walkOutline } from './font-program.ts';
 import type { CffTable, Outline } from './font-program.ts';
 import { session, TableReader } from './font-reader.ts';
 import type { FontOwner, FontSession } from './font-reader.ts';
-import { classRanges } from './text/shaping-meter.ts';
+import { classRanges, liveMeter } from './text/shaping-meter.ts';
 
 /** The private parts of a fontkit 3.0.0 font the guard stands on. */
 interface Inside extends Font {
@@ -125,8 +125,11 @@ export function guardFont(font: Font, owner: FontOwner, meterLayout: (font: Font
 
   put('_getGlyphForCharacters', function (this: Inside, base: Glyph, characters: number[]): Glyph {
     const now = session();
-    // Its key joins the code points.
-    if (characters.length > 16) now.tick(characters.length);
+    // Its key joins the code points: work of the layout under way, if there is one.
+    if (characters.length > 16) {
+      now.tick(characters.length);
+      liveMeter.add(characters.length);
+    }
     const found = checked(now, base.id);
     const glyph = library._getGlyphForCharacters.call(this, base, characters);
     if (!seen.has(glyph)) hold(now, glyph, found, characters, base.id);

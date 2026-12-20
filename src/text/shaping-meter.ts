@@ -121,6 +121,8 @@ interface Limits {
 }
 interface AppleProcessor {
   limits: Limits;
+  /** The glyph the contextual subtable that runs has marked. */
+  markedGlyph: number | null;
   process(glyphs: unknown[], features?: unknown): unknown;
   processSubtable(subtable: unknown, glyphs: unknown[]): unknown;
   glyphs: unknown[];
@@ -855,6 +857,18 @@ function meterApple(processor: AppleProcessor, meter: LayoutMeter, codeOf: (fn: 
       return step(glyph, entry, index);
     };
   }
+  // A contextual step asks fontkit for the glyph it puts in with the code points of the glyph it replaces, which fontkit
+  // compares or joins: counted when there are more than a few.
+  const contextual = steps.processContextualSubstitution!;
+  steps.processContextualSubstitution = (glyph, entry, index) => {
+    const { markIndex, currentIndex } = entry as { markIndex: number; currentIndex: number };
+    const run = processor.glyphs as ({ codePoints?: unknown[] } | undefined)[];
+    const marked = markIndex !== 0xffff ? (run[processor.markedGlyph ?? -1]?.codePoints?.length ?? 0) : 0;
+    const current = currentIndex !== 0xffff ? (run[Math.max(0, Math.min(index, run.length - 1))]?.codePoints?.length ?? 0) : 0;
+    if (marked > 16) meter.add(marked);
+    if (current > 16) meter.add(current);
+    return contextual(glyph, entry, index);
+  };
   processor._insertGlyphs = function (index, action, count, before) {
     most('sequence', count);
     meter.glyphs(this.glyphs.length + count);

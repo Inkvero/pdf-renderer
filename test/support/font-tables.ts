@@ -177,10 +177,31 @@ export const morxInsertingReordering = (a: number, b: number, z: number, count: 
 };
 
 /**
+ * An Apple `morx` table of two subtables, on by default: the ligature subtable of `morxLigature` (each glyph `z` after a
+ * glyph `a` joined with the glyph before it into one glyph `a`), then a contextual subtable that changes glyph `a` to
+ * glyph `x`, and glyph `x` to itself, and stays, as long as the library's own limit on such steps allows.
+ */
+export const morxLigatureThenContextual = (a: number, z: number, x: number, glyphs: number): Uint8Array => {
+  const ligature = morxLigatureSubtable(a, z, glyphs);
+  const low = Math.min(a, x);
+  const high = Math.max(a, x);
+  // A look-up of format 8 that gives `x` for `a` and for `x`.
+  const lookup = u16s(8, low, high - low + 1, ...Array.from({ length: high - low + 1 }, (_, i) => (low + i === a || low + i === x ? x : 0)));
+  // Entries (new state, flags, mark index, current index): nothing; change the current glyph by look-up 0 and stay.
+  const contextual = morxSubtable(1, 5, classesOf(new Map([[a, 4], [x, 4]])), u16s(0, 0, 0, 0, 1, 0, 0, 0, 0, 1), u16s(0, 0, 0xffff, 0xffff, 0, 0x4000, 0xffff, 0), {
+    pointers: 1,
+    data: (at) => [u32s(at), [...u32s(4), ...lookup]],
+  });
+  return morxOf([ligature, contextual]);
+};
+
+/**
  * An Apple `morx` table with one ligature subtable, on by default: after a glyph `a`, each glyph `z` is joined with the
  * glyph before it into one glyph `a`, which holds the characters of both. The font has `glyphs` glyphs.
  */
-export const morxLigature = (a: number, z: number, glyphs: number): Uint8Array => {
+export const morxLigature = (a: number, z: number, glyphs: number): Uint8Array => morxOf([morxLigatureSubtable(a, z, glyphs)]);
+
+const morxLigatureSubtable = (a: number, z: number, glyphs: number): number[] => {
   // Six classes (end of text, none, deleted, end of line, a, z); state 1 is after an `a`. Entries: nothing; take the
   // glyph as a component; take it and join the last two.
   const ligature = morxSubtable(2, 6, classesOf(new Map([[a, 4], [z, 5]])), u16s(0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 2), u16s(0, 0, 0, 1, 0x8000, 0, 1, 0x8000 | 0x2000, 0), {
@@ -191,5 +212,5 @@ export const morxLigature = (a: number, z: number, glyphs: number): Uint8Array =
       return [u32s(at, at + actions.length, at + actions.length + parts.length), [...actions, ...parts, ...u16s(a)]];
     },
   });
-  return morxOf([ligature]);
+  return ligature;
 };

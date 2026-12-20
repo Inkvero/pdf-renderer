@@ -14,7 +14,7 @@ import { clearMemory, render } from '../src/index.ts';
 import type { DocumentNode, RenderOptions } from '../src/index.ts';
 import { COUNTED_ARRAY_METHODS, FONTKIT_APPLE_CODE, ShapingMeter } from '../src/text/shaping-meter.ts';
 import { glyphOf } from './support/font-build.ts';
-import { morxInsertingReordering, morxLigature, morxReordering, withTable } from './support/font-tables.ts';
+import { morxInsertingReordering, morxLigature, morxLigatureThenContextual, morxReordering, withTable } from './support/font-tables.ts';
 import { loadFont } from './support/fixtures.ts';
 
 const INTER = loadFont('Inter-Regular.ttf');
@@ -129,6 +129,59 @@ describe('layout by Apple layout tables', () => {
       expect(Buffer.from(again).equals(Buffer.from(pdf))).toBe(true);
     } finally {
       prototype.processLigature = own;
+    }
+  });
+
+  describe('a glyph that holds many characters, made again at every step of a run', () => {
+    const X = glyphOf(INTER, 0x62);
+    const font = withTable(INTER, 'morx', morxLigatureThenContextual(A, Z, X, GLYPHS));
+    /** fontkit's own ligature step in place of the copy, as when its code is not the code copied. */
+    const withOwnLigature = async <T,>(run: () => Promise<T>): Promise<T> => {
+      const made = fontkit.create(Buffer.from(font)) as unknown as { layout(text: string): unknown; _layoutEngine: { engine: { morxProcessor: object } } };
+      made.layout('az');
+      const prototype = Object.getPrototypeOf(made._layoutEngine.engine.morxProcessor) as { processLigature: (...args: unknown[]) => unknown };
+      const own = prototype.processLigature;
+      prototype.processLigature = function (this: unknown, ...args: unknown[]) {
+        return own.apply(this, args);
+      };
+      try {
+        return await run();
+      } finally {
+        prototype.processLigature = own;
+      }
+    };
+
+    for (const [name, around] of [
+      ['with the copied ligature step', <T,>(run: () => Promise<T>): Promise<T> => run()],
+      ["with fontkit's own", withOwnLigature],
+    ] as const) {
+      it(`counts the characters of the glyph at each step (${name})`, async () => {
+        const added = vi.spyOn(ShapingMeter.prototype, 'add');
+        const done = await around(() => render(documentOf([`a${'z'.repeat(100)}`], 0.1), optionsOf({}, font)));
+        expect(done.pageCount).toBe(1);
+        // The machine stays as long as the library allows, 4,096 steps a glyph, each making the glyph of 101 characters.
+        const steps = added.mock.calls.reduce((sum, [count]) => sum + count, 0);
+        expect(steps).toBeGreaterThan(4_000 * 101 * 101);
+      });
+
+      it(`counts the characters of the glyph at each step where that glyph was made before for other characters (${name})`, async () => {
+        const added = vi.spyOn(ShapingMeter.prototype, 'add');
+        // The glyph put in is made first for its own character, so each step makes another object of it for the 101.
+        const done = await around(() => render(documentOf(['b', `a${'z'.repeat(100)}`], 0.1), optionsOf({}, font)));
+        expect(done.pageCount).toBe(1);
+        const steps = added.mock.calls.reduce((sum, [count]) => sum + count, 0);
+        // Counted where the step asks for the glyph, and again where the other object of it is made.
+        expect(steps).toBeGreaterThan(1.5 * 4_000 * 101 * 101);
+      });
+
+      it(`ends inside the time limit for a long text (${name})`, { timeout: 30_000 }, async () => {
+        const timeoutMs = 400;
+        const started = performance.now();
+        await around(() =>
+          expect(render(documentOf([`a${'z'.repeat(1_500)}`], 0.1), optionsOf({ timeoutMs }, font))).rejects.toMatchObject({ code: expect.stringMatching(/^(TIMEOUT|DOCUMENT_INVALID)$/) }),
+        );
+        expect(performance.now() - started).toBeLessThan(1.25 * timeoutMs);
+      });
     }
   });
 
