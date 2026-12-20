@@ -7,3 +7,7 @@ Font files are checked more strictly and read within bounds that follow from the
 WOFF files are now kept across renders like TrueType and OpenType files, so later renders with the same WOFF file no longer parse it again.
 
 A text checker used for many checks stays within the memory its fonts may take (`maxFontTables`): once what its checks have made of the fonts passes half of that, the next check reads the fonts again within its own `timeoutMs` and `signal`, and lets go of what was made. A single check whose text alone needs more than that is refused with `LIMIT_EXCEEDED`, and the checks after it go on.
+
+Documents that use very many different characters of an OpenType font with CFF outlines, such as a font for Chinese, Japanese or Korean, need less memory: the outline of a glyph is kept only while it is written into the file. Such fonts are drawn as before, byte for byte.
+
+The work of laying out a text in a font is counted and bounded, in a render and in a text checker alike. If the fonts are not under your control, set `timeoutMs` for renders and for checks: without it, a damaged font can make one take a very long time.
