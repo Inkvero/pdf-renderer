@@ -161,7 +161,8 @@ describe('the document of a render', () => {
 });
 
 describe('a document stopped before its output ends', () => {
-  const stopped = async (stop: 'abort' | 'throw' | 'error'): Promise<void> => {
+  /** With `held`, the documents and the error are kept while the fonts are counted, at once after the render rejects. */
+  const stopped = async (stop: 'abort' | 'throw' | 'error', held = false): Promise<void> => {
     await new Promise((resolve) => setImmediate(resolve));
     const fonts = alive(FONT_CLASS);
     const seen = watchLettingGo();
@@ -194,6 +195,10 @@ describe('a document stopped before its output ends', () => {
         () => undefined,
         (rejected: unknown) => rejected,
       );
+      if (held) {
+        expect(alive(FONT_CLASS)).toBe(fonts);
+        expect(seen.map((one) => one.doc)).not.toContain(undefined);
+      }
     } finally {
       if (end) Object.defineProperty(DeflatingDocument.prototype, 'end', end);
       else delete (DeflatingDocument.prototype as { end?: unknown }).end;
@@ -208,6 +213,7 @@ describe('a document stopped before its output ends', () => {
   it('lets go of its fonts when the render is aborted while drawing', { timeout: 30_000 }, () => stopped('abort'));
   it('lets go of its fonts when writing its end throws', { timeout: 30_000 }, () => stopped('throw'));
   it('lets go of its fonts when its output reports an error', { timeout: 30_000 }, () => stopped('error'));
+  it('lets go of its fonts when its output reports an error, while the document and the error are still held', { timeout: 30_000 }, () => stopped('error', true));
 });
 
 describe('a document that lets go of its fonts, at each point where it does', () => {

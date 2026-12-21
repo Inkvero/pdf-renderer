@@ -3,7 +3,7 @@
 
 import type PDFDocument from 'pdfkit';
 import type { DocumentOptions, PDFGradient, PDFImage, PDFStructureElement } from 'pdfkit';
-import { RenderError } from './errors.ts';
+import { RenderError, withStackRead } from './errors.ts';
 import type { FontSession } from './font-reader.ts';
 import type { Face, FontBook, KeptRun, Shaping } from './fonts.ts';
 import type { Font } from 'fontkit';
@@ -733,7 +733,8 @@ export class PdfkitWriter implements Writer {
       });
       doc.on('error', (error) => {
         failed = true;
-        reject(error);
+        // Read before it is kept, so that the error does not keep the fonts it was raised over (`withStackRead`).
+        reject(withStackRead(error));
       });
     });
     // Handled here too, so a stream error while drawing is not reported as unhandled before it is awaited.

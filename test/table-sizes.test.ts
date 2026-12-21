@@ -349,6 +349,8 @@ describe('the sizes what a table holds is counted by', () => {
     }
   }, LONG);
 
+  // 224 cases of three measures each, every measure between full collections: about 20 s on a quiet machine, up to
+  // four times that on a shared runner.
   it('counts the stores kept by glyph id at no less than the engine holds, whatever the spacing and order of the ids', () => {
     // The checks of the glyphs (an array), the font library's glyphs and the subset's map (objects), by glyph id.
     const filled = (ids: readonly number[]) => (copy: number): unknown => {
@@ -376,7 +378,7 @@ describe('the sizes what a table holds is counted by', () => {
         }
       }
     }
-  }, 2 * LONG);
+  }, 5 * LONG);
 
   it('counts a string read from a table as the engine holds it', () => {
     const latin = (length: number) => (copy: number) => Buffer.from(Array.from({ length }, (_, i) => 0x41 + ((copy + i) % 26))).toString('latin1');
