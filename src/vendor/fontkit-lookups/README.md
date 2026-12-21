@@ -31,6 +31,30 @@ text faster, with exactly the glyphs and positions fontkit gives.
   point below U+10000 without a variation selector remembered in a table of 65,536 entries for each character map
   subtable.
 
+`counted.ts` holds, in TypeScript, fontkit's own functions changed only to count the work they do and to check it:
+
+- **`GSUBProcessor.applyLookup` and `GPOSProcessor.applyLookup`** (fontkit's `src/opentype/GSUBProcessor.js` and
+  `GPOSProcessor.js`), case for case. Each step they take over the run, each glyph they put in it and each distance
+  between a mark and its base is counted before it is taken; the glyphs of a multiple substitution are counted before
+  they are made. In GPOS, the fall-through from a pair adjustment of an unknown format to the cursive attachment is
+  written as a call of the same code.
+- **`OTProcessor.applyLookupList`**, with its depth of nesting counted, a step for each record and each subtable,
+  and the width of a mark filtering set counted before fontkit makes the set.
+- **`OTProcessor.coverageIndex`** and **`OTProcessor.match`**, with the glyphs and ranges each search looks at counted.
+- **`OTProcessor.applyChainingContext`**, unchanged but for a check before each backtrack it copies.
+
+The counts go to a meter of the render (`src/text/shaping-meter.ts`), which also ticks the render's clock. Within one try of a lookup (its subtables tried at one glyph by the loop of `applyLookups`, with the lookups they call), the steps are added up and given to the meter when the try ends, or as soon as they pass 4,096 (`PIECE_STEPS`): a piece of more than 4,096 steps is counted at once, before the work it counts where it comes first. A piece whose size the tables give (the glyphs or ranges of a coverage, the pairs of a pair set, the backtrack of a chaining context) and which is larger than 4,096 is checked against the bound and the clock, with the sum so far, before it runs; its exact count is added when it is done. Anything else the meter checks (glyphs, mark sets and distances, nesting) is checked after the steps before it are counted. A try that ends in an error leaves its sum behind; the next pass begins with none. The copied
+functions call fontkit's for the rest (`applyContext`, `applyPositionValue`, `applyAnchor`,
+`getAnchor` and the matching of sequences); like the functions above, their code is checked to be 3.0.0's before any
+copy is put in place, and the copy stands aside otherwise.
+
+`apple-ligature.ts` holds **`AATMorxProcessor.processLigature`** (fontkit's `src/aat/AATMorxProcessor.js`), the step
+of a ligature subtable of Apple's layout table (`morx`), line for line, changed only to count, inside its loop, the
+characters each component puts in front of those already gathered, with those gathered. It is put on the processor of a
+font object only where fontkit's own function and `getProcessor` are 3.0.0's code (`FONTKIT_APPLE_CODE` in
+`src/text/shaping-meter.ts`); elsewhere fontkit's own step runs, and the characters it gathers are counted as it reads
+them.
+
 Nothing else of fontkit is copied. The original functions are called for everything the changes do not cover. Like
 the other copied sources, this directory is not linted (`.oxlintrc.json`); it is type-checked with the rest.
 

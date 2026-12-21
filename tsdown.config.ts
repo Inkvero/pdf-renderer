@@ -9,6 +9,8 @@ const config: UserConfig = defineConfig({
   dts: { generator: 'oxc' },
   sourcemap: false,
   clean: true,
+  // The published build has no counting mode (`src/font-limits.ts`).
+  define: { __FONT_COUNTS__: 'false' },
 });
 
 export default config;

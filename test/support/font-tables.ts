@@ -117,3 +117,137 @@ export const morxTable = (settings: readonly (readonly [number, number])[], from
   for (const [value, bytes] of numbers) at = table.writeUIntBE(value, at, bytes);
   return table;
 };
+
+/**
+ * An Apple `morx` table with one rearrangement subtable, on by default, in which glyphs `edge` start and end a range
+ * that is reordered by `verb` at each later `edge` glyph without moving on: a font for checking that every glyph a
+ * reordering moves is counted.
+ */
+export const morxReordering = (edge: readonly number[], verb = 0xf): Uint8Array => {
+  const u16 = (...values: number[]): number[] => values.flatMap((value) => [(value >> 8) & 0xff, value & 0xff]);
+  const u32 = (...values: number[]): number[] => values.flatMap((value) => [...u16(value >>> 16), ...u16(value & 0xffff)]);
+  const low = Math.min(...edge);
+  const high = Math.max(...edge);
+  // A look-up of format 8 from the lowest edge glyph to the highest: class 4 for the edge glyphs, 1 (none) for others.
+  const classes = [...u16(8, low, high - low + 1), ...u16(...Array.from({ length: high - low + 1 }, (_, i) => (edge.includes(low + i) ? 4 : 1)))];
+  // Three states by five classes (end of text, none, deleted, end of line, edge), and four entries: advance; mark the
+  // first and go to state 1; go to state 2; mark the last, reorder and stay.
+  const states = u16(0, 0, 0, 0, 1, 0, 2, 0, 0, 2, 0, 2, 0, 0, 3);
+  const entries = u16(0, 0, 1, 0x8000, 2, 0, 2, 0x2000 | 0x4000 | verb);
+  const header = 16;
+  const table = [...u32(5, header, header + classes.length, header + classes.length + states.length), ...classes, ...states, ...entries];
+  const subtable = [...u32(12 + table.length, 0, 1), ...table];
+  return new Uint8Array([...u16(2, 0), ...u32(1), ...u32(1, 16 + subtable.length, 0, 1), ...subtable]);
+};
+
+const u16s = (...values: number[]): number[] => values.flatMap((value) => [(value >> 8) & 0xff, value & 0xff]);
+const u32s = (...values: number[]): number[] => values.flatMap((value) => [...u16s(value >>> 16), ...u16s(value & 0xffff)]);
+/** A class look-up of format 8 over the glyphs `classes` names; others are of class 1 (none). */
+const classesOf = (classes: ReadonlyMap<number, number>): number[] => {
+  const low = Math.min(...classes.keys());
+  const high = Math.max(...classes.keys());
+  return [...u16s(8, low, high - low + 1), ...u16s(...Array.from({ length: high - low + 1 }, (_, i) => classes.get(low + i) ?? 1))];
+};
+/** A subtable of an Apple `morx` table, on by default: its type, its state table, and data after it at `tail(offset)`. */
+const morxSubtable = (type: number, nClasses: number, classes: number[], states: number[], entries: number[], tail: { pointers: number; data: (at: number) => [number[], number[]] } = { pointers: 0, data: () => [[], []] }): number[] => {
+  const header = 16 + 4 * tail.pointers;
+  const end = header + classes.length + states.length + entries.length;
+  const [pointers, data] = tail.data(end);
+  const table = [...u32s(nClasses, header, header + classes.length, header + classes.length + states.length), ...pointers, ...classes, ...states, ...entries, ...data];
+  return [...u32s(12 + table.length, type, 1), ...table];
+};
+const morxOf = (subtables: number[][]): Uint8Array => {
+  const all = subtables.flat();
+  return new Uint8Array([...u16s(2, 0), ...u32s(1), ...u32s(1, 16 + all.length, 0, subtables.length), ...all]);
+};
+
+/**
+ * An Apple `morx` table of two subtables, on by default: an insertion of `count` glyphs `inserted` (by default `a`)
+ * after each glyph `a`, then a rearrangement of the range from glyph `b` to glyph `z` by `verb`, without moving on: a
+ * font for checking that the glyphs inserted into a run and then moved are counted.
+ */
+export const morxInsertingReordering = (a: number, b: number, z: number, count: number, verb = 3, inserted = a): Uint8Array => {
+  const insertion = morxSubtable(5, 5, classesOf(new Map([[a, 4]])), u16s(0, 0, 0, 0, 1, 0, 0, 0, 0, 1), u16s(0, 0, 0xffff, 0xffff, 0, (count & 31) << 5, 0, 0xffff), {
+    pointers: 1,
+    data: (at) => [u32s(at), u16s(...Array.from({ length: 31 }, () => inserted))],
+  });
+  const reordering = morxSubtable(0, 5, classesOf(new Map([[b, 4], [z, 4]])), u16s(0, 0, 0, 0, 1, 0, 0, 0, 0, 2), u16s(0, 0, 1, 0x8000, 1, 0x2000 | 0x4000 | verb));
+  return morxOf([insertion, reordering]);
+};
+
+/**
+ * An Apple `morx` table of two subtables, on by default: the ligature subtable of `morxLigature`, then a contextual
+ * subtable that sets glyph `a` to glyph `x`, and glyph `x` to itself, without moving on: a font for checking that the
+ * characters of a glyph are counted each time a step sets it.
+ */
+export const morxLigatureThenContextual = (a: number, z: number, x: number, glyphs: number): Uint8Array => {
+  const ligature = morxLigatureSubtable(a, z, glyphs);
+  const low = Math.min(a, x);
+  const high = Math.max(a, x);
+  // A look-up of format 8 that gives `x` for `a` and for `x`.
+  const lookup = u16s(8, low, high - low + 1, ...Array.from({ length: high - low + 1 }, (_, i) => (low + i === a || low + i === x ? x : 0)));
+  // Entries (new state, flags, mark index, current index): nothing; change the current glyph by look-up 0 and stay.
+  const contextual = morxSubtable(1, 5, classesOf(new Map([[a, 4], [x, 4]])), u16s(0, 0, 0, 0, 1, 0, 0, 0, 0, 1), u16s(0, 0, 0xffff, 0xffff, 0, 0x4000, 0xffff, 0), {
+    pointers: 1,
+    data: (at) => [u32s(at), [...u32s(4), ...lookup]],
+  });
+  return morxOf([ligature, contextual]);
+};
+
+/**
+ * An Apple `morx` table of a ligature, a contextual, `levels` insertion and `passes` one-for-one subtables, on by
+ * default: a font for checking that the characters of the glyphs a one-for-one subtable sets are counted.
+ */
+export const morxSharedGlyph = (a: number, z: number, x: number, y: number, glyphs: number, levels: number, count: number, passes: number): Uint8Array => {
+  const ligature = morxLigatureSubtable(a, z, glyphs, x);
+  const low = Math.min(x, y);
+  const high = Math.max(x, y);
+  const lookup = u16s(8, low, high - low + 1, ...Array.from({ length: high - low + 1 }, (_, i) => (low + i === x ? y : 0)));
+  // Entries (new state, flags, mark index, current index): nothing; change the current glyph by look-up 0.
+  const contextual = morxSubtable(1, 5, classesOf(new Map([[x, 4]])), u16s(0, 0, 0, 0, 1, 0, 0, 0, 0, 1), u16s(0, 0, 0xffff, 0xffff, 0, 0, 0xffff, 0), {
+    pointers: 1,
+    data: (at) => [u32s(at), [...u32s(4), ...lookup]],
+  });
+  const insertion = morxSubtable(5, 5, classesOf(new Map([[y, 4]])), u16s(0, 0, 0, 0, 1, 0, 0, 0, 0, 1), u16s(0, 0, 0xffff, 0xffff, 0, (count & 31) << 5, 0, 0xffff), {
+    pointers: 1,
+    data: (at) => [u32s(at), u16s(...Array.from({ length: 31 }, () => y))],
+  });
+  // A subtable of type 4 with a look-up of format 8 from `y` to `y`.
+  const same = [...u32s(12 + 8, 4, 1), ...u16s(8, y, 1, y)];
+  return morxOf([ligature, contextual, ...Array.from({ length: levels }, () => insertion), ...Array.from({ length: passes }, () => same)]);
+};
+
+/**
+ * An Apple `morx` table with one ligature subtable, on by default, that joins each glyph `z` after a glyph `a` with the
+ * glyph before it into one glyph `a`; the font has `glyphs` glyphs: a font for checking that the characters a ligature
+ * gathers are counted.
+ */
+export const morxLigature = (a: number, z: number, glyphs: number): Uint8Array => morxOf([morxLigatureSubtable(a, z, glyphs)]);
+
+const morxLigatureSubtable = (a: number, z: number, glyphs: number, made = a): number[] => {
+  // Six classes (end of text, none, deleted, end of line, a, z); state 1 is after an `a`. Entries: nothing; take the
+  // glyph as a component; take it and join the last two.
+  const ligature = morxSubtable(2, 6, classesOf(new Map([[a, 4], [z, 5]])), u16s(0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 2), u16s(0, 0, 0, 1, 0x8000, 0, 1, 0x8000 | 0x2000, 0), {
+    pointers: 3,
+    data: (at) => {
+      const actions = u32s(0, 0x80000000);
+      const parts = u16s(...Array.from({ length: glyphs }, () => 0));
+      return [u32s(at, at + actions.length, at + actions.length + parts.length), [...actions, ...parts, ...u16s(made)]];
+    },
+  });
+  return ligature;
+};
+
+/**
+ * A `GDEF` table (version 1.0) with a glyph class table of `glyphRanges` ranges and a mark attachment class table of
+ * `markRanges` ranges, each range one glyph id from `first` on; with `shared`, both point at one table of `glyphRanges`
+ * ranges. A font for checking the bound on the class ranges of a font.
+ */
+export const gdefOf = (glyphRanges: number, markRanges: number, first: number, shared = false): Uint8Array => {
+  const classes = (ranges: number): number[] => [...u16s(2, ranges), ...Array.from({ length: ranges }, (_, i) => u16s(first + i, first + i, 1)).flat()];
+  const glyph = glyphRanges > 0 ? classes(glyphRanges) : [];
+  const mark = shared || markRanges === 0 ? [] : classes(markRanges);
+  const glyphAt = glyph.length > 0 ? 12 : 0;
+  const markAt = shared ? glyphAt : mark.length > 0 ? 12 + glyph.length : 0;
+  return new Uint8Array([...u16s(1, 0, glyphAt, 0, 0, markAt), ...glyph, ...mark]);
+};

@@ -128,9 +128,9 @@ describe('the features a font has', () => {
     const inter = book.face('Inter', 400, false);
     expect(book.ownFeatures(inter, features)).toEqual(['tnum']);
     expect(book.ownFeatures(inter, features)).toBe(book.ownFeatures(inter, features));
-    expect(checkpoint).toHaveBeenCalledTimes(2);
+    expect(checkpoint).toHaveBeenCalledTimes(3);
     expect(book.ownFeatures(book.face('Mono', 400, false), features)).toEqual([]);
-    expect(checkpoint).toHaveBeenCalledTimes(4);
+    expect(checkpoint).toHaveBeenCalledTimes(5);
     expect(features).toEqual(['tnum', 'zzzz']);
   });
 

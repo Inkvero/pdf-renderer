@@ -17,7 +17,7 @@ We will acknowledge the report within a few working days, keep you informed whil
 
 ## What the renderer protects against
 
-The renderer treats the document, its fonts and its images as untrusted data: nothing in them is evaluated, assets cannot reach files or the network, and limits and an optional time limit bound the work of a render. It does not protect against a caller's own code, such as getters or proxies in the input. The details are in [docs/limits.md](docs/limits.md#security).
+The renderer treats the document, its fonts and its images as untrusted data: nothing in them is evaluated, assets cannot reach files or the network, and limits and an optional time limit bound the work of a render. A font file is read within bounds that follow from its size and from `maxInputBytes`, and a file outside them is refused; a damaged font that is accepted may still be drawn with wrong or missing glyphs. To also bound the memory of the whole process, run the renderer in a process or container of its own with a memory limit. It does not protect against a caller's own code, such as getters or proxies in the input. The details are in [docs/limits.md](docs/limits.md#security).
 
 ## Supported versions
 
