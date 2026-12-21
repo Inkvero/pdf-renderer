@@ -301,6 +301,18 @@ describe('the paths of the glyphs of a font', () => {
 
   it('counts what the stores kept by glyph id hold at no less than they hold, glyph ids 16 and 11 apart, in a first font object and one after it', () => {
     const count = 2_000;
+    // Full collections until the heap stops falling (at least three, at most twenty): the engine keeps the maps of
+    // unused objects through two, and with them what those objects reach, so after two a font object made before can
+    // still be freed while this one is measured.
+    const settle = (): void => {
+      let last = Number.POSITIVE_INFINITY;
+      for (let i = 0; i < 20; i += 1) {
+        collect();
+        const now = process.memoryUsage().heapUsed;
+        if (i >= 2 && last - now < 1_024) return;
+        last = now;
+      }
+    };
     // What a font object holds and is counted for once `ids` of its glyphs are made.
     const made = (font: Uint8Array, ids: readonly number[]): { charged: number; held: number } => {
       const book = new FontBook([{ family: 'Apart', weight: 400, style: 'normal', data: font }], {});
@@ -308,14 +320,12 @@ describe('the paths of the glyphs of a font', () => {
       const face = book.face('Apart', 400, false)._font as { getGlyph(id: number): unknown };
       now.enter(() => face.getGlyph(0));
       const before = now.programs;
-      collect();
-      collect();
+      settle();
       const heap = process.memoryUsage().heapUsed;
       now.enter(() => {
         for (const id of ids) face.getGlyph(id);
       });
-      collect();
-      collect();
+      settle();
       const held = process.memoryUsage().heapUsed - heap;
       const charged = now.programs - before;
       expect(face.getGlyph(ids.at(-1)!)).toBeDefined();
