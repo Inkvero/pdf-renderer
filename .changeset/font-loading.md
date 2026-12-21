@@ -2,7 +2,7 @@
 "@inkvero/pdf-renderer": patch
 ---
 
-Font files are checked more strictly and read within bounds that follow from their size, and `timeoutMs` holds while a font is read or a text is laid out. WOFF2 files, which were not drawn correctly, are refused with `DOCUMENT_INVALID`. Colour fonts (with `COLR` and `CPAL` tables), whose colour glyphs were not drawn, are refused with `DOCUMENT_INVALID` and a reason that says colour fonts are not supported. The output for sound fonts does not change. See [Font files](docs/limits.md#font-files).
+Font files are checked more strictly and read within bounds that follow from their size, and `timeoutMs` holds while a font is read or a text is laid out. In a TrueType font, the glyph offsets must ascend: the outline of each glyph starts at or after that of the glyph before it. A font that does not meet this is refused with `DOCUMENT_INVALID`, naming the family and the reason. WOFF2 files, which were not drawn correctly, are refused with `DOCUMENT_INVALID`. Colour fonts (with `COLR` and `CPAL` tables), whose colour glyphs were not drawn, are refused with `DOCUMENT_INVALID` and a reason that says colour fonts are not supported. The output for sound fonts does not change. See [Font files](docs/limits.md#font-files).
 
 WOFF files are now kept across renders like TrueType and OpenType files, so later renders with the same WOFF file use it as parsed the first time. A WOFF file counts against `maxInputBytes` by its size as passed; the WOFF files of one render or text checker may unpack to at most 4 times `maxInputBytes` together.
 
@@ -13,3 +13,5 @@ Documents that use very many different characters of an OpenType font with CFF o
 The work of laying out a text in a font is counted and bounded, in a render and in a text checker alike. A font whose layout tables would make each glyph slow to set up is refused when it is read, in a render and when a text checker is made (see Font files in the limits). If the fonts are not under your control, set `timeoutMs` for renders and for checks: without it, a damaged font can make one take a very long time.
 
 The errors that `render` and text checks reject with do not keep the fonts of that render or check alive, and neither does the document a render writes once its output has ended or the render has stopped.
+
+Rendering within these bounds costs some speed: with some fonts a render takes up to about a quarter longer, with most fonts much less. We expect to improve this in a later release.
