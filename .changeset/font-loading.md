@@ -14,4 +14,4 @@ The work of laying out a text in a font is counted and bounded, in a render and 
 
 The errors that `render` and text checks reject with do not keep the fonts of that render or check alive, and neither does the document a render writes once its output has ended or the render has stopped.
 
-Rendering within these bounds costs some speed: with some fonts a render takes up to about a quarter longer, with most fonts much less. We expect to improve this in a later release.
+Rendering within these bounds costs some speed: with some fonts a render takes up to about 30 % longer, with most fonts much less. We expect to improve this in a later release.
