@@ -15,6 +15,7 @@ export const CHARGES: Readonly<{
   glyphSimple: number;
   glyphOther: number;
   glyphEntries: number;
+  glyphIdSlot: number;
   pathCommand: number;
   timesGPOS: number;
   timesGDEF: number;
@@ -51,6 +52,12 @@ export const CHARGES: Readonly<{
    * the checks of their programs, their outlines): as the tables they are in hold them, up to twice that as they double.
    */
   glyphEntries: 192,
+  /**
+   * Each glyph id up to the highest one a glyph object was made for, and 14 more for the first entries: what the stores
+   * kept by glyph id hold (the checks of the glyphs, the font library's glyphs, the subset's map), each entry of each
+   * store taken with what it grows by, half again.
+   */
+  glyphIdSlot: 36,
   /** A path command of a glyph's path while the path is alive. */
   pathCommand: 300,
   /** What numbers and positions of these tables count for more than elsewhere: their structs are larger. */

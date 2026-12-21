@@ -98,6 +98,9 @@ export function guardFont(font: Font, owner: FontOwner, meterLayout: (font: Font
   // By glyph id, for this parse alone: the path commands of a glyph found sound (as `owner.programs` has them). A glyph
   // made again takes this one look and no more.
   const sound: (number | undefined)[] = [];
+  // The highest glyph id a glyph object was made for (`CHARGES.glyphIdSlot`): the stores by glyph id grow with it. Before
+  // the first, 14 below id 0: the first entries of the stores are counted with the first glyph.
+  let highest = -14;
   const checked = (now: FontSession, id: number): number => {
     const small = id >= 0 && id < 65536 && (id | 0) === id;
     let found: number | string | undefined = small ? sound[id] : undefined;
@@ -117,7 +120,12 @@ export function guardFont(font: Font, owner: FontOwner, meterLayout: (font: Font
     // metrics, by the subset of a CFF font for each glyph it writes): counted while it is alive (`letPathGo`), or, where
     // that cannot be done, as kept with the object.
     const letGo = letPathGo(glyph, found);
-    now.hold(glyphCharge(kept, owner, id) + CHARGES.glyphEntries + 16 * (characters?.length ?? 0) + (letGo ? 0 : found * CHARGES.pathCommand));
+    let above = 0;
+    if ((id | 0) === id && id > highest) {
+      above = id - highest;
+      highest = id;
+    }
+    now.hold(glyphCharge(kept, owner, id) + CHARGES.glyphEntries + above * CHARGES.glyphIdSlot + 16 * (characters?.length ?? 0) + (letGo ? 0 : found * CHARGES.pathCommand));
     if (kept.directory.tables['CFF ']) holdSubroutines(kept, owner, id, letGo);
   };
 

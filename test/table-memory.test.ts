@@ -1155,6 +1155,26 @@ describe('a run while it is laid out', () => {
       spy.mockRestore();
     }
   });
+
+  it('gives the last run back once where a run is stopped as it begins and the same session lays out again', () => {
+    const book = new FontBook([{ family: 'Inter', weight: 400, style: 'normal', data: INTER }], {});
+    const font = book.face('Inter', 400, false)._font as unknown as { layout(text: string): { glyphs: unknown[] } };
+    const { session } = book;
+    session.enter(() => font.layout('Seeds'));
+    const laid = session.programs;
+    const begin = vi.spyOn(session.meter, 'begin').mockImplementationOnce(() => {
+      throw new RenderError('TIMEOUT', 'the check took too long');
+    });
+    try {
+      expect(() => session.enter(() => font.layout('Seeds'))).toThrow('the check took too long');
+      // The last run is let go as the next begins: given back, even though that one stopped at once.
+      expect(session.programs - laid).toBe(-S.runGlyph * 5);
+      session.enter(() => font.layout('Seeds'));
+      expect(session.programs - laid).toBe(0);
+    } finally {
+      begin.mockRestore();
+    }
+  });
 });
 
 describe('a lazy list whose work is counted as well', () => {

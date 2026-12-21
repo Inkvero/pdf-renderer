@@ -17,7 +17,7 @@ import { FontSession } from '../src/font-reader.ts';
 import { clearMemory, render, RenderError } from '../src/index.ts';
 import type { DocumentNode, FontInput, RenderOptions } from '../src/index.ts';
 import { manyGlyphsFont, subroutinesFont } from './support/cff-font.ts';
-import { glyphOf } from './support/font-build.ts';
+import { glyphCount, glyphOf, withSpacedGlyphs } from './support/font-build.ts';
 import { loadFont } from './support/fixtures.ts';
 
 const FIRST = 0x4e00;
@@ -271,23 +271,69 @@ describe('the paths of the glyphs of a font', () => {
     }
   });
 
-  it('counts a glyph object by its kind, with its entries in what is kept by glyph, and 16 bytes for each of its characters', () => {
-    const made = (fonts: FontInput[], family: string, id: number, characters?: number[]): number => {
+  it('counts a glyph object by its kind, with its entries in what is kept by glyph, each id up to it, and 16 bytes for each of its characters', () => {
+    // The charge of glyph `id` made after glyph 1, and of glyph 1 made first.
+    const made = (fonts: FontInput[], family: string, id: number, characters?: number[]): [number, number] => {
       const book = new FontBook(fonts, {});
       const now = book.session;
       const font = book.face(family, 400, false)._font as { getGlyph(id: number, characters?: number[]): unknown };
-      now.enter(() => font.getGlyph(1));
       const held = vi.spyOn(now, 'hold');
+      now.enter(() => font.getGlyph(1));
+      const first = held.mock.calls[0]![0];
+      held.mockClear();
       now.enter(() => font.getGlyph(id, characters));
-      return held.mock.calls[0]![0];
+      return [held.mock.calls[0]![0], first];
     };
+    // Each id above the highest one made before: 1 here, and 14 below id 0 before the first.
+    const ids = (id: number): number => Math.max(0, id - 1) * CHARGES.glyphIdSlot;
     // A glyph with an outline of its own, one made of parts, an empty one: TrueType; and a CFF glyph.
     const entries = CHARGES.glyphEntries;
-    expect(made(inter(), 'Inter', glyphOf(INTER, 0x61), [0x61])).toBe(CHARGES.glyphSimple + entries + 16);
-    expect(made(inter(), 'Inter', glyphOf(INTER, 0xe9), [0xe9, 0x301])).toBe(CHARGES.glyphOther + entries + 32);
-    expect(made(inter(), 'Inter', glyphOf(INTER, 0x20))).toBe(CHARGES.glyphOther + entries);
-    expect(made(optionsOf('Calls', subroutinesFont('Calls', FIRST, 2, 4, 8)).fonts, 'Calls', 2)).toBe(CHARGES.glyphCFF + entries);
-    expect([CHARGES.glyphCFF, CHARGES.glyphSimple, CHARGES.glyphOther, entries]).toEqual([1_304, 776, 712, 192]);
+    const [letter, first] = made(inter(), 'Inter', glyphOf(INTER, 0x61), [0x61]);
+    expect(letter).toBe(CHARGES.glyphSimple + entries + ids(glyphOf(INTER, 0x61)) + 16);
+    expect(first).toBe(CHARGES.glyphOther + entries + 15 * CHARGES.glyphIdSlot);
+    expect(made(inter(), 'Inter', glyphOf(INTER, 0xe9), [0xe9, 0x301])[0]).toBe(CHARGES.glyphOther + entries + ids(glyphOf(INTER, 0xe9)) + 32);
+    expect(made(inter(), 'Inter', glyphOf(INTER, 0x20))[0]).toBe(CHARGES.glyphOther + entries + ids(glyphOf(INTER, 0x20)));
+    expect(made(optionsOf('Calls', subroutinesFont('Calls', FIRST, 2, 4, 8)).fonts, 'Calls', 2)[0]).toBe(CHARGES.glyphCFF + entries + CHARGES.glyphIdSlot);
+    // An id below the highest one made before adds none.
+    expect(made(inter(), 'Inter', 0)[0]).toBe(CHARGES.glyphSimple + entries);
+    expect([CHARGES.glyphCFF, CHARGES.glyphSimple, CHARGES.glyphOther, entries, CHARGES.glyphIdSlot]).toEqual([1_304, 776, 712, 192, 36]);
+  });
+
+  it('counts what the stores kept by glyph id hold at no less than they hold, glyph ids 16 and 11 apart, in a first font object and one after it', () => {
+    const count = 2_000;
+    // What a font object holds and is counted for once `ids` of its glyphs are made.
+    const made = (font: Uint8Array, ids: readonly number[]): { charged: number; held: number } => {
+      const book = new FontBook([{ family: 'Apart', weight: 400, style: 'normal', data: font }], {});
+      const now = book.session;
+      const face = book.face('Apart', 400, false)._font as { getGlyph(id: number): unknown };
+      now.enter(() => face.getGlyph(0));
+      const before = now.programs;
+      collect();
+      collect();
+      const heap = process.memoryUsage().heapUsed;
+      now.enter(() => {
+        for (const id of ids) face.getGlyph(id);
+      });
+      collect();
+      collect();
+      const held = process.memoryUsage().heapUsed - heap;
+      const charged = now.programs - before;
+      expect(face.getGlyph(ids.at(-1)!)).toBeDefined();
+      return { charged, held };
+    };
+    for (const spacing of [16, 11]) {
+      const total = glyphCount(INTER) + spacing * count;
+      const { font, ids } = withSpacedGlyphs(INTER, spacing, count, total);
+      const dense = Array.from({ length: count }, (_, k) => ids[0]! + k);
+      for (const turn of ['first', 'after']) {
+        const apart = made(font, ids);
+        const close = made(font, dense);
+        const name = `${spacing} apart, ${turn}: ${apart.charged} counted for ${apart.held} held; ${close.charged} for ${close.held} side by side`;
+        expect(apart.charged, name).toBeGreaterThanOrEqual(apart.held);
+        // What ids apart add is counted at no less than what they add.
+        expect(apart.charged - close.charged, name).toBeGreaterThanOrEqual(apart.held - close.held);
+      }
+    }
   });
 
   it('keeps counted what making a path leaves for good: the glyph objects of the parts of a glyph', () => {
@@ -302,7 +348,8 @@ describe('the paths of the glyphs of a font', () => {
     expect(now.enter(() => glyph.path.commands.length)).toBeGreaterThan(0);
     const parts = held.mock.calls.slice(1).map(([bytes]) => bytes);
     expect(parts.length).toBeGreaterThanOrEqual(2);
-    expect(parts.every((bytes) => bytes === CHARGES.glyphSimple + CHARGES.glyphEntries)).toBe(true);
+    // Each part, with each id above the highest one made before.
+    expect(parts.every((bytes) => bytes >= CHARGES.glyphSimple + CHARGES.glyphEntries && (bytes - CHARGES.glyphSimple - CHARGES.glyphEntries) % CHARGES.glyphIdSlot === 0)).toBe(true);
     expect(given.mock.calls).toHaveLength(1);
     // What is given back is the path and the numbers read for it; the parts stay counted, and so does what the fonts read.
     expect(now.programs).toBe(before.programs + parts.reduce((sum, bytes) => sum + bytes, 0));

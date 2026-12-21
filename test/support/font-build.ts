@@ -24,6 +24,46 @@ export const glyphOffsets = (font: Uint8Array): number[] => {
 export const glyphCount = (font: Uint8Array): number => tableOf(font, 'maxp').readUInt16BE(4);
 
 /**
+ * The font with empty glyphs added after its own up to `total`, `count` of them a square: the first right after its own
+ * glyphs, the others each `spacing` ids after the one before. Gives the font and the ids of the squares.
+ */
+export const withSpacedGlyphs = (font: Uint8Array, spacing: number, count: number, total: number): { font: Uint8Array; ids: number[] } => {
+  const own = glyphCount(font);
+  const ids = Array.from({ length: count }, (_, k) => own + k * spacing);
+  if (ids.at(-1)! >= total || total > 65_535) throw new Error('the glyphs do not fit');
+  const squares = new Set(ids);
+  // A square of one contour of four points, all on the curve, 500 units wide.
+  const square = Buffer.alloc(36);
+  square.writeInt16BE(1, 0);
+  square.writeInt16BE(500, 6);
+  square.writeInt16BE(500, 8);
+  square.writeUInt16BE(3, 10);
+  for (let i = 0; i < 4; i += 1) square[14 + i] = 1;
+  [0, 500, 0, -500].forEach((x, i) => square.writeInt16BE(x, 18 + 2 * i));
+  [0, 0, 500, 0].forEach((y, i) => square.writeInt16BE(y, 26 + 2 * i));
+  const offsets = glyphOffsets(font);
+  const parts: Buffer[] = [tableOf(font, 'glyf')];
+  const loca = Buffer.alloc(4 * (total + 1));
+  let end = offsets[own]!;
+  for (let glyph = 0; glyph < own; glyph += 1) loca.writeUInt32BE(offsets[glyph]!, 4 * glyph);
+  for (let glyph = own; glyph < total; glyph += 1) {
+    loca.writeUInt32BE(end, 4 * glyph);
+    if (squares.has(glyph)) {
+      parts.push(square);
+      end += square.length;
+    }
+  }
+  loca.writeUInt32BE(end, 4 * total);
+  const head = tableOf(font, 'head');
+  head.writeInt16BE(1, 50);
+  head.writeUInt32BE(0, 8);
+  const maxp = tableOf(font, 'maxp');
+  maxp.writeUInt16BE(total, 4);
+  const hmtx = Buffer.concat([tableOf(font, 'hmtx'), Buffer.alloc(2 * (total - own))]);
+  return { font: withTables(font, { head, maxp, hmtx, loca, glyf: Buffer.concat(parts) }), ids };
+};
+
+/**
  * The font with glyph `glyph` rewritten in place as a glyph put together from one part, glyph `part`, at no offset.
  * The glyph keeps its place and length in `glyf`, so nothing else of the font moves; it must be at least 16 bytes.
  */

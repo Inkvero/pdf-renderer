@@ -349,6 +349,35 @@ describe('the sizes what a table holds is counted by', () => {
     }
   }, LONG);
 
+  it('counts the stores kept by glyph id at no less than the engine holds, whatever the spacing and order of the ids', () => {
+    // The checks of the glyphs (an array), the font library's glyphs and the subset's map (objects), by glyph id.
+    const filled = (ids: readonly number[]) => (copy: number): unknown => {
+      const checks: number[] = [];
+      const glyphs: Record<number, object> = {};
+      const subset: Record<number, number> = {};
+      for (const id of ids) {
+        checks[id] = 3;
+        glyphs[id] = filled;
+        subset[id] = copy;
+      }
+      return [checks, glyphs, subset];
+    };
+    const bare = measured(filled([]), FEWER);
+    for (const order of ['ascending', 'descending']) {
+      for (const spacing of [1, 2, 3, 11, 16, 17, 64, 200, 1_023]) {
+        for (const count of [1, 2, 3, 5, 9, 17, 33, 65, 129, 257, 513, 1_025, 2_049, 3_900]) {
+          const highest = (count - 1) * spacing;
+          if (highest > 65_535) break;
+          const ids = Array.from({ length: count }, (_, k) => k * spacing);
+          if (order === 'descending') ids.reverse();
+          const held = measured(filled(ids), count > 1_000 ? 20 : 200) - bare;
+          const counted = CHARGES.glyphIdSlot * (highest + 14);
+          expect(counted, `${count} ids ${spacing} apart, ${order}: ${counted} for ${held.toFixed(0)} held`).toBeGreaterThanOrEqual(held);
+        }
+      }
+    }
+  }, 2 * LONG);
+
   it('counts a string read from a table as the engine holds it', () => {
     const latin = (length: number) => (copy: number) => Buffer.from(Array.from({ length }, (_, i) => 0x41 + ((copy + i) % 26))).toString('latin1');
     for (const length of [32, 255]) sized(walk(latin(length)(0), undefined, undefined).bytes, measured(latin(length)), `one-byte string of ${length}`);
