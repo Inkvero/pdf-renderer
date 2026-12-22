@@ -269,6 +269,41 @@ describe('the outlines a render keeps', () => {
   });
 });
 
+describe('a document near the memory the fonts may take', () => {
+  it('draws where only the outlines kept would take it over, by letting them go first', { timeout: 60_000 }, async () => {
+    // 500 glyphs of 102 path commands, whose outlines are kept (15,300,000 bytes counted), then one glyph of 720,002:
+    // made one at a time and none kept, the fonts of the render take 97 % of the memory they may at most; with the
+    // outlines kept as well, more than all of it.
+    const small = manyGlyphsFont('Small', FIRST, 500, 100);
+    const large = manyGlyphsFont('Large', 0x3400, 1, 720_000);
+    const document: DocumentNode = {
+      ...documentOf('Small', all(500)),
+      content: [{ type: 'paragraph', content: [all(500)] }, { type: 'paragraph', content: [{ text: String.fromCodePoint(0x3400), font: 'Large' }] }],
+    };
+    // The most the fonts of the render were counted for at any time, apart from the outlines kept, and with them.
+    let most = 0;
+    let mostWithKept = 0;
+    let budget = 0;
+    const take = FontSession.prototype.take;
+    vi.spyOn(FontSession.prototype, 'take').mockImplementation(function (this: FontSession, ...args: Parameters<FontSession['take']>) {
+      take.apply(this, args);
+      if (this.budget !== CHARGES.budgetFloor) return;
+      budget = this.budget;
+      mostWithKept = Math.max(mostWithKept, this.budget - this.left);
+      most = Math.max(most, this.budget - this.left - this.outlineBytes);
+    });
+    const letGo = vi.spyOn(FontSession.prototype, 'letOutlinesGo');
+    const done = await render(document, { fonts: [...fontsOf('Small', small), ...fontsOf('Large', large)] });
+    expect(done.pageCount).toBe(1);
+    expect(budget).toBe(256_000_000);
+    // The outlines kept were let go before the render would have been refused for memory.
+    expect(letGo.mock.calls.map(([reason]) => reason)).toContain('memory');
+    expect(mostWithKept / budget).toBeGreaterThan(0.99);
+    expect(most / budget).toBeGreaterThanOrEqual(0.95);
+    expect(most / budget).toBeLessThanOrEqual(0.99);
+  });
+});
+
 describe('the maps of the subroutines a CFF glyph object keeps', () => {
   it('are counted once, on the font, when the glyph is checked, and not again when its outline is made', () => {
     const data = subroutinesFont('Calls', FIRST, 4, 4, 8, 0, 3);
