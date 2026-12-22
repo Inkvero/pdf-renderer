@@ -8,7 +8,7 @@ import type { AutoShrink, Block, Column, Inset, TableRules } from '../tree.ts';
 import { EPSILON } from '../units.ts';
 import { avoidBreak, checkColumn, insetAxes, layoutBlock, naturalWidth, onOnePage, stack } from './blocks.ts';
 import type { Fragment, LayoutContext, SplitFragment, TagParent } from './blocks.ts';
-import { asLayoutArtifact, countItems, translate } from './items.ts';
+import { asLayoutArtifact, chargeByAsset, translate } from './items.ts';
 import type { Item, Shape } from './items.ts';
 import { spaceAfterOf } from './style.ts';
 
@@ -511,7 +511,8 @@ export function layoutTable(block: TableBlock, width: number, ctx: LayoutContext
   for (const head of heads) head.keepPath = ctx.path;
   if (heads.length > 0 && rows.length > 0) {
     avoidBreak(rows[0]!);
-    ctx.charge(heads.reduce((n, head) => n + countItems(head.items), 0));
+    // The copy the table repeats on later pages, each drawing in it in the name of its asset.
+    chargeByAsset(ctx, heads.map((head) => head.items));
     const repeat = heads.map((head): Fragment => ({ ...head, items: head.items.map(asLayoutArtifact), path: ctx.path }));
     for (const row of rows) row.repeat = repeat;
   }

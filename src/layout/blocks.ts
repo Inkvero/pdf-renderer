@@ -1144,11 +1144,13 @@ function layoutImage(block: ImageBlock, width: number, ctx: LayoutContext): Frag
       }
       return { ...shape, transform };
     };
+    // Each top-level item names its asset, so that what counts it again names the asset too; the shapes inside a
+    // group do not.
     items = asset.drawing.items.map((item): Item => {
       const placed: Record<string, unknown> = { ...place(item) };
       delete placed.artifact;
       delete placed.tag;
-      return { ...placed, ...ref } as Item;
+      return { ...placed, ...ref, asset: block.asset } as Item;
     });
   }
   return [{ height, items, breakBefore: 'allowed', spaceAfter: spaceAfterOf(ctx.style), path: ctx.path }];
