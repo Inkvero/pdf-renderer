@@ -9,7 +9,7 @@
 import { readFileSync } from 'node:fs';
 import * as fontkit from 'fontkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fingerprint } from '../src/fonts.ts';
+import { FontBook, fingerprint } from '../src/fonts.ts';
 import { clearMemory, render } from '../src/index.ts';
 import type { DocumentNode, RenderOptions } from '../src/index.ts';
 import { COUNTED_ARRAY_METHODS, FONTKIT_APPLE_CODE, ShapingMeter } from '../src/text/shaping-meter.ts';
@@ -45,6 +45,16 @@ describe('layout by Apple layout tables', () => {
     await render(documentOf([word(4)]), optionsOf());
     // Eight glyphs: one step for each and one more, and the library's limit for a short text.
     expect(checked.mock.calls.map(([width]) => width)).toContain(1 + 8 + 65_536);
+  });
+
+  it('leaves the array of a run a plain array once it is laid out', () => {
+    const book = new FontBook([{ family: 'Inter', weight: 400, style: 'normal', data: REORDERING }], {});
+    const font = book.face('Inter', 400, false)._font as unknown as { layout(text: string): { glyphs: unknown[] } };
+    const run = book.session.enter(() => font.layout(word(40)));
+    expect(run.glyphs.length).toBeGreaterThan(40);
+    // The methods that count its moves were the array's for the time of the layout only.
+    expect(Object.getPrototypeOf(run.glyphs)).toBe(Array.prototype);
+    expect(Object.getOwnPropertyNames(run.glyphs).filter((name) => name !== 'length' && !/^\d+$/.test(name))).toEqual([]);
   });
 
   it('counts every glyph a reordering moves', async () => {
