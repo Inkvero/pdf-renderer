@@ -267,11 +267,15 @@ function check(font: Inside, owner: FontOwner, outlines: Map<number, Outline | u
   const called: CalledSubroutines = { local: [], global: [] };
   const found = walkCharstring(cff, bytesOf(font, owner, 'CFF '), id, called);
   // The subroutines the program calls are those the library notes when it makes the glyph's path: their maps are made
-  // here, once, for every glyph object of the glyph.
+  // here, once, for every glyph object of the glyph. They are kept with the font, and counted on it, once, as its tables
+  // are, whether the glyph's path is ever made or not.
   if (typeof found === 'number') {
     const local = keysOf(called.local);
     const global = keysOf(called.global);
-    owner.subroutineKeys.set(id, { local: local.map, global: global.map, bytes: 2 * CHARGES.subroutineMap + (local.keys + global.keys) * CHARGES.subroutineKey });
+    const bytes = 2 * CHARGES.subroutineMap + (local.keys + global.keys) * CHARGES.subroutineKey;
+    owner.charge += bytes;
+    session().take(bytes, 0, owner);
+    owner.subroutineKeys.set(id, { local: local.map, global: global.map });
   }
   return found;
 }
@@ -416,8 +420,9 @@ function letPathGo(glyph: Glyph, commands: number, keys?: SubroutineKeys): boole
       // The numbers its program reads are counted as they are read, on top of the path while it is made, and given back
       // with it: they are what the path is made of. Tables read for good on the way are counted for their font, as ever.
       const numbers = now.programNumbers;
-      // What the glyph object keeps of making it stays counted: the maps of the subroutines its program called, trimmed.
-      const maps = keys !== undefined && this._usedSubrs === keys.local && this._usedGsubrs === keys.global ? keys.bytes : subroutineMaps(this);
+      // What the glyph object keeps of making it stays counted: the maps of the subroutines its program called, trimmed
+      // (those made with the glyph's check are counted on the font).
+      const maps = keys === undefined ? subroutineMaps(this) : 0;
       let kept = false;
       try {
         now.hold(bytes);
@@ -437,16 +442,16 @@ function letPathGo(glyph: Glyph, commands: number, keys?: SubroutineKeys): boole
       } finally {
         // A path kept stays counted, by `outlineBytes`, until it is let go.
         now.endPrograms(numbers, kept ? 0 : bytes);
-        let more: number;
-        if (keys === undefined) more = trimSubroutineMaps(this) - maps;
-        else {
-          // The maps made with the glyph's check, in place of those the library just made: the same keys.
+        if (keys === undefined) {
+          const more = trimSubroutineMaps(this) - maps;
+          if (more > 0) now.hold(more);
+          else if (more < 0) now.giveBack(-more);
+        } else {
+          // The maps made with the glyph's check, in place of those the library just made: the same keys, counted once
+          // on the font.
           this._usedSubrs = keys.local;
           this._usedGsubrs = keys.global;
-          more = keys.bytes - maps;
         }
-        if (more > 0) now.hold(more);
-        else if (more < 0) now.giveBack(-more);
       }
     },
   });

@@ -4,7 +4,8 @@
 // A render (and a text check) keeps the outline of each glyph it makes until it ends, counted while it is kept, so that
 // an outline asked for again is not made again. What is kept stays within a bound of its own: past it, everything kept
 // is let go and each outline is made again when it is asked for. Before the render would be refused for memory, the
-// kept outlines are let go first. The maps of the subroutines a CFF glyph's program calls are made once, with its check.
+// kept outlines are let go first. The maps of the subroutines a CFF glyph's program calls are made once, with its check,
+// and counted once, on the font.
 
 import * as fontkit from 'fontkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -13,7 +14,7 @@ import { OUTLINES_KEPT } from '../src/font-guard.ts';
 import { CHARGES } from '../src/font-limits.ts';
 import type { FontCounts, OutlinesGiven } from '../src/font-limits.ts';
 import { FontSession } from '../src/font-reader.ts';
-import { clearMemory, render } from '../src/index.ts';
+import { clearMemory, createTextChecker, render } from '../src/index.ts';
 import type { DocumentNode, FontInput, RenderOptions } from '../src/index.ts';
 import { manyGlyphsFont, subroutinesFont } from './support/cff-font.ts';
 import { glyphOf } from './support/font-build.ts';
@@ -80,6 +81,13 @@ const keysOf = (map: object): string[] => {
   return found;
 };
 
+/** What the maps of the subroutines the program of glyph `id` calls are counted for, by the keys fontkit makes. */
+const mapsOf = (plain: { getGlyph(id: number): CffGlyph }, id: number): number => {
+  const glyph = plain.getGlyph(id);
+  void glyph.path;
+  return 2 * CHARGES.subroutineMap + (keysOf(glyph._usedSubrs).length + keysOf(glyph._usedGsubrs).length) * CHARGES.subroutineKey;
+};
+
 afterEach(() => {
   vi.restoreAllMocks();
   delete counts.__fontCounts;
@@ -95,17 +103,18 @@ describe('the outlines a render keeps', () => {
     const before = now.programs;
     const first = now.enter(() => glyph.path);
     for (let i = 0; i < 100; i += 1) expect(now.enter(() => glyph.path)).toBe(first);
-    // Counted once, before it was made, with the maps of the subroutines its program called (none here).
+    // Counted once, before it was made; the maps of the subroutines its program called were counted on the font, with
+    // its check.
     const path = 42 * CHARGES.pathCommand;
-    expect(held.mock.calls).toEqual([[path], [2 * CHARGES.subroutineMap]]);
+    expect(held.mock.calls).toEqual([[path]]);
     expect(now.outlineBytes).toBe(path);
     expect(now.outlines.size).toBe(1);
-    expect(now.programs).toBe(before + path + 2 * CHARGES.subroutineMap);
-    // Let go: what it was counted for is given back; the maps stay with the glyph object.
+    expect(now.programs).toBe(before + path);
+    // Let go: what it was counted for is given back.
     now.letOutlinesGo('end');
     expect(now.outlineBytes).toBe(0);
     expect(now.outlines.size).toBe(0);
-    expect(now.programs).toBe(before + 2 * CHARGES.subroutineMap);
+    expect(now.programs).toBe(before);
     // Asked for again, it is made again, and kept again.
     const second = now.enter(() => glyph.path);
     expect(second).not.toBe(first);
@@ -168,8 +177,8 @@ describe('the outlines a render keeps', () => {
     expect(again).not.toBe(paths[0]);
     expect(third).not.toBe(again);
     expect(held.mock.calls).toEqual([[bytes], [bytes]]);
-    // Only the maps of the subroutines called stay counted, one pair for each glyph object.
-    expect(now.programs).toBe(before + 600 * 2 * CHARGES.subroutineMap);
+    // Nothing of the outlines stays counted on the render.
+    expect(now.programs).toBe(before);
   });
 
   it('lets the outlines kept go before the render would be refused for memory, and refuses only what is over without them', () => {
@@ -261,6 +270,54 @@ describe('the outlines a render keeps', () => {
 });
 
 describe('the maps of the subroutines a CFF glyph object keeps', () => {
+  it('are counted once, on the font, when the glyph is checked, and not again when its outline is made', () => {
+    const data = subroutinesFont('Calls', FIRST, 4, 4, 8, 0, 3);
+    const plain = fontkit.create(Buffer.from(data)) as unknown as { getGlyph(id: number): CffGlyph };
+    const { book, now } = keeping('Calls', data);
+    const font = glyphsOf(book, 'Calls');
+    // What the fonts are counted for, apart from what the render holds itself.
+    const onFonts = (): number => now.charge - now.programs;
+    // The first glyph reads the tables.
+    now.enter(() => font.getGlyph(1));
+    for (let id = 2; id <= 4; id += 1) {
+      const before = onFonts();
+      // Laid out, never drawn: its maps are counted, on the font.
+      const glyph = now.enter(() => font.getGlyph(id));
+      expect(onFonts() - before, `${id}`).toBe(mapsOf(plain, id));
+      // Another object of the same glyph: not counted again.
+      now.enter(() => font.getGlyph(id, [FIRST + id - 1, 0x301]));
+      expect(onFonts() - before, `${id}`).toBe(mapsOf(plain, id));
+      // Drawn afterwards: the outline is counted, the maps not a second time, on the font or on the render.
+      const programs = now.programs;
+      now.enter(() => glyph.path);
+      expect(onFonts() - before, `${id}`).toBe(mapsOf(plain, id));
+      expect(now.programs - programs, `${id}`).toBe(plain.getGlyph(id).path.commands.length * CHARGES.pathCommand);
+    }
+  });
+
+  it('are counted, on the font, for the glyphs a text check lays out', async () => {
+    const data = subroutinesFont('Calls', FIRST, 4, 4, 8, 0, 3);
+    const plain = fontkit.create(Buffer.from(data)) as unknown as { getGlyph(id: number): CffGlyph };
+    const sessions = new Set<FontSession>();
+    const enter = FontSession.prototype.enter;
+    vi.spyOn(FontSession.prototype, 'enter').mockImplementation(function (this: FontSession, ...args: Parameters<FontSession['enter']>) {
+      sessions.add(this);
+      return enter.apply(this, args);
+    });
+    const checker = await createTextChecker({ fonts: fontsOf('Calls', data), rememberFonts: false });
+    const check = (text: string): void => checker.check({ type: 'paragraph', content: [text] }, { style: { font: 'Calls', size: 10 }, lang: 'zh' });
+    // The first glyph reads the tables.
+    check(String.fromCodePoint(FIRST));
+    expect(sessions.size).toBe(1);
+    const [now] = [...sessions] as [FontSession];
+    const before = now.charge - now.programs;
+    check(String.fromCodePoint(FIRST + 1, FIRST + 2, FIRST + 3));
+    expect(now.charge - now.programs - before).toBe(mapsOf(plain, 2) + mapsOf(plain, 3) + mapsOf(plain, 4));
+    // Checked again: not counted again.
+    check(String.fromCodePoint(FIRST + 3, FIRST + 2, FIRST + 1));
+    expect(now.charge - now.programs - before).toBe(mapsOf(plain, 2) + mapsOf(plain, 3) + mapsOf(plain, 4));
+  });
+
   it('have the keys fontkit makes, in its order, made once with the check of the glyph', () => {
     for (const [family, data, glyphs] of [
       ['Calls', subroutinesFont('Calls', FIRST, 2, 4, 8), 2],

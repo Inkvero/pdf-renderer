@@ -25,7 +25,7 @@ export class FontOwner {
   readonly programs: Map<number, number | string> = new Map();
   /**
    * Of the CFF glyphs found sound so far, by glyph id: the maps of the subroutines each one's program calls, made once
-   * (`font-guard.ts`), which its glyph objects keep in place of the library's.
+   * (`font-guard.ts`), which its glyph objects keep in place of the library's. Counted in `charge` when they are made.
    */
   readonly subroutineKeys: Map<number, SubroutineKeys> = new Map();
   /** Takes the font out of the font memory. */
@@ -37,11 +37,10 @@ export class FontOwner {
   }
 }
 
-/** The maps of the subroutines a CFF glyph's program calls, local and global, and what a glyph object keeping them is counted for. */
+/** The maps of the subroutines a CFF glyph's program calls, local and global: counted on the font (`charge`). */
 export interface SubroutineKeys {
   readonly local: object;
   readonly global: object;
-  readonly bytes: number;
 }
 
 /**
