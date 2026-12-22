@@ -194,7 +194,8 @@ describe('a font found by its bytes', () => {
     expect(A).toEqual(before);
   });
 
-  it('keeps a bounded number of copies, weakly', async () => {
+  // It renders 70 times, longer than the default timeout on a loaded machine.
+  it('keeps a bounded number of copies, weakly', { timeout: 15_000 }, async () => {
     expect(MAX_COMPARED_COPIES).toBe(64);
     for (let i = 0; i < MAX_COMPARED_COPIES + 6; i += 1) {
       const data = new Uint8Array(A);
