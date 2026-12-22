@@ -1,7 +1,9 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { RenderError } from './errors.ts';
+import { RenderError, withStackRead } from './errors.ts';
+import { tally } from './font-limits.ts';
+import { FontSession } from './font-reader.ts';
 import { FontBook, fontMemory, textMemory } from './fonts.ts';
 import type { FontInput } from './fonts.ts';
 import { createGuard, drive } from './guard.ts';
@@ -336,8 +338,9 @@ export async function render(document: DocumentNode, options: RenderOptions): Pr
   try {
     return await renderDocument(document, options, held);
   } catch (error) {
-    // Every rejection is a RenderError: anything else is a defect, reported as INTERNAL.
-    throw typed(error);
+    // Every rejection is a RenderError: anything else is a defect, reported as INTERNAL. Its stack is read before it leaves,
+    // so that the error does not keep what the render worked on (`withStackRead`).
+    throw withStackRead(typed(error));
   } finally {
     for (const book of held) book.release();
   }
@@ -353,17 +356,51 @@ async function renderDocument(document: unknown, options: RenderOptions, held: F
   // The size check bounds everything after it, so it runs before the tree is validated or anything is read.
   const input = readInput(document, inputBytes, limits.maxInputBytes, guard.checkpoint);
   const doc = checkTree(input.document, { checkpoint: guard.checkpoint });
-  const book = new FontBook(fonts, {
-    checkpoint: guard.checkpoint,
-    maxShapedCharacters: limits.maxShapedCharacters,
-    fallbackFonts,
-    lookupTables: true,
-    // The kept texts are known by their font files in the font memory: without it, nothing is kept.
-    ...(rememberFonts ? { memory: fontMemory, ...(rememberText ? { textMemory } : {}) } : {}),
-  });
-  held.push(book);
   const pictures = rememberPictures ? new PictureSession() : undefined;
-  const assets = await resolveAssets(assetInput, guard, limits, pictures);
+  let assets: Awaited<ReturnType<typeof resolveAssets>> | undefined;
+  const attempt = async (remember: boolean): Promise<RenderResult> => {
+    // The fonts are opened before the assets are read, so that a refused font is reported first, also when they are opened again.
+    const session = new FontSession(limits.maxInputBytes, guard.checkpoint);
+    try {
+      const book = new FontBook(fonts, {
+        checkpoint: guard.checkpoint,
+        maxShapedCharacters: limits.maxShapedCharacters,
+        fallbackFonts,
+        lookupTables: true,
+        maxInputBytes: limits.maxInputBytes,
+        session,
+        // The kept texts are known by their font files in the font memory: without it, nothing is kept.
+        ...(remember ? { memory: fontMemory, ...(rememberText ? { textMemory } : {}) } : {}),
+      });
+      held.push(book);
+      assets ??= await resolveAssets(assetInput, guard, limits, pictures);
+      return await writeDocument(doc, book, assets, guard, limits, pictures, maxImageResolution);
+    } catch (error) {
+      // A font that other renders use is counted with what they read of it. Whether this document passes a bound by
+      // itself is found on fonts read for it alone, so that the answer is the same whatever was rendered before.
+      if (error === session.stop && session.counted && session.shared && remember) {
+        tally('secondRuns');
+        return attempt(false);
+      }
+      throw error;
+    } finally {
+      session.report();
+      fontMemory.trim();
+    }
+  };
+  return attempt(rememberFonts);
+}
+
+/** Lays out the checked document with the fonts of `book` and writes it. */
+async function writeDocument(
+  doc: ReturnType<typeof checkTree>,
+  book: FontBook,
+  assets: Awaited<ReturnType<typeof resolveAssets>>,
+  guard: ReturnType<typeof createGuard>,
+  limits: ReturnType<typeof readOptions>['limits'],
+  pictures: PictureSession | undefined,
+  maxImageResolution: number | undefined,
+): Promise<RenderResult> {
   // Glyphs are checked as text is laid out, on exactly the text that is drawn.
   const ctx = createLayoutContext(doc, book, {
     assets,
@@ -381,6 +418,7 @@ async function renderDocument(document: unknown, options: RenderOptions, held: F
     // The runs the layout shaped for the texts drawn: drawn as they are, not shaped again.
     runs: book,
     features: book.features,
+    session: book.session,
     ...(pictures ? { pictures } : {}),
   });
   const pdf = await writer.write(laidOut, {

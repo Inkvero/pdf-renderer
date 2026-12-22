@@ -4,6 +4,9 @@
 // this library, with the same results: see README.md beside this file for what is copied, what is changed and why.
 // The changes are Copyright 2026 The Inkvero Authors, under the Apache License 2.0 of this library.
 
+import { countMarkSet, countedMethods, countedTries } from './counted.ts';
+import type { LayoutMeter } from './counted.ts';
+
 /**
  * The bounds of the tables kept for one font file and for all of them. A table is made only once its cost is counted
  * and fits: its bytes (`tableBytes` more for the objects that hold it), and for a filter or a class table the widths of
@@ -252,11 +255,14 @@ interface Filter {
 /** The filter of each lookup (by fontkit's lookup table), or null: none (cannot be told, or past a bound). */
 const filters = new WeakMap<object, Filter | null>();
 
-function filterOf(account: FileAccount, gpos: boolean, lookup: unknown, font: FontLike | undefined): Filter | null {
+function filterOf(account: FileAccount, gpos: boolean, lookup: unknown, font: FontLike | undefined, meter: LayoutMeter): Filter | null {
   if (typeof lookup !== 'object' || lookup === null) return null;
   const known = filters.get(lookup);
   if (known !== undefined) return known;
+  const steps = account.steps;
   const made = makeFilter(account, gpos, lookup as { lookupType?: unknown; subTables?: unknown }, font);
+  // The widths of the ranges it was made from, with the clock.
+  meter.tick(1 + account.steps - steps);
   if (made !== undefined) filters.set(lookup, made);
   return made ?? null;
 }
@@ -375,13 +381,36 @@ interface Processor {
   applyLookup(lookupType: unknown, table: unknown): boolean;
 }
 type ApplyLookups = (this: Processor, lookups: Iterable<{ feature: string; lookup: unknown }>, glyphs: unknown[], positions: unknown) => void;
+export type { LayoutMeter };
 type LookupsForFeatures = (this: unknown, userFeatures?: unknown[], exclude?: unknown[]) => unknown;
 type GetClassID = (this: unknown, glyph: number, classDef: unknown) => number;
+
+/** fontkit's `getClassID` over the ranges of a class definition (`original`), counted by the ranges it may look through. */
+function lookedThrough(meter: LayoutMeter, original: { getClassID: GetClassID }, self: unknown, glyph: number, classDef: unknown): number {
+  const records = (classDef as { classRangeRecord?: unknown }).classRangeRecord;
+  meter.add(1 + (Array.isArray(records) ? records.length : 0));
+  return original.getClassID.call(self, glyph, classDef);
+}
+
+/** The lookups fontkit's `lookupsForFeatures` goes through for these features, each compared with every exclusion. */
+function listedLookups(self: unknown, userFeatures: unknown, exclude: unknown): number {
+  const features = (self as { features?: Record<string, { lookupListIndexes?: unknown } | undefined> }).features;
+  let entries = 0;
+  if (Array.isArray(userFeatures) && typeof features === 'object' && features !== null) {
+    for (const tag of userFeatures) {
+      const indexes = typeof tag === 'string' && Object.hasOwn(features, tag) ? features[tag]?.lookupListIndexes : undefined;
+      if (Array.isArray(indexes)) entries += indexes.length;
+    }
+  }
+  return 1 + entries * (1 + (Array.isArray(exclude) ? exclude.length : 0));
+}
 
 /**
  * The methods to put on one GSUB (`gpos` false) or GPOS processor of a font object whose parse `account` counts:
  * `applyLookups`, fontkit's loop with the filter; `lookupsForFeatures`, fontkit's own (`original`) remembered;
- * `getClassID`, fontkit's own (`original`) with the arrays. `Iterator` is fontkit's glyph iterator.
+ * `getClassID`, fontkit's own (`original`) with the arrays; and the copies of `applyLookup`, `applyLookupList`,
+ * `coverageIndex` and `match` (`counted.ts`). Each counts its work into `meter`. `Iterator` is fontkit's glyph
+ * iterator, `GlyphInfo` its glyph info class.
  * @internal
  */
 export function processorMethods(
@@ -389,42 +418,62 @@ export function processorMethods(
   gpos: boolean,
   Iterator: new (glyphs: unknown[]) => GlyphIterator,
   original: { lookupsForFeatures: LookupsForFeatures; getClassID: GetClassID },
-): { applyLookups: ApplyLookups; lookupsForFeatures: LookupsForFeatures; getClassID: GetClassID } {
+  meter: LayoutMeter,
+  GlyphInfo: Parameters<typeof countedMethods>[2],
+): { applyLookups: ApplyLookups; lookupsForFeatures: LookupsForFeatures; getClassID: GetClassID } & ReturnType<typeof countedMethods> {
+  const tries = countedTries(meter, gpos, GlyphInfo);
   return {
-    // fontkit 3.0.0's `OTProcessor.applyLookups`, line for line, with the filter.
+    ...countedMethods(meter, gpos, GlyphInfo),
+    // fontkit 3.0.0's `OTProcessor.applyLookups`, line for line, with the filter and the counts: each glyph passed over
+    // is a step, each glyph a lookup is tried at another.
     applyLookups(lookups, glyphs, positions) {
       this.glyphs = glyphs;
       this.positions = positions;
       this.glyphIterator = new Iterator(glyphs);
       for (const { feature, lookup } of lookups) {
+        tries.pass();
         this.currentFeature = feature;
         const direction = this.isReverseLookup(lookup) ? -1 : 1;
         const startIndex = direction === -1 ? glyphs.length - 1 : 0;
+        countMarkSet(this as never, lookup as never, meter);
         this.glyphIterator.reset((lookup as { flags: unknown }).flags, startIndex, this.getMarkFilteringSet(lookup));
-        const first = filterOf(account, gpos, lookup, this.font);
+        const first = filterOf(account, gpos, lookup, this.font, meter);
+        const length = glyphs.length;
+        meter.add(1 + length);
+        // The glyphs the lookup is tried at, counted when the pass is done (each try counts its own work as it goes).
+        let tried = 0;
         while (this.glyphIterator.index >= 0 && this.glyphIterator.index < glyphs.length) {
           const cur = this.glyphIterator.cur;
           if (feature in cur.features) {
             const id = cur.id;
             // A glyph the filter does not cover (a number at or past its glyphs) is tried, as fontkit does.
             if (first === null || !(id >= 0 && id < first.n && (id | 0) === id) || (first.bits[id >> 3]! & (1 << (id & 7))) !== 0) {
+              tried += 1;
               const { lookupType, subTables } = lookup as { lookupType: unknown; subTables: Iterable<unknown> };
+              tries.begin();
               for (const table of subTables) if (this.applyLookup(lookupType, table)) break;
+              tries.end();
             }
           }
           this.glyphIterator.move(direction);
         }
+        // Glyphs the lookup made, passed over too.
+        meter.add(tried + (glyphs.length > length ? glyphs.length - length : 0));
       }
     },
 
     lookupsForFeatures(userFeatures = [], exclude) {
       const self = this as Processor;
       const language = self.language;
-      if (typeof language !== 'object' || language === null) return original.lookupsForFeatures.call(this, userFeatures, exclude);
+      if (typeof language !== 'object' || language === null) {
+        meter.add(listedLookups(this, userFeatures, exclude));
+        return original.lookupsForFeatures.call(this, userFeatures, exclude);
+      }
       const key = JSON.stringify([self.variationsIndex, userFeatures, exclude ?? null]);
       let known = lists.get(language);
       const list = known?.get(key);
       if (list !== undefined) return list;
+      meter.add(listedLookups(this, userFeatures, exclude));
       const lookups = original.lookupsForFeatures.call(this, userFeatures, exclude);
       // Once a list was refused, the lists remembered before are used and no other is remembered.
       if (!Array.isArray(lookups) || account.closed || account.listsClosed) return lookups;
@@ -442,18 +491,24 @@ export function processorMethods(
     },
 
     getClassID(glyph, classDef) {
-      if (typeof classDef !== 'object' || classDef === null || (classDef as { version?: unknown }).version !== 2) return original.getClassID.call(this, glyph, classDef);
+      if (typeof classDef !== 'object' || classDef === null || (classDef as { version?: unknown }).version !== 2) {
+        meter.add(1);
+        return original.getClassID.call(this, glyph, classDef);
+      }
       let table = classTables.get(classDef);
       if (table === undefined) {
+        const steps = account.steps;
         const made = makeClasses(account, (classDef as { classRangeRecord?: unknown }).classRangeRecord, (this as Processor).font);
-        if (made === undefined) return original.getClassID.call(this, glyph, classDef);
+        meter.tick(1 + account.steps - steps);
+        if (made === undefined) return lookedThrough(meter, original, this, glyph, classDef);
         classTables.set(classDef, (table = made));
       }
-      if (table === null) return original.getClassID.call(this, glyph, classDef);
+      if (table === null) return lookedThrough(meter, original, this, glyph, classDef);
       const i = glyph - table.lo;
+      meter.add(1);
       if (i >= 0 && i < table.values.length && (i | 0) === i) return table.values[i]!;
       if (glyph < table.lo || glyph > table.hi) return 0;
-      return original.getClassID.call(this, glyph, classDef);
+      return lookedThrough(meter, original, this, glyph, classDef);
     },
   };
 }

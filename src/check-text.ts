@@ -6,9 +6,13 @@
 // Every rule is the layout's own (`textRuns`, `assertRunGlyphs`); this module adds only the bounds of a check.
 
 import { asCheck } from './check.ts';
-import { RenderError } from './errors.ts';
+import { RenderError, withStackRead } from './errors.ts';
+import { tally } from './font-limits.ts';
+import { FontSession } from './font-reader.ts';
 import { FontBook, fontMemory } from './fonts.ts';
+import type { FontBookOptions, FontInput } from './fonts.ts';
 import { createGuard } from './guard.ts';
+import type { Guard } from './guard.ts';
 import { readInput } from './input.ts';
 import { documentStyle } from './layout/style.ts';
 import { assertRunGlyphs, textRuns } from './layout/text-verdict.ts';
@@ -74,7 +78,8 @@ interface CheckerBounds {
  * `DOCUMENT_INVALID`, and it rejects with the `RenderError` that `render` rejects with for the
  * same fonts, fallback fonts and limits (`maxFonts`, `maxInputBytes`, a font that cannot be read or is registered
  * twice, a fallback family that cannot be one). `signal` and `timeoutMs` bound the reading of the fonts; each
- * check has its own. The checker holds its fonts until it is dropped.
+ * check has its own. The checker holds its fonts until it is dropped; the glyphs its checks make of them are let go
+ * when a check finds them past half of what the fonts may take, by reading the fonts again on that check's clock.
  */
 export async function createTextChecker(options: Omit<RenderOptions, 'assets' | 'rememberText' | 'rememberPictures' | 'maxImageResolution'>): Promise<TextChecker> {
   try {
@@ -82,27 +87,105 @@ export async function createTextChecker(options: Omit<RenderOptions, 'assets' | 
     const { signal, timeoutMs, limits, fonts, fallbackFonts, rememberFonts, inputBytes } = readCheckerOptions(options);
     const guard = createGuard({ signal, timeoutMs, started });
     // As `render` builds it, but for the bound on shaped text: a check shapes nothing.
-    const book = new FontBook(fonts, {
-      checkpoint: guard.checkpoint,
-      fallbackFonts,
-      ...(rememberFonts ? { memory: fontMemory } : {}),
-    });
+    const bookOptions: FontBookOptions = { checkpoint: guard.checkpoint, fallbackFonts, maxInputBytes: limits.maxInputBytes };
+    let book = openBook(fonts, bookOptions, rememberFonts);
     const bounds: CheckerBounds = { inputBytes, maxInputBytes: limits.maxInputBytes, maxItems: limits.maxItems };
-    return { check: (paragraph, checkOptions) => checkText(book, bounds, paragraph, checkOptions) };
+    /** Opens the fonts again, on the clock of the check under way, and lets go of the book before and what it made. */
+    const reopen = (checkpoint: () => void, remember: boolean): void => {
+      const before = book;
+      book = openBook(fonts, { ...bookOptions, checkpoint }, remember);
+      before.release();
+    };
+    /** One check (`TextChecker.check`). */
+    const checkOnce = (...[paragraph, checkOptions]: Parameters<TextChecker['check']>): void => {
+      let clock: Guard;
+      let given: CheckOptions;
+      // Whether the book was opened for this check: then nothing of the checks before is in it.
+      let opened = false;
+      try {
+        const started = performance.now();
+        const { signal, timeoutMs, style, lang } = readTextCheckOptions(checkOptions);
+        clock = createGuard({ signal, timeoutMs, started });
+        given = { style, lang };
+        // The book holds what the checks before made of the fonts: past half its budget, or once that stopped a
+        // check, the fonts are opened again, so that it does not count against this check.
+        if (outgrown(book.session)) {
+          tally('checkerReopened');
+          reopen(clock.checkpoint, rememberFonts);
+          opened = true;
+        }
+      } catch (error) {
+        throw asCheck(typed(error));
+      }
+      try {
+        checkText(book, bounds, paragraph, given, clock);
+      } catch (error) {
+        // As in a render, what others read of the fonts does not count, and neither does what the checks before
+        // made of them: the check is made once more on the fonts opened again, on its own clock.
+        const { session } = book;
+        if (!session.stop || !session.counted || (opened && !session.shared)) throw error;
+        tally('secondRuns');
+        try {
+          reopen(clock.checkpoint, session.shared ? false : rememberFonts);
+        } catch (again) {
+          throw asCheck(typed(again));
+        }
+        checkText(book, bounds, paragraph, given, clock);
+      }
+    };
+    return {
+      check: (paragraph, checkOptions) => {
+        try {
+          checkOnce(paragraph, checkOptions);
+        } catch (error) {
+          // Read before it leaves, so that the error does not keep the fonts it was thrown over (`withStackRead`).
+          throw withStackRead(error);
+        }
+      },
+    };
   } catch (error) {
-    throw asCheck(typed(error));
+    throw withStackRead(asCheck(typed(error)));
   }
 }
 
-/** One check: the options, the copy, the caps, the checks of the input, then the text as the layout takes it. */
-function checkText(book: FontBook, bounds: CheckerBounds, paragraph: unknown, options: unknown): void {
+/** The font book of a checker; as in `render`, on fonts read for it alone when what others read of them passes a bound. */
+function openBook(fonts: FontInput[], options: FontBookOptions, remember: boolean): FontBook {
+  const session = new FontSession(options.maxInputBytes ?? Infinity, options.checkpoint);
   try {
-    const started = performance.now();
-    const { signal, timeoutMs, style, lang } = readTextCheckOptions(options);
-    const guard = createGuard({ signal, timeoutMs, started });
+    return new FontBook(fonts, { ...options, session, ...(remember ? { memory: fontMemory } : {}) });
+  } catch (error) {
+    if (error !== session.stop || !session.counted || !session.shared || !remember) throw error;
+    tally('secondRuns');
+    return openBook(fonts, options, false);
+  }
+}
+
+/** The style and language of one check, as read from its options. */
+interface CheckOptions {
+  style: unknown;
+  lang: unknown;
+}
+
+/**
+ * Whether a checker's book is to be opened again before a check: what the checks before made of its fonts (their glyph
+ * objects, counted against the budget of the book) has passed half of what the fonts themselves leave of the budget,
+ * or has stopped a check. A book stopped for anything else, a font refused, stays as it is, as in a render.
+ */
+function outgrown(session: FontSession): boolean {
+  const { stop } = session;
+  if (stop instanceof RenderError && stop.code === 'LIMIT_EXCEEDED' && stop.details.limit === 'maxFontTables') return true;
+  if (stop !== undefined && !(stop instanceof RenderError && (stop.code === 'TIMEOUT' || stop.code === 'ABORTED'))) return false;
+  const made = session.programs;
+  return 2 * made > session.budget - (session.charge - made);
+}
+
+/** One check, on the clock of `guard`: the copy, the caps, the checks of the input, then the text as the layout takes it. */
+function checkText(book: FontBook, bounds: CheckerBounds, paragraph: unknown, options: CheckOptions, guard: Guard): void {
+  try {
+    book.session.renew(guard.checkpoint);
     // The caller's objects are read here, once, within what the fonts leave of `maxInputBytes`; everything after
     // works on this copy (except `signal.aborted`).
-    const copy = readInput({ paragraph, options: { style, lang } }, bounds.inputBytes, bounds.maxInputBytes, guard.checkpoint)
+    const copy = readInput({ paragraph, options }, bounds.inputBytes, bounds.maxInputBytes, guard.checkpoint)
       .document as TextCheckInput;
     refuseOverCaps(copy.paragraph, guard.checkpoint);
     const input = checkTextInput(copy, guard.checkpoint);

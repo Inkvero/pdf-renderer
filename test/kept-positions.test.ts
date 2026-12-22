@@ -124,8 +124,8 @@ describe('the positions of a kept run', () => {
 describe('the run the writer draws from a kept run', () => {
   /**
    * What pdfkit lays out for `value` in a font of its own with the same values planted, and what the writer's
-   * layout memory gives from the kept run, both scaled as pdfkit scales: from a document with the face's file
-   * registered, so that the font is the face's own.
+   * layout memory gives from the kept run, both scaled as pdfkit scales: from a document with what the writer
+   * registers for the face (its checked font object), so that the font is the face's own.
    */
   const bothRuns = (value: string): { own: Laid; copy: Laid; run: KeptRun } => {
     const { book, face } = bookOf();
@@ -133,19 +133,21 @@ describe('the run the writer draws from a kept run', () => {
     expect(run).toBeDefined();
     const open = (): { doc: InstanceType<typeof PDFDocument>; font: { layoutRun(text: string, features?: string[]): Laid; font: { layout: (...args: unknown[]) => Laid } } } => {
       const doc = new PDFDocument();
-      doc.registerFont('face', face.data as never);
+      doc.registerFont('face', (face._draw ?? face.data) as never);
       doc.font('face');
       return { doc, font: (doc as unknown as { _font: never })._font };
     };
     // pdfkit's own layout: fontkit's, with the values planted as the book's `beforeKeeping` plants them.
     const reference = open();
-    const layout = reference.font.font.layout.bind(reference.font.font);
+    const layout = reference.font.font.layout;
     reference.font.font.layout = (...args: unknown[]): Laid => {
-      const laid = layout(...args);
+      const laid = layout.apply(reference.font.font, args);
       planted[value]?.(laid.positions as never);
       return laid;
     };
     const own = reference.font.layoutRun(value, []);
+    // The font object is the face's: the writer's layout below finds it as the book left it.
+    reference.font.font.layout = layout;
     // The writer's: the font is pdfkit's, with the memory of the writer, given the face the run was kept for.
     const drawn = open();
     const memory = new LayoutMemory({ runs: book });

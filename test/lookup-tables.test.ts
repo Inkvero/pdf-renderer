@@ -626,8 +626,9 @@ describe('a fontkit whose code is not the expected one runs as it is', () => {
       book.measure(face, 'AVATAR To Wa office', 10);
       expect(fasterLookups.declined).toBeGreaterThan(declined);
       const { gsub, gpos, cmap } = partsOf(face._font as Font);
-      expect(Object.hasOwn(gsub!, 'applyLookups')).toBe(false);
-      expect(Object.hasOwn(gpos!, 'applyLookups')).toBe(false);
+      // Not the copied code (which has its own coverageIndex): the work is counted by the methods fontkit's classes have.
+      expect(Object.hasOwn(gsub!, 'coverageIndex')).toBe(false);
+      expect(Object.hasOwn(gpos!, 'coverageIndex')).toBe(false);
       // The character map does not use the method: it is still made faster.
       expect(Object.hasOwn(cmap, 'lookup')).toBe(true);
       expect(lookupTableCounts().made.filter).toBe(before.made.filter);
