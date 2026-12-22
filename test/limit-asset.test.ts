@@ -93,7 +93,8 @@ const card: Assets[string] = {
 };
 const assets: Assets = { 'shop-logo': logo, 'delivery-van': van, 'product-photo': photo, 'shop-sign': sign, 'gift-card': card };
 
-const shopLogo = (): Block => image({ asset: 'shop-logo', maxWidth: 60, maxHeight: 30, alt: 'Corner Shop' });
+/** The shop's logo, `maxHeight` high and twice as wide. */
+const shopLogo = (maxHeight = 30): Block => image({ asset: 'shop-logo', maxWidth: 2 * maxHeight, maxHeight, alt: 'Corner Shop' });
 const deliveryVan = (): Block => image({ asset: 'delivery-van', maxWidth: 40, maxHeight: 20, alt: 'Home delivery' });
 const productPhoto = (): Block => image({ asset: 'product-photo', maxWidth: 40, maxHeight: 30, alt: 'The product' });
 const shopSign = (): Block => image({ asset: 'shop-sign', maxWidth: 60, maxHeight: 30, alt: 'Corner Shop, open daily' });
@@ -103,11 +104,11 @@ const letter = (): Block[] => [p('Dear Ms Smith,'), p('Thank you for your order 
 const orderLines = (): Block[] => Array.from({ length: 16 }, (_, i) => p(`${(i % 4) + 1} x Item ${101 + i}, 4.50`));
 /** `count` pages of one line each. */
 const sheets = (count: number): Block[] => Array.from({ length: count }, (_, i) => [...(i > 0 ? [pageBreak()] : []), p(`Sheet ${i + 1}`)]).flat();
-/** An invoice table over several pages, the shop's logo in its header row. */
-const invoice = (): Block =>
+/** An invoice table over several pages, with the header row `head`: by default the shop's logo after its text. */
+const invoice = (head: Block[] = [p('Order from'), shopLogo()]): Block =>
   table({
     columns: [{ fr: 2 }, { fr: 1 }],
-    header: [[p('Order from'), shopLogo()]],
+    header: [head],
     rows: Array.from({ length: 24 }, (_, i) => [p(`Item ${101 + i}`), p(`${(i % 4) + 1} x 4.50`)]),
   });
 
@@ -115,14 +116,22 @@ const invoice = (): Block =>
  * What the layout charges for `content` with no limit: the items and path segments in all, the pages, and
  * `repeated`, the items drawn as artifacts, summed over the pages. In these documents the artifacts are the bands,
  * the header rows repeated and the blocks placed on every page after the first, which pagination charges for each
- * page after everything else.
+ * page after everything else. `artifacts` are those items of each page, in the order they are charged.
  */
-const charged = async (content: Block[], page: PageSetup = SMALL): Promise<{ items: number; segments: number; pages: number; repeated: number }> => {
+const charged = async (content: Block[], page: PageSetup = SMALL): Promise<{ items: number; segments: number; pages: number; repeated: number; artifacts: Item[][] }> => {
   const doc = validateDocument(documentOf(content, page));
   const ctx = createLayoutContext(doc, book, { assets: await resolveAssets(assets) });
   const laid = paginate(doc, ctx);
-  const repeated = laid.pages.reduce((n, { items }) => n + countItems(items.filter((item) => 'artifact' in item)), 0);
-  return { items: ctx.budget.items, segments: ctx.budget.segments, pages: laid.pages.length, repeated };
+  const artifacts = laid.pages.map(({ items }) => items.filter((item) => 'artifact' in item));
+  const repeated = artifacts.reduce((n, items) => n + countItems(items), 0);
+  return { items: ctx.budget.items, segments: ctx.budget.segments, pages: laid.pages.length, repeated, artifacts };
+};
+
+/** What `items` count after the last one drawn from `asset`, which is among them. */
+const countedAfter = (items: Item[], asset: string): number => {
+  const at = items.map((item) => (item.kind === 'path' || item.kind === 'group' ? item.asset : undefined)).lastIndexOf(asset);
+  expect(at).toBeGreaterThanOrEqual(0);
+  return countItems(items.slice(at + 1));
 };
 
 const refusalOf = async (content: Block[], limits: RenderOptions['limits'], page: PageSetup = SMALL): Promise<RenderError> => {
@@ -195,6 +204,20 @@ describe('maxItems passed by anything but a drawing', () => {
     const error = await refusalOf(content, { maxItems: items - 1 });
     expect(error.details).toStrictEqual({ limit: 'maxItems', value: items - 1 });
   });
+
+  it('names no asset for a table that follows a drawing', async () => {
+    const before = [shopLogo(), p('Invoice 2026-0042')];
+    const rows = Array.from({ length: 24 }, (_, i) => [p(`Item ${i + 1}`), p(`${(i % 9) + 1} x 4.50`)]);
+    const content = [...before, table({ columns: [{ fr: 2 }, { fr: 1 }], rows })];
+    const drawn = await charged(before);
+    const { items } = await charged(content);
+    // The logo and the line of text under it fit; the limit is passed halfway through the table's rows.
+    const maxItems = Math.floor((drawn.items + items) / 2);
+    expect(maxItems).toBeGreaterThan(drawn.items);
+    expect(maxItems).toBeLessThan(items);
+    const error = await refusalOf(content, { maxItems });
+    expect(error.details).toStrictEqual({ limit: 'maxItems', value: maxItems });
+  });
 });
 
 const headed = (content: Block[]): PageSetup => ({ ...HEADED, header: { content, offset: 6 } });
@@ -250,6 +273,17 @@ describe('a drawing counted again on a later page', () => {
     const error = await refusalOf(orderLines(), { maxItems: items - 1 }, page);
     expect(error.details).toStrictEqual({ limit: 'maxItems', value: items - 1 });
   });
+
+  it('names no asset when a PNG image after a drawing in the header passes maxItems', async () => {
+    const page = headed([shopLogo(20), productPhoto()]);
+    const { items, pages, artifacts } = await charged(orderLines(), page);
+    expect(pages).toBe(2);
+    // The logo, drawn before the picture, fits; the picture, the last thing the last page draws again, passes the
+    // limit. A picture names no asset, though its item keeps the name of the image it shows.
+    expect(countedAfter(artifacts.at(-1)!, 'shop-logo')).toBe(1);
+    const error = await refusalOf(orderLines(), { maxItems: items - 1 }, page);
+    expect(error.details).toStrictEqual({ limit: 'maxItems', value: items - 1 });
+  });
 });
 
 describe('two drawings counted in one charge', () => {
@@ -266,6 +300,42 @@ describe('two drawings counted in one charge', () => {
       expect(error.details).toStrictEqual({ limit: 'maxItems', value: items - 1, asset: second });
     });
   }
+});
+
+// The limit passed inside a charge, before the end of it: the drawing at which it is passed is named, not what the
+// charge counts last.
+describe('a drawing that passes maxItems before what is counted after it in the same charge', () => {
+  for (const [after, band] of [
+    ['a drawing after it', () => [shopLogo(), deliveryVan()]],
+    ['text after it', () => [shopLogo(), p('Open daily from 8 to 8')]],
+    ['text before and after it', () => [p('The Corner Shop'), shopLogo(20), p('Open daily from 8 to 8')]],
+  ] as const) {
+    it(`names the asset when the header drawn again passes maxItems at its logo, with ${after}`, async () => {
+      const page = headed(band());
+      const { items, pages, artifacts } = await charged(orderLines(), page);
+      expect(pages).toBe(2);
+      // What the last page draws again is the last charge. With the limit one under the total less what the header
+      // counts after the logo, the logo passes it.
+      const rest = countedAfter(artifacts.at(-1)!, 'shop-logo');
+      expect(rest).toBeGreaterThan(0);
+      const maxItems = items - rest - 1;
+      const error = await refusalOf(orderLines(), { maxItems }, page);
+      expect(error.details).toStrictEqual({ limit: 'maxItems', value: maxItems, asset: 'shop-logo' });
+    });
+  }
+
+  it('names the asset when the copy of the header rows of a table passes maxItems at its logo, with text after it', async () => {
+    const content = [invoice([shopLogo(), p('Order from')])];
+    const { items, pages, repeated, artifacts } = await charged(content);
+    expect(pages).toBeGreaterThan(1);
+    // The copy is charged after the table's rows, and only the repeats drawn on each page after it. The second page
+    // draws the copy again, and nothing else.
+    const rest = countedAfter(artifacts[1]!, 'shop-logo');
+    expect(rest).toBeGreaterThan(0);
+    const maxItems = items - repeated - rest - 1;
+    const error = await refusalOf(content, { maxItems });
+    expect(error.details).toStrictEqual({ limit: 'maxItems', value: maxItems, asset: 'shop-logo' });
+  });
 });
 
 describe('a band with a page token, laid out again once the page count is known', () => {
@@ -297,6 +367,25 @@ describe('a band with a page token, laid out again once the page count is known'
 const FOOTED: PageSetup = { width: 300, height: 240, margins: { top: 20, right: 20, bottom: 60, left: 20 } };
 
 const footed = (content: Block[]): PageSetup => ({ ...FOOTED, footer: { content, offset: 6 } });
+
+// A page charges what it draws again in the order it draws it: the header, the header rows a table repeats, the blocks
+// placed on every page, the footer.
+describe('two drawings counted again on one page, each in a run of its own', () => {
+  it('names the drawing of the footer, drawn after a block placed on every page, when it passes maxItems last', async () => {
+    const delivery = placed({ x: 210, y: 130, width: 70, height: 50, pages: 'all', content: [deliveryVan()] });
+    const content = [delivery, ...orderLines()];
+    const page = footed([shopLogo()]);
+    const { items, pages, artifacts } = await charged(content, page);
+    expect(pages).toBe(2);
+    // The last page draws the van and then the logo again; the logo is the last item charged. Were the footer charged
+    // before the placed blocks, the van would be.
+    const last = artifacts.at(-1)!;
+    expect(countedAfter(last, 'delivery-van')).toBeGreaterThan(0);
+    expect(countedAfter(last, 'shop-logo')).toBe(0);
+    const error = await refusalOf(content, { maxItems: items - 1 }, page);
+    expect(error.details).toStrictEqual({ limit: 'maxItems', value: items - 1, asset: 'shop-logo' });
+  });
+});
 
 // The writer counts what it writes, page by page: the path segments of every path and clip path, and each gradient it
 // makes with its stops. The layout counts the segments of a drawing once, where it is placed: a drawing in a band is
