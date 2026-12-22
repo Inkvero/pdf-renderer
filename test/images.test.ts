@@ -613,7 +613,7 @@ describe('writer, images', () => {
     await expect(render(documentOf(logos(2)), { fonts, assets: { logo }, limits: { maxPathSegments: 20 } })).resolves.toBeDefined();
     const error = await errorOf(() => render(documentOf(logos(3)), { fonts, assets: { logo }, limits: { maxPathSegments: 29 } }));
     expect(error.code).toBe('LIMIT_EXCEEDED');
-    expect(error.details).toEqual({ limit: 'maxPathSegments', value: 29 });
+    expect(error.details).toEqual({ limit: 'maxPathSegments', value: 29, asset: 'logo' });
   });
 
   it('sets a clip shared by consecutive shapes once and counts it once', async () => {
@@ -629,7 +629,7 @@ describe('writer, images', () => {
     // One graphics state for the clip, and one inside it for each shape.
     expect(content.match(/^q$/gm)).toHaveLength(4);
     const error = await errorOf(() => render(doc, { fonts, assets: { logo }, limits: { maxPathSegments: 19 } }));
-    expect(error.details).toEqual({ limit: 'maxPathSegments', value: 19 });
+    expect(error.details).toEqual({ limit: 'maxPathSegments', value: 19, asset: 'logo' });
   });
 
   it('sets the clip for each shape when the shapes have different transforms or clips', async () => {
@@ -660,7 +660,7 @@ describe('writer, images', () => {
     await expect(render(documentOf(logos(10)), { fonts, assets: { logo } })).resolves.toBeDefined();
     const error = await errorOf(() => render(documentOf(logos(11)), { fonts, assets: { logo } }));
     expect(error.code).toBe('LIMIT_EXCEEDED');
-    expect(error.details).toEqual({ limit: 'maxPathSegments', value: 250_000 });
+    expect(error.details).toEqual({ limit: 'maxPathSegments', value: 250_000, asset: 'logo' });
   });
 
   it('gives the same bytes for the same input', async () => {

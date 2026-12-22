@@ -59,6 +59,16 @@ export class RenderError extends Error {
 }
 
 /**
+ * The `details` of a `LIMIT_EXCEEDED` for a count of the render: the option's name and its value, and `asset`, the
+ * key of the SVG asset in `options.assets`, when the count that passed the limit was that of its drawing. Without
+ * `asset`, the key is absent.
+ * @internal
+ */
+export function limitDetails(limit: string, value: number, asset?: string): { limit: string; value: number; asset?: string } {
+  return asset === undefined ? { limit, value } : { limit, value, asset };
+}
+
+/**
  * The one way a character is refused by rule: `MISSING_GLYPH`, as for a character no font has, with `details`
  * the place (`font`, the face of the text, or `path`), `char` as `U+XXXX` and `reason`.
  */
