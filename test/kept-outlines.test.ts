@@ -269,6 +269,57 @@ describe('the outlines a render keeps', () => {
   });
 });
 
+describe('the outlines a text check keeps', () => {
+  it('are let go when the check ends, however it ends', async () => {
+    const sessions = new Set<FontSession>();
+    const enter = FontSession.prototype.enter;
+    vi.spyOn(FontSession.prototype, 'enter').mockImplementation(function (this: FontSession, ...args: Parameters<FontSession['enter']>) {
+      sessions.add(this);
+      return enter.apply(this, args);
+    });
+    const checker = await createTextChecker({ fonts: fontsOf('Small', manyGlyphsFont('Small', FIRST, 10, 40)), rememberFonts: false });
+    expect(sessions.size).toBe(1);
+    const [now] = [...sessions] as [FontSession];
+    // The check asks for the outline of each glyph it checks, as a layout would that positions marks by their boxes.
+    const assertGlyphs = FontBook.prototype.assertGlyphs;
+    vi.spyOn(FontBook.prototype, 'assertGlyphs').mockImplementation(function (this: FontBook, face, text) {
+      const font = face._font as unknown as { glyphForCodePoint(codePoint: number): CffGlyph & { id: number } };
+      for (const character of text) {
+        const glyph = this.session.enter(() => font.glyphForCodePoint(character.codePointAt(0)!));
+        if (glyph.id !== 0) this.session.enter(() => glyph.path);
+      }
+      assertGlyphs.call(this, face, text);
+    });
+    const kept = vi.spyOn(now.outlines, 'set');
+    const check = (text: string): void => checker.check({ type: 'paragraph', content: [text] }, { style: { font: 'Small', size: 10 }, lang: 'zh' });
+    // A check that passes, and one refused for a character after the outlines of the others were kept.
+    for (const [text, refused] of [
+      [all(3), undefined],
+      [all(3) + String.fromCodePoint(0x3400), 'MISSING_GLYPH'],
+    ] as const) {
+      // Twice: the second time, the glyph objects are made already, and what the outlines were counted for is given back.
+      let programs: number | undefined;
+      for (let round = 0; round < 2; round += 1) {
+        kept.mockClear();
+        let error: unknown;
+        try {
+          check(text);
+        } catch (caught) {
+          error = caught;
+        }
+        expect((error as { code?: string } | undefined)?.code, text).toBe(refused);
+        // It kept outlines while it ran, and none after.
+        expect(kept.mock.calls.length, text).toBeGreaterThanOrEqual(3);
+        expect(now.outlines.size, text).toBe(0);
+        expect(now.outlineBytes, text).toBe(0);
+        expect(now.keepsOutlines, text).toBe(false);
+        expect(now.programs, text).toBe(programs ?? now.programs);
+        programs = now.programs;
+      }
+    }
+  });
+});
+
 describe('a document near the memory the fonts may take', () => {
   it('draws where only the outlines kept would take it over, by letting them go first', { timeout: 60_000 }, async () => {
     // 500 glyphs of 102 path commands, whose outlines are kept (15,300,000 bytes counted), then one glyph of 720,002:
