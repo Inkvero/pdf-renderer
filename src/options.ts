@@ -61,6 +61,8 @@ export interface OptionsSnapshot {
   rememberText: boolean;
   /** Whether the render may use and add to the pictures kept across renders; `false` unless set. */
   rememberPictures: boolean;
+  /** The most pixels per inch a PNG picture is embedded with, a whole number from 72 to 1,200; `undefined` unless set. */
+  maxImageResolution: number | undefined;
   /** The bytes of all fonts and assets, counted against `limits.maxInputBytes`. */
   inputBytes: number;
 }
@@ -89,7 +91,7 @@ const isPlain = (value: unknown): value is Record<string, unknown> => {
 };
 
 /** The fields of the options; any other key is refused, so that a misspelt one cannot drop a bound. */
-const OPTION_KEYS = ['fonts', 'fallbackFonts', 'assets', 'signal', 'timeoutMs', 'limits', 'rememberFonts', 'rememberText', 'rememberPictures'];
+const OPTION_KEYS = ['fonts', 'fallbackFonts', 'assets', 'signal', 'timeoutMs', 'limits', 'rememberFonts', 'rememberText', 'rememberPictures', 'maxImageResolution'];
 
 const tooMany = (limit: 'maxFonts' | 'maxAssets', value: number): RenderError =>
   new RenderError('LIMIT_EXCEEDED', `more than ${value} ${limit === 'maxFonts' ? 'fonts' : 'assets'}`, { limit, value });
@@ -346,11 +348,24 @@ function readSwitch(o: Record<string, unknown>, key: 'rememberFonts' | 'remember
   return value ?? fallback;
 }
 
+/** The fewest and the most pixels per inch `maxImageResolution` may ask for. */
+const MIN_RESOLUTION = 72;
+const MAX_RESOLUTION = 1200;
+
+/** `maxImageResolution`: absent, or a whole number from `MIN_RESOLUTION` to `MAX_RESOLUTION`. */
+function readResolution(value: unknown): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < MIN_RESOLUTION || value > MAX_RESOLUTION) {
+    throw invalid('options.maxImageResolution', `must be a whole number from ${MIN_RESOLUTION} to ${MAX_RESOLUTION}`);
+  }
+  return value;
+}
+
 /**
- * Refuses keys other than the nine options, then reads the options once, in this order: the signal (an aborted one stops here with `ABORTED`), the time
- * limit, the limits, then the fonts, the fallback font families, the assets, `rememberFonts`, `rememberText` and `rememberPictures`, the counts of the
- * fonts and assets bounded before any entry is read and their bytes counted against `maxInputBytes` before they are copied. Nothing after this reads the
- * caller's objects again, except `signal.aborted`. Whatever cannot be read is `DOCUMENT_INVALID` with the
+ * Refuses keys other than the ten options, then reads the options once, in this order: the signal (an aborted one stops here with `ABORTED`), the time
+ * limit, the limits, then the fonts, the fallback font families, the assets, `rememberFonts`, `rememberText`, `rememberPictures` and
+ * `maxImageResolution`, the counts of the fonts and assets bounded before any entry is read and their bytes counted against `maxInputBytes` before they
+ * are copied. Nothing after this reads the caller's objects again, except `signal.aborted`. Whatever cannot be read is `DOCUMENT_INVALID` with the
  * path of the field.
  */
 export function readOptions(options: unknown): OptionsSnapshot {
@@ -371,7 +386,8 @@ export function readOptions(options: unknown): OptionsSnapshot {
   const rememberFonts = readSwitch(o, 'rememberFonts', true);
   const rememberText = readSwitch(o, 'rememberText', false);
   const rememberPictures = readSwitch(o, 'rememberPictures', false);
-  return { signal, timeoutMs, limits, fonts, fallbackFonts, assets, rememberFonts, rememberText, rememberPictures, inputBytes: budget.used };
+  const maxImageResolution = readResolution(read('options.maxImageResolution', () => o.maxImageResolution));
+  return { signal, timeoutMs, limits, fonts, fallbackFonts, assets, rememberFonts, rememberText, rememberPictures, maxImageResolution, inputBytes: budget.used };
 }
 
 /** What `checkAsset` takes from its caller: the bytes, copied, and its three options. */
@@ -417,21 +433,24 @@ export function readCheckOptions(data: unknown, options: unknown): CheckSnapshot
   return { data: copy, signal, timeoutMs, maxImagePixels };
 }
 
-/** What `createTextChecker` takes from its caller: the options of a render, without assets and the memories it has no use for. */
-export type CheckerSnapshot = Omit<OptionsSnapshot, 'assets' | 'rememberText' | 'rememberPictures'>;
+/** What `createTextChecker` takes from its caller: the options of a render, without assets and the options about texts and pictures it has no use for. */
+export type CheckerSnapshot = Omit<OptionsSnapshot, 'assets' | 'rememberText' | 'rememberPictures' | 'maxImageResolution'>;
+
+/** The options of a render that `createTextChecker` refuses: a checker shapes no text and reads no picture. */
+const NOT_FOR_CHECKER = ['assets', 'rememberText', 'rememberPictures', 'maxImageResolution'];
 
 /**
- * The fields of the options of `createTextChecker`: those of a render but `assets`, and `rememberText` and
- * `rememberPictures`, since a checker shapes no text and reads no picture.
+ * The fields of the options of `createTextChecker`: those of a render but `assets`, `rememberText`, `rememberPictures`
+ * and `maxImageResolution`, since a checker shapes no text and reads no picture.
  */
-const CHECKER_OPTION_KEYS = OPTION_KEYS.filter((key) => key !== 'assets' && key !== 'rememberText' && key !== 'rememberPictures');
+const CHECKER_OPTION_KEYS = OPTION_KEYS.filter((key) => !NOT_FOR_CHECKER.includes(key));
 
 /**
  * Reads the options of `createTextChecker` once, with the readers of `readOptions` and in its order: keys other than
- * its six options are refused (`assets`, `rememberText` and `rememberPictures` too), then the signal (an aborted one
- * stops here with `ABORTED`), the time limit, the limits, the fonts, the fallback font families and `rememberFonts`,
- * the font bytes counted against `maxInputBytes` before they are copied. Whatever cannot be read is
- * `DOCUMENT_INVALID` with the path of the field.
+ * its six options are refused (`assets`, `rememberText`, `rememberPictures` and `maxImageResolution` too), then the
+ * signal (an aborted one stops here with `ABORTED`), the time limit, the limits, the fonts, the fallback font
+ * families and `rememberFonts`, the font bytes counted against `maxInputBytes` before they are copied. Whatever
+ * cannot be read is `DOCUMENT_INVALID` with the path of the field.
  */
 export function readCheckerOptions(options: unknown): CheckerSnapshot {
   const ok = read('options', () => isPlain(options));

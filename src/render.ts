@@ -14,10 +14,12 @@ import { readInput } from './input.ts';
 import { DEFAULT_LIMITS, readOptions } from './options.ts';
 import type { AssetInput } from './options.ts';
 import { createLayoutContext } from './layout/blocks.ts';
-import type { ResolvedAssets } from './layout/items.ts';
+import type { Item, LaidOut, ResolvedAssets } from './layout/items.ts';
 import { paginateSteps } from './layout/paginate.ts';
+import { Damaged } from './png-convert.ts';
+import { partsOf, reducePng, reducedSize } from './png-reduce.ts';
 import { checkPixels, readPng } from './png.ts';
-import { PictureSession } from './picture-memory.ts';
+import { PictureSession, reducedKey } from './picture-memory.ts';
 import { readSvg } from './svg.ts';
 import { checkTree } from './validate.ts';
 import { renderer } from './version.ts';
@@ -136,9 +138,21 @@ export interface RenderOptions {
    * The memory holds the pixels of earlier documents' pictures: at most 8 files and 32,000,000 bytes (a picture that
    * would take more than 16,000,000 bytes is not kept), the one used longest ago dropped first, until `clearMemory`
    * empties it. A file is kept once a render has read and embedded it whole; a render stopped half way keeps nothing
-   * of it. `createTextChecker` refuses it, as it refuses `assets`: a checker reads no picture.
+   * of it. With `maxImageResolution`, a file the render reduces is kept as its reduction, found by the file and the
+   * size it was reduced to. `createTextChecker` refuses it, as it refuses `assets`: a checker reads no picture.
    */
   rememberPictures?: boolean;
+  /**
+   * The most pixels per inch a PNG picture is embedded with: a whole number from 72 to 1,200, for example
+   * `maxImageResolution: 300`; anything else is `DOCUMENT_INVALID`. Default: none, every PNG is embedded with all its
+   * pixels, as without the option. With it, a PNG file drawn narrower than its pixels need at that resolution is
+   * embedded with fewer pixels: as wide as its widest drawing needs (`ceil(width in points × resolution / 72)`) and as
+   * high in proportion, each pixel the exact area average of the pixels under it. One copy serves every drawing of the
+   * file, so a narrower drawing prints at a higher resolution. The drawn size does not change, the limits count the
+   * pixels of the file as given, and a reduction that would not make the file smaller is not made. SVG drawings are
+   * not affected. `createTextChecker` refuses it, as it refuses `assets`: a checker reads no picture.
+   */
+  maxImageResolution?: number;
 }
 
 export interface RenderResult {
@@ -211,6 +225,70 @@ export async function resolveAssets(
   return resolved;
 }
 
+/**
+ * The file to embed `data` reduced to `size`: taken from the picture memory when an earlier render kept that
+ * reduction, otherwise made now, with `guard` checked on every row. `undefined` when the file stays as given: its
+ * reduction is not smaller than it, or its image data does not fit its header, which only a palette file embedded as
+ * given can do (an index beyond its palette, which the writer draws as before). A reduction made now is kept, with
+ * `pictures`, once the writer has embedded it.
+ */
+async function reducedFile(data: Uint8Array, size: { width: number; height: number }, guard: Guard, pictures?: PictureSession): Promise<Uint8Array | undefined> {
+  guard.checkpoint();
+  const file = pictures?.keyOf(data);
+  const key = file === undefined ? undefined : reducedKey(file, size);
+  const kept = key === undefined ? undefined : pictures!.find(key);
+  if (kept) return kept.data;
+  let reduced: Uint8Array;
+  try {
+    reduced = await reducePng(partsOf(data, guard.checkpoint), size, guard.checkpoint, () => guard.pause());
+  } catch (error) {
+    if (error instanceof Damaged) return undefined;
+    throw error;
+  }
+  if (reduced.length >= data.length) return undefined;
+  if (key !== undefined) pictures!.read(key, { ...size, data: reduced });
+  return reduced;
+}
+
+/**
+ * Embeds each PNG file with no more pixels than its widest drawing needs at `resolution` pixels per inch. The layout
+ * draws a PNG only as an item of its own on a page (the bands, table cells, placed blocks and the rest all end up
+ * there, and SVG groups hold only shapes), so the items of the pages are every drawing. A file is known by its bytes:
+ * `resolveAssets` gives every name of the same bytes one array, the file to embed, which all their items share. A
+ * file drawn narrower than its pixels need is reduced to the size `reducedSize` gives for its widest drawing (see
+ * `reducedFile`), and every item of the file then draws that one file, in the box it was laid out in; the others stay
+ * as they are. Files are reduced one after the other, with a turn of the event loop between them.
+ */
+async function reducePictures(laidOut: LaidOut, assets: ResolvedAssets, resolution: number, guard: Guard, pictures?: PictureSession): Promise<LaidOut> {
+  /** The size in pixels of each file to embed. */
+  const sizes = new Map<Uint8Array, { width: number; height: number }>();
+  for (const asset of Object.values(assets)) if (asset.type === 'png') sizes.set(asset.data, asset);
+  /** The width of the widest drawing of each file, in points, in the order the files are first drawn. */
+  const widest = new Map<Uint8Array, number>();
+  for (const page of laidOut.pages) {
+    guard.checkpoint();
+    for (const item of page.items) if (item.kind === 'png') widest.set(item.data, Math.max(widest.get(item.data) ?? 0, item.width));
+  }
+  const reduced = new Map<Uint8Array, Uint8Array>();
+  for (const [data, drawn] of widest) {
+    const source = sizes.get(data)!;
+    const size = reducedSize(source.width, source.height, drawn, resolution);
+    if (size.width < source.width) {
+      const file = await reducedFile(data, size, guard, pictures);
+      if (file) reduced.set(data, file);
+    }
+    const pause = guard.pause();
+    if (pause) await pause;
+  }
+  if (reduced.size === 0) return laidOut;
+  const replace = (item: Item): Item => {
+    if (item.kind !== 'png') return item;
+    const file = reduced.get(item.data);
+    return file ? { ...item, data: file } : item;
+  };
+  return { ...laidOut, pages: laidOut.pages.map((page) => ({ ...page, items: page.items.map(replace) })) };
+}
+
 /** The message of every `INTERNAL` error. */
 const INTERNAL_MESSAGE = 'internal error in the renderer or a dependency';
 
@@ -271,7 +349,8 @@ export async function render(document: DocumentNode, options: RenderOptions): Pr
 async function renderDocument(document: unknown, options: RenderOptions, held: FontBook[]): Promise<RenderResult> {
   const started = performance.now();
   // The caller's objects are read here, once; everything after works on this copy (except `signal.aborted`).
-  const { signal, timeoutMs, limits, fonts, fallbackFonts, assets: assetInput, rememberFonts, rememberText, rememberPictures, inputBytes } = readOptions(options);
+  const { signal, timeoutMs, limits, fonts, fallbackFonts, assets: assetInput, rememberFonts, rememberText, rememberPictures, maxImageResolution, inputBytes } =
+    readOptions(options);
   const guard = createGuard({ signal, timeoutMs, started });
 
   // The size check bounds everything after it, so it runs before the tree is validated or anything is read.
@@ -295,7 +374,7 @@ async function renderDocument(document: unknown, options: RenderOptions, held: F
       });
       held.push(book);
       assets ??= await resolveAssets(assetInput, guard, limits, pictures);
-      return await writeDocument(doc, book, assets, guard, limits, pictures);
+      return await writeDocument(doc, book, assets, guard, limits, pictures, maxImageResolution);
     } catch (error) {
       // A font that other renders use is counted with what they read of it. Whether this document passes a bound by
       // itself is found on fonts read for it alone, so that the answer is the same whatever was rendered before.
@@ -320,6 +399,7 @@ async function writeDocument(
   guard: ReturnType<typeof createGuard>,
   limits: ReturnType<typeof readOptions>['limits'],
   pictures: PictureSession | undefined,
+  maxImageResolution: number | undefined,
 ): Promise<RenderResult> {
   // Glyphs are checked as text is laid out, on exactly the text that is drawn.
   const ctx = createLayoutContext(doc, book, {
@@ -327,7 +407,9 @@ async function writeDocument(
     checkpoint: guard.checkpoint,
     limits: { maxItems: limits.maxItems, maxPathSegments: limits.maxPathSegments },
   });
-  const laidOut = await drive(paginateSteps(doc, ctx, { maxPages: limits.maxPages }), guard);
+  const paginated = await drive(paginateSteps(doc, ctx, { maxPages: limits.maxPages }), guard);
+  // Only with the option: without it, every PNG is embedded as `resolveAssets` gave it.
+  const laidOut = maxImageResolution === undefined ? paginated : await reducePictures(paginated, assets, maxImageResolution, guard, pictures);
   const writer = new PdfkitWriter({
     maxGradientStops: limits.maxGradientStops,
     maxGradients: limits.maxGradients,

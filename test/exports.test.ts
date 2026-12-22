@@ -104,8 +104,10 @@ describe('the public entry', () => {
     expect(dts).toContain('declare function clearMemory(options?: {\n  fonts?: boolean;\n}): void;');
     const options = /interface RenderOptions \{([\s\S]*?)\n\}/.exec(dts)?.[1] ?? '';
     const fields = [...options.matchAll(/^ {2}(\w+)\??: /gm)].map((m) => m[1]);
-    expect(fields).toEqual(['fonts', 'fallbackFonts', 'assets', 'signal', 'timeoutMs', 'limits', 'rememberFonts', 'rememberText', 'rememberPictures']);
-    expect(dts).toContain('declare function createTextChecker(options: Omit<RenderOptions, "assets" | "rememberText" | "rememberPictures">): Promise<TextChecker>;');
+    expect(fields).toEqual(['fonts', 'fallbackFonts', 'assets', 'signal', 'timeoutMs', 'limits', 'rememberFonts', 'rememberText', 'rememberPictures', 'maxImageResolution']);
+    expect(dts).toContain(
+      'declare function createTextChecker(options: Omit<RenderOptions, "assets" | "rememberText" | "rememberPictures" | "maxImageResolution">): Promise<TextChecker>;',
+    );
   });
 
   it('publishes fontLookups with its answer', () => {
