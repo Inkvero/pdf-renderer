@@ -66,6 +66,17 @@ export interface Fragment {
    */
   split?: (room: number, force: boolean) => SplitFragment | undefined;
   /**
+   * Set on a body row of a table with `splitRows`, except on the last rows `keepLastRows` keeps together: when the row
+   * does not fit the rest of the page, it is cut there, also where it is kept with what stands before it (the header
+   * rows, a heading, a group kept with the next block). The piece that stays keeps those from standing alone at the
+   * end of the page, so moving them with the row would only leave the rest of the page empty. This holds where they
+   * could move, that is where something stands before them on the page; where they start it, the row is laid out as
+   * any kept fragment there (ordinary spacers among them are dropped first, so it may fit whole). Where no cut leaves
+   * what every cell must keep, the row moves with them as any kept fragment does. The last rows kept together move
+   * with the row before them first, so that they stay on one page.
+   */
+  cutWhereItStands?: true;
+  /**
    * The height the fragment needs on its page from its top, when that is more than its own height: the side of a
    * beside block, drawn by the content's first fragment, which the content runs beside. What follows the fragment is
    * still placed below its own height.

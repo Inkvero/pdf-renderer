@@ -831,15 +831,13 @@ const CUT_START = expect.stringMatching(/cut where it starts/);
 const CUT_FIRST = expect.stringMatching(/first fragment is cut/);
 const UNSPEC = { page: 'unspecified', y: 'unspecified' };
 
-describe('beside model: a kept row moves with what it is kept with whenever anything stands before them', () => {
-  it('header row and a long row low on a page: the two move, and the row is cut below the header there', () => {
+describe('beside model: a kept row is cut where it stands when its first piece fits there', () => {
+  it('header row and a long row low on a page: the row is cut below the header where they stand', () => {
     // Content [5 lines, header 12, row 200 (first piece 30)], side 24, block at the page top.
     // Lines 0..60 (the side fits: 0 + 24 <= 132), header 60..72. The row at 72: 72 + 200 = 272 > 132.
-    // Kept with the header, and the lines stand before them on the page: the two move to page 1, even
-    // though the run (12 + 200 = 212 > 132) does not fit whole there (the docs: "moves with them to the
-    // next page whenever anything stands before them on the page, even when the row is taller than a page
-    // and moving cannot help"). Page 1: header 0..12, the row at 12; the run starts its page, so nothing
-    // can move: the row is cut below the header (12 + 30 <= 132). What follows its first piece is open.
+    // It is kept with the header, and its first piece fits below it (72 + 30 = 102 <= 132): the row is cut
+    // where it stands (the docs: "A row kept with the header rows ... is cut where it stands, below them,
+    // whenever the cut leaves what every row must keep"). What follows its first piece is open.
     const model = besideModel({
       content: [line(5), header(), row(200, 30)],
       sideHeight: 24,
@@ -851,19 +849,17 @@ describe('beside model: a kept row moves with what it is kept with whenever anyt
       side: { page: 0, y: 0 },
       content: [
         { page: 0, y: 0 },
-        { page: 1, y: 0 },
-        { page: 1, y: 12 },
+        { page: 0, y: 60 },
+        { page: 0, y: 72 },
       ],
       after: UNSPEC,
       open: [CUT_START],
     });
   });
 
-  it('header row and a row that fits whole on the next page: the two move, the row is not cut', () => {
-    // As above with a row of 100: at 72, 72 + 100 = 172 > 132, and its first piece would fit (72 + 30 =
-    // 102). Kept with the header, and the lines stand before them: header and row go to page 1, where
-    // the row fits whole: header 0..12, row 12..112. The side stays with the lines on page 0. After: the
-    // content ends on a later page, so page 1, y 112.
+  it('header row and a row that would fit whole on the next page: it is cut where it stands too', () => {
+    // As above with a row of 100: at 72, 72 + 100 = 172 > 132, and its first piece fits (72 + 30 = 102 <=
+    // 132): cut there, as any row that does not fit the rest of the page.
     const model = besideModel({
       content: [line(5), header(), row(100, 30)],
       sideHeight: 24,
@@ -875,19 +871,20 @@ describe('beside model: a kept row moves with what it is kept with whenever anyt
       side: { page: 0, y: 0 },
       content: [
         { page: 0, y: 0 },
-        { page: 1, y: 0 },
-        { page: 1, y: 12 },
+        { page: 0, y: 60 },
+        { page: 0, y: 72 },
       ],
-      after: { page: 1, y: 112 },
-      open: [],
+      after: UNSPEC,
+      open: [CUT_START],
     });
   });
 
   it('header row and a long row whose first piece does not fit: both move, the row is cut on the next page', () => {
     // Content [9 lines, header, row 200 (first piece 30)], side 24. Lines 0..108, header 108..120, the
-    // row at 120. Kept with the header, and the lines stand before them: both move. Page 1: header
-    // 0..12, the row at 12: 12 + 200 > 132; the run now starts its page, so it cannot move; first piece
-    // 12 + 30 = 42 <= 132: the row starts at 12 and is cut.
+    // row at 120: its first piece does not fit (120 + 30 = 150 > 132), so the row does not start here and
+    // the run moves (the docs: "Where no such cut fits there, the row moves with them to the next page and
+    // is cut below them there"). Page 1: header 0..12, the row at 12: 12 + 200 > 132; the run now starts
+    // its page; first piece 12 + 30 = 42 <= 132: the row starts at 12 and is cut.
     const model = besideModel({
       content: [line(9), header(), row(200, 30)],
       sideHeight: 24,
@@ -907,11 +904,10 @@ describe('beside model: a kept row moves with what it is kept with whenever anyt
     });
   });
 
-  it('header row and a long row at the top of the page: nothing can move, the row is cut below the header', () => {
+  it('header row and a long row at the top of the page: the row is cut below the header', () => {
     // Block at the page top, content [header, row 200 (first piece 30)], side 24. Header 0..12 with the
-    // side at 0, the row at 12: 12 + 200 > 132. The run starts the page, so nothing can move (the docs:
-    // "it is cut below what it is kept with only where nothing can move, that is where they start the
-    // page"): first piece 12 + 30 <= 132, the row starts at 12 and is cut.
+    // side at 0, the row at 12: 12 + 200 > 132. First piece 12 + 30 <= 132: the row starts at 12 and is
+    // cut.
     const model = besideModel({
       content: [header(), row(200, 30)],
       sideHeight: 24,
@@ -930,13 +926,36 @@ describe('beside model: a kept row moves with what it is kept with whenever anyt
     });
   });
 
+  it('the header row as the first fragment, with something before the block: the block starts where it stands', () => {
+    // startY 60, content [header, row 200 (first piece 30)], side 24. The header carries the side: 60 +
+    // max(12, 24) = 84 <= 132, header 60..72. The row at 72 does not fit whole; it is kept with the header,
+    // and its first piece fits (72 + 30 = 102 <= 132): it is cut there, and the side stays with the header
+    // (beside: "also when the row is kept with what stands before it in the content ..., as in the body").
+    const model = besideModel({
+      content: [header(), row(200, 30)],
+      sideHeight: 24,
+      bodyHeight: BODY,
+      startY: 60,
+    });
+    expect(model).toEqual({
+      form: 'flow',
+      side: { page: 0, y: 60 },
+      content: [
+        { page: 0, y: 60 },
+        { page: 0, y: 72 },
+      ],
+      after: UNSPEC,
+      open: [CUT_START],
+    });
+  });
+
   it('the header row as the first fragment, with something before the block: the side moves with the header', () => {
     // startY 96, content [header, row 200 (first piece 30)], side 24. The header carries the side: 96 +
-    // max(12, 24) = 120 <= 132, header 96..108. The row at 108 does not fit whole; it is kept with the
-    // header and something stands before the block on the page, so the block moves (beside: "then the
-    // block moves to the next page whenever anything stands before it on the page"); the side goes with
-    // its fragment. Page 1: header 0..12 with the side at 0, the row at 12: cannot move, first piece
-    // 12 + 30 <= 132: cut there.
+    // max(12, 24) = 120 <= 132, header 96..108. The row at 108 does not fit whole, and its first piece does
+    // not fit either (108 + 30 = 138 > 132): the row does not start here, and something stands before the
+    // block on the page, so the block moves (beside: "where its rules allow no cut there, the row moves to
+    // the next page with what it is kept with, and the side with them when they start the content").
+    // Page 1: header 0..12 with the side at 0, the row at 12: first piece 12 + 30 <= 132: cut there.
     const model = besideModel({
       content: [header(), row(200, 30)],
       sideHeight: 24,
@@ -956,12 +975,11 @@ describe('beside model: a kept row moves with what it is kept with whenever anyt
   });
 });
 
-describe('beside model: a row kept with a heading moves with it whenever anything stands before them', () => {
-  it('heading and a long row whose first piece fits below the heading: the two move, the row is cut there', () => {
+describe('beside model: a row kept with a heading is cut where it stands when its first piece fits there', () => {
+  it('heading and a long row whose first piece fits below the heading: the row is cut there', () => {
     // Content [5 lines, heading (12, keepWithNext, spaceAfter 6), row 200 (first piece 36)], side 24.
-    // Lines 0..60, heading 60..72, the row at 72 + 6 = 78: 78 + 200 > 132. Its first piece would fit
-    // (78 + 36 = 114), but it is kept with the heading and the lines stand before them: the two move.
-    // Page 1: heading 0..12, the row at 18; the run starts its page: cut there (18 + 36 <= 132).
+    // Lines 0..60, heading 60..72, the row at 72 + 6 = 78: 78 + 200 > 132. Its first piece fits (78 + 36 =
+    // 114 <= 132): it is cut there, below the heading.
     const model = besideModel({
       content: [line(5), line(1, { keepWithNext: true, spaceAfter: 6 }), row(200, 36)],
       sideHeight: 24,
@@ -973,18 +991,17 @@ describe('beside model: a row kept with a heading moves with it whenever anythin
       side: { page: 0, y: 0 },
       content: [
         { page: 0, y: 0 },
-        { page: 1, y: 0 },
-        { page: 1, y: 18 },
+        { page: 0, y: 60 },
+        { page: 0, y: 78 },
       ],
       after: UNSPEC,
       open: [CUT_START],
     });
   });
 
-  it('heading and a row that fits whole on the next page: the two move, the row is not cut', () => {
+  it('heading and a row that would fit whole on the next page: it is cut below the heading too', () => {
     // As above with a row of 100 (first piece 30) and no space after the heading: heading 60..72, the row
-    // at 72: 72 + 100 = 172 > 132. Kept with the heading, with the lines before them: page 1, heading
-    // 0..12, the row whole 12..112. After: page 1, y 112.
+    // at 72: 72 + 100 = 172 > 132; first piece 72 + 30 = 102 <= 132: cut there.
     const model = besideModel({
       content: [line(5), line(1, { keepWithNext: true }), row(100, 30)],
       sideHeight: 24,
@@ -996,18 +1013,18 @@ describe('beside model: a row kept with a heading moves with it whenever anythin
       side: { page: 0, y: 0 },
       content: [
         { page: 0, y: 0 },
-        { page: 1, y: 0 },
-        { page: 1, y: 12 },
+        { page: 0, y: 60 },
+        { page: 0, y: 72 },
       ],
-      after: { page: 1, y: 112 },
-      open: [],
+      after: UNSPEC,
+      open: [CUT_START],
     });
   });
 
   it('heading and a long row whose first piece does not fit: the heading moves with the row', () => {
     // Content [8 lines, heading (keepWithNext, spaceAfter 6), row 200 (first piece 36)], side 24.
-    // Lines 0..96, heading 96..108, the row at 114 does not fit whole; kept with the heading, with the
-    // lines before them: the two move. Page 1: heading 0..12, the row at 18: 18 + 36 = 54 <= 132: cut there.
+    // Lines 0..96, heading 96..108, the row at 114 does not fit whole, nor does its first piece (114 + 36 =
+    // 150 > 132): the two move. Page 1: heading 0..12, the row at 18: 18 + 36 = 54 <= 132: cut there.
     const model = besideModel({
       content: [line(8), line(1, { keepWithNext: true, spaceAfter: 6 }), row(200, 36)],
       sideHeight: 24,
@@ -1027,10 +1044,34 @@ describe('beside model: a row kept with a heading moves with it whenever anythin
     });
   });
 
-  it('a heading passes over a spacer: heading, spacer and row move together', () => {
+  it('a heading passes over a spacer: the row is cut below heading and spacer where they stand', () => {
+    // Content [5 lines, heading (keepWithNext), spacer(6), row 200 (first piece 36)], side 24. Lines
+    // 0..60, heading 60..72, the spacer 72..78, the row at 78: first piece 78 + 36 = 114 <= 132: cut there.
+    const model = besideModel({
+      content: [line(5), line(1, { keepWithNext: true }), spacer(6), row(200, 36)],
+      sideHeight: 24,
+      bodyHeight: BODY,
+      startY: 0,
+    });
+    expect(model).toEqual({
+      form: 'flow',
+      side: { page: 0, y: 0 },
+      content: [
+        { page: 0, y: 0 },
+        { page: 0, y: 60 },
+        { page: 0, y: 72 },
+        { page: 0, y: 78 },
+      ],
+      after: UNSPEC,
+      open: [CUT_START],
+    });
+  });
+
+  it('a heading passes over a spacer: heading, spacer and row move together when no first piece fits', () => {
     // Content [8 lines, heading (keepWithNext), spacer(6), row 200 (first piece 36)], side 24. Lines
-    // 0..96, heading 96..108, the spacer 108..114 (it fits), the row at 114 does not fit whole. The run
-    // heading + spacer + row moves: page 1, heading 0..12, spacer 12..18, row at 18 (18 + 36 <= 132).
+    // 0..96, heading 96..108, the spacer 108..114 (it fits), the row at 114: first piece 114 + 36 = 150 >
+    // 132. The run heading + spacer + row moves: page 1, heading 0..12, spacer 12..18, row at 18 (18 + 36
+    // <= 132).
     const model = besideModel({
       content: [line(8), line(1, { keepWithNext: true }), spacer(6), row(200, 36)],
       sideHeight: 24,
@@ -1051,11 +1092,11 @@ describe('beside model: a row kept with a heading moves with it whenever anythin
     });
   });
 
-  it('a kept row without a known first piece moves too, and is cut where its run starts the page', () => {
+  it('a kept row without a known first piece is taken to allow no cut where it stands: it moves', () => {
     // Content [5 lines, heading (keepWithNext), a row of 200 that may be cut, first piece not given],
     // side 24. Heading 60..72, the row at 72 does not fit whole; kept with the heading, with the lines
-    // before them: the two move. Page 1: heading 0..12; the row at 12 cannot move and is cut, where is
-    // not in the input: it and what follows are open.
+    // before them, and no cut known: the two move. Page 1: heading 0..12; the row at 12 cannot move and is
+    // cut, where is not in the input: it and what follows are open.
     const model = besideModel({
       content: [line(5), line(1, { keepWithNext: true }), { height: 200, splittable: true }],
       sideHeight: 24,

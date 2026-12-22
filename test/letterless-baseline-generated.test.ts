@@ -60,7 +60,7 @@ const EXCLUDED = new Set<number>([31, 178, 242, 247, 371, 508, 537, 587, 664, 71
 /**
  * The outcomes of 0.9.0 for each batch of `RUN` generated documents without a space after a fallback character, hashes
  * and errors joined; but for lines with a character from a fallback font, placed by the metrics of the font of their text,
- * and for a space at the end of each line that a newline ends.
+ * for a space at the end of each line that a newline ends, and for a row of a table with `splitRows` kept with what stands before it, which is cut where it stands when it does not fit the rest of the page.
  */
 const PINNED: string[] = [
   'a59f6c7c3cb233de324fd86165ecf7f4c44d867bd5595040459967879790e09d',
@@ -68,12 +68,12 @@ const PINNED: string[] = [
   '78a7eccf7821619745267c6925a9a01e71220def09377853bc4f4cbbd8115c19',
   '5263e9e28f31bc34cf1451708257da2d345e35a956e423370e2ab51128daf688',
   '3e7c2be6db152b08ee051a9468f7110533e3e4363cb7d1c82e1c3c10e1e01807',
-  'ccc07cecce76a09894aa4962e0fa27ad45dbf6e682c9de5a3e73bddc3ff0bd8b',
+  '4fe0664a95b48fda81468a40292c83f0f7139b26d3a3ad9d483de90a00852fa7',
   'fab5f92288de05a3d632acc5d171ee1958df18d82417cafade4ec89fe3afc307',
   'a26304cf991478b86e71e7afdc5eeb6cce67fdeb243340e1ce6f5bf18ec3e5f5',
 ];
 
-/** The outcomes for the documents with a space after a character from a fallback font (`spaceAfterFallback`), as laid out once such a space takes the font of the text and such a line the metrics of that font. */
+/** The outcomes for the documents with a space after a character from a fallback font (`spaceAfterFallback`), as laid out once such a space takes the font of the text and such a line the metrics of that font, and once a row of a table with `splitRows` kept with what stands before it is cut where it stands when it does not fit the rest of the page. */
 const PINNED_SPACE: string[] = [
   'c3d5a53888827efa4a511b105088d00c99b8463ba6fac20c9819718ba4bd3fb6',
   'd10eb32ecb73b3d0054b77ee1cd29b13b03afdc2f6d453c89736dfb4b999fa74',
@@ -82,7 +82,7 @@ const PINNED_SPACE: string[] = [
   '883ec6cdb12eefabbc629481e90af3819a82c8b84445b74ef2b4410acd4bc2c7',
   '8a0c199719661597d0a1d806e223647b0574eabc545bfff5183f9633e1406385',
   'd2f4fa0d96eb104896720c1306a3706166c5704b80c4279e151d53af3a4d2954',
-  'aa6e31429ac4af093cf01417b5089fec18a8ea840223d86768d82d48fee22e02',
+  'c678cb24c5c55e184a890b722930d94e2e180f5c2dbcce725dee93685b6b4ab2',
 ];
 
 /** The text read back through the tag tree (in NFC, soft hyphens removed) of the same documents: as 0.9.0 gave it, but for

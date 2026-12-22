@@ -4,7 +4,8 @@
 // Documents without the `beside` block must come out byte for byte as before the block existed: 2,000 generated
 // documents with page breaks, keeps, `splitRows` tables with headers, grids and boxes on pages of three sizes,
 // their outcomes (the bytes, or the refusal) pinned as one digest per run of 500, and the fixture and the examples
-// pinned one by one. The digests were computed on the release before the block, with no change to the source.
+// pinned one by one. The digests were computed on the release before the block, with no change to the source, and
+// pinned again for a row of a table with `splitRows` kept with what stands before it, which is cut where it stands when it does not fit the rest of the page.
 
 import { describe, expect, it } from "vitest";
 import { loadFonts } from "../examples/files.ts";
@@ -27,10 +28,10 @@ const PINNED_EXAMPLES: string[] = [
 
 /** One digest per run of 500 generated documents. */
 const PINNED: string[] = [
-  "18449f5562efe50768a8431897685a832f72c8acecfd4886e5c51cdf50697507",
-  "899027058b8d4199d15300915c09399b867ec8f88a1b0fe0b18c33a124d2680f",
-  "95e385bb481b5bdd41e1929c48c99284093d95aafdb8001f8d0cacaed913688e",
-  "3f4f41c6901d3bf47067c6791d608ea26e96fdc1cd30350aac8644f21e9641fb",
+  "d7e1b1bece09e6bc3416f4e4a43fbdb9f062d83dcd26ba77fd55b01fec1d18c7",
+  "4e01aebedde6cab48e0323fcbc605155330934163f030ab3dc338678fc4df966",
+  "892d6c95ec27fa78e4efa27035efa69603b85b7fbadd2c9c73c7ec44a02394d3",
+  "c52b6e1aafce1bf817a8948a21361fa9ae40ae769c77661ed5c581971a29e9eb",
 ];
 
 describe("documents without beside, generated", () => {

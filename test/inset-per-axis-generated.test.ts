@@ -6,7 +6,8 @@
 // grids, page breaks, pages of several sizes):
 //
 // (a) the bytes of 0.8.0, or its error, but for a piece without letters shaped with the script of the text
-//     around it; pinned as one digest per run of 500 documents, and the fixture and the examples pinned one by one;
+//     around it and for a row of a table with `splitRows` kept with what stands before it, which is cut where it stands when it does not fit the rest of the page;
+//     pinned as one digest per run of 500 documents, and the fixture and the examples pinned one by one;
 // (b) with every `inset: n` written as `inset: { x: n, y: n }`: the bytes of (a).
 
 import { createHash } from 'node:crypto';
@@ -177,12 +178,12 @@ const outcomes = new Map<number, string>();
 
 /** The outcomes for each run of `RUN` generated documents, hashes and errors joined (see (a)). */
 const PINNED = [
-  '3cff1274a5b6bb073265632b1cac2191f3d12a04f2a75badd838f7fd2cf485e9',
+  '8cb39a6fce53a556eb227c5d11e6f69575949d8744b880e99fa3100b59b8adf2',
   '0a76164c589646abeb0bc1122f470920de9d1be4cbd48d17a7844b64b634d692',
   '99067796d3e0f15cf7554e8f66f49d7e0a0adf75ca0d1393216d11902b56211c',
-  '2d8a92d13e20fec8546e3d6828ad1e8b73bde25520cd041211a5961a94df958d',
+  '5835c063e39a1163a56236858a0b81c409bca599d9eae0d260826687b39c55ed',
   '9431753e5421adf255816bc8d15dc5f0ffcd0f29bff3fdb0efbf8fac90e5620e',
-  '17b981f503159db5203326c0f6a30ef068b2f22441226bac69122b9eb56b6c5d',
+  '35b9631097a50a5f7015f67f5960bab617ea5e8bd5c6fc606376156af9cfc81a',
 ];
 
 describe('number insets, generated', () => {
