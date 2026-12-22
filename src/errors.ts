@@ -46,7 +46,10 @@ export class RenderError extends Error {
   /**
    * Extra context, for example `{ path: 'content[3].rows[0]' }` or `{ asset: 'logo', reason: '...' }`. An SVG
    * refused for a filter, live text or a blend mode also has `feature` (see `RefusedFeature`); a character
-   * refused by rule has `char`, `reason` and its place, `font` or `path` (see `CharacterRefusal`).
+   * refused by rule has `char`, `reason` and its place, `font` or `path` (see `CharacterRefusal`). A
+   * `LIMIT_EXCEEDED` has `limit` and `value`, and `asset`, the key of an SVG asset, when `maxItems`,
+   * `maxPathSegments`, `maxGradients` or `maxGradientStops` was passed while that asset's drawing was counted:
+   * the drawing being counted then, not the asset that used the most.
    */
   readonly details: Record<string, unknown> & { feature?: RefusedFeature };
 
