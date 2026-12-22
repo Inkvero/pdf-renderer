@@ -3,13 +3,13 @@
 
 import type PDFDocument from 'pdfkit';
 import type { DocumentOptions, PDFGradient, PDFImage, PDFStructureElement } from 'pdfkit';
-import { RenderError, withStackRead } from './errors.ts';
+import { RenderError, limitDetails, withStackRead } from './errors.ts';
 import type { FontSession } from './font-reader.ts';
 import type { Face, FontBook, KeptRun, Shaping } from './fonts.ts';
 import type { Font } from 'fontkit';
 import type { Guard } from './guard.ts';
 import { sha256 } from './hash.ts';
-import { sameClip } from './layout/items.ts';
+import { drawnFrom, sameClip } from './layout/items.ts';
 import type { GroupShape, Item, LaidOut, Paint, PathShape, Shape, TagRef } from './layout/items.ts';
 import { parsePath } from './path.ts';
 import type { PathCommand } from './path.ts';
@@ -133,19 +133,22 @@ const paintOf = (doc: PDFDocument, shared: Shared, paint: Paint, transform: numb
   const key = JSON.stringify([paint, transform]);
   const known = shared.gradients.get(key);
   if (known) return known;
-  // Every gradient made writes its objects and stops into the PDF: the document's totals are limited.
+  // Every gradient made writes its objects and stops into the PDF: the document's totals are limited. A refusal
+  // names the asset of the drawing being drawn.
   const { budget } = shared;
   if (budget.gradients + 1 > budget.maxGradients) {
-    throw new RenderError('LIMIT_EXCEEDED', `the document needs more than ${budget.maxGradients} gradients`, {
-      limit: 'maxGradients',
-      value: budget.maxGradients,
-    });
+    throw new RenderError(
+      'LIMIT_EXCEEDED',
+      `the document needs more than ${budget.maxGradients} gradients`,
+      limitDetails('maxGradients', budget.maxGradients, shared.asset),
+    );
   }
   if (budget.stops + paint.stops.length > budget.maxStops) {
-    throw new RenderError('LIMIT_EXCEEDED', `the document needs more than ${budget.maxStops} gradient stops`, {
-      limit: 'maxGradientStops',
-      value: budget.maxStops,
-    });
+    throw new RenderError(
+      'LIMIT_EXCEEDED',
+      `the document needs more than ${budget.maxStops} gradient stops`,
+      limitDetails('maxGradientStops', budget.maxStops, shared.asset),
+    );
   }
   budget.gradients += 1;
   budget.stops += paint.stops.length;
@@ -169,17 +172,27 @@ const clipsOf = (item: PathItem): { commands: PathCommand[]; rule: 'nonzero' | '
 
 /**
  * Charges `n` segments of path data to the document's budget before they are written; past it,
- * `LIMIT_EXCEEDED`, with nothing of the item written.
+ * `LIMIT_EXCEEDED`, with nothing of the item written, naming the asset of the drawing being drawn.
  */
 const spend = (shared: Shared, n: number): void => {
   const { budget } = shared;
   if (budget.segments + n > budget.maxSegments) {
-    throw new RenderError('LIMIT_EXCEEDED', `the document needs more than ${budget.maxSegments} path segments`, {
-      limit: 'maxPathSegments',
-      value: budget.maxSegments,
-    });
+    throw new RenderError(
+      'LIMIT_EXCEEDED',
+      `the document needs more than ${budget.maxSegments} path segments`,
+      limitDetails('maxPathSegments', budget.maxSegments, shared.asset),
+    );
   }
   budget.segments += n;
+};
+
+/**
+ * Before one of a page's own items is drawn: when it is drawn from an SVG asset, that asset is the one a refusal of a
+ * drawing limit names (`Shared.asset`) until the caller clears it, once the item is drawn.
+ */
+const nameAsset = (shared: Shared, item: Item | Shape): void => {
+  const asset = drawnFrom(item as Item);
+  if (asset !== undefined) shared.asset = asset;
 };
 
 /** Sets the item's transform and its clip paths, which stay in force until the next restore. */
@@ -229,22 +242,27 @@ const drawPath = (doc: PDFDocument, shared: Shared, item: PathItem): void => {
  * Draws consecutive drawn paths with the same transform and clip (the shapes of one SVG drawing, clipped
  * to its view box or to a clip path of their group) with that transform and clip set once, each shape in
  * a graphics state of its own inside it. What is painted is the same as when each sets them itself.
+ * With `top`, the paths are a page's own items, each drawn in the name of its asset: two drawings placed at the
+ * same spot share a run, whose clip is charged with its first path.
  */
-const drawClipRun = (doc: PDFDocument, shared: Shared, items: PathItem[]): void => {
+const drawClipRun = (doc: PDFDocument, shared: Shared, items: PathItem[], top: boolean): void => {
   const clips = clipsOf(items[0]!);
   let commands = parsePath(items[0]!.d);
+  if (top) nameAsset(shared, items[0]!);
   spend(shared, commands.length + clips.reduce((n, clip) => n + clip.commands.length, 0));
   doc.save();
   enter(doc, items[0]!, clips);
   items.forEach((item, k) => {
     if (k > 0) {
       shared.checkpoint();
+      if (top) nameAsset(shared, item);
       commands = parsePath(item.d);
       spend(shared, commands.length);
     }
     doc.save();
     paintPath(doc, shared, item, commands);
     doc.restore();
+    if (top) shared.asset = undefined;
   });
   doc.restore();
 };
@@ -492,6 +510,11 @@ interface Shared {
   remember: boolean;
   /** See `PdfkitWriter`'s `observe`. */
   observe: ((text: string, glyphs: number[], width: number) => void) | undefined;
+  /**
+   * While one of the page's own items drawn from an SVG asset is drawn, the shapes inside it included: that asset,
+   * which a refusal of `maxPathSegments`, `maxGradients` or `maxGradientStops` names. Otherwise undefined.
+   */
+  asset: string | undefined;
   /** The transparency groups of the document. */
   transparency: Transparency;
   /** Where the calls of the fonts are made (`FontSession.enter`), if the fonts are read by a render's font book. */
@@ -594,9 +617,11 @@ const drawItem = (doc: PDFDocument, shared: Shared, item: Item | Shape): void =>
 /**
  * Draws a run of items. Consecutive plain filled rects of one colour (the modules of a QR code) are filled
  * as one path: separate fills of touching rectangles show hairline gaps when rasterised with anti-aliasing.
- * Consecutive paths with the same transform and clip are drawn with the clip set once.
+ * Consecutive paths with the same transform and clip are drawn with the clip set once. With `top`, the items are
+ * a page's own, not the shapes inside a group: each drawn from an SVG asset is drawn in its name (`Shared.asset`),
+ * the shapes inside it too.
  */
-function drawAll(doc: PDFDocument, shared: Shared, items: readonly (Item | Shape)[]): void {
+function drawAll(doc: PDFDocument, shared: Shared, items: readonly (Item | Shape)[], top = false): void {
   for (let i = 0; i < items.length; ) {
     shared.checkpoint();
     const item = items[i]!;
@@ -623,9 +648,11 @@ function drawAll(doc: PDFDocument, shared: Shared, items: readonly (Item | Shape
       doc.fill((item as { fill: string }).fill);
       doc.restore();
     } else if (j - i > 1) {
-      drawClipRun(doc, shared, items.slice(i, j) as PathItem[]);
+      drawClipRun(doc, shared, items.slice(i, j) as PathItem[], top);
     } else {
+      if (top) nameAsset(shared, item);
       draw(doc, shared, item);
+      if (top) shared.asset = undefined;
     }
     i = j;
   }
@@ -796,7 +823,7 @@ export class PdfkitWriter implements Writer {
     try {
       for (const page of laidOut.pages) {
         doc.addPage({ size: [page.width, page.height], margin: 0 });
-        const shared: Shared = { images, gradients: new Map(), budget, checkpoint, layouts, features: this.features, remember: this.reuseLayouts, observe: this.observe, transparency, session: this.session };
+        const shared: Shared = { images, gradients: new Map(), budget, checkpoint, layouts, features: this.features, remember: this.reuseLayouts, observe: this.observe, transparency, session: this.session, asset: undefined };
         for (const group of groupByRef(page.items)) {
           const ref = group[0]!;
           if (readsTyped(ref)) {
@@ -806,7 +833,7 @@ export class PdfkitWriter implements Writer {
             const span = doc.struct('Span', { actual: ref.logical.text });
             elements.get(ref.tag)!.element.add(span);
             const content = doc.markStructureContent('Span');
-            drawAll(doc, shared, group);
+            drawAll(doc, shared, group, true);
             doc.endMarkedContent();
             span.add(content);
             span.end();
@@ -817,19 +844,19 @@ export class PdfkitWriter implements Writer {
             const span = doc.struct('Span', { actual: ref.text.slice(0, -1) + SOFT_HYPHEN });
             elements.get(ref.tag)!.element.add(span);
             const content = doc.markStructureContent('Span');
-            drawAll(doc, shared, group);
+            drawAll(doc, shared, group, true);
             doc.endMarkedContent();
             span.add(content);
             span.end();
           } else if ('tag' in ref) {
             const { type, element } = elements.get(ref.tag)!;
             const content = doc.markStructureContent(type);
-            drawAll(doc, shared, group);
+            drawAll(doc, shared, group, true);
             doc.endMarkedContent();
             element.add(content);
           } else {
             doc.markContent('Artifact', { type: ARTIFACT_TYPES[ref.artifact] });
-            drawAll(doc, shared, group);
+            drawAll(doc, shared, group, true);
             doc.endMarkedContent();
           }
         }

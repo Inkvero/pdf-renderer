@@ -254,7 +254,7 @@ const countItem = (item: Item | Shape): number => {
 };
 
 /** The SVG asset a top-level path or group is drawn from; none for any other item, a PNG image included. */
-const drawnFrom = (item: Item): string | undefined => (item.kind === 'path' || item.kind === 'group' ? item.asset : undefined);
+export const drawnFrom = (item: Item): string | undefined => (item.kind === 'path' || item.kind === 'group' ? item.asset : undefined);
 
 /**
  * Charges the items of `lists`, taken in order as one sequence and counted as `countItems` counts them: each run
