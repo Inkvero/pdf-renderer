@@ -251,6 +251,37 @@ describe('the outlines a render keeps', () => {
     }
   });
 
+  it('lets the outlines go when the render is stopped after it kept some', { timeout: 60_000 }, async () => {
+    const font = manyGlyphsFont('Small', FIRST, 600, 40);
+    for (const stop of ['ABORTED', 'TIMEOUT'] as const) {
+      // Stopped at the first look at the clock after the first outline is kept.
+      const controller = new AbortController();
+      let late = false;
+      const now = performance.now.bind(performance);
+      vi.spyOn(performance, 'now').mockImplementation(() => now() + (late ? 3_600_000 : 0));
+      const hold = FontSession.prototype.hold;
+      vi.spyOn(FontSession.prototype, 'hold').mockImplementation(function (this: FontSession, bytes: number) {
+        hold.call(this, bytes);
+        if (this.outlines.size === 0) return;
+        if (stop === 'ABORTED') controller.abort();
+        else late = true;
+      });
+      const given: [number, OutlinesGiven, number][] = [];
+      counts.__fontCounts = { outlinesGiven: (counted, reason, outlines) => void given.push([counted, reason, outlines]) };
+      const more: Partial<RenderOptions> = stop === 'ABORTED' ? { signal: controller.signal } : { timeoutMs: 60_000 };
+      const error = await render(documentOf('Small', all(600)), optionsOf('Small', font, more)).catch((caught: unknown) => caught);
+      vi.restoreAllMocks();
+      delete counts.__fontCounts;
+      clearMemory();
+      expect(error, stop).toMatchObject({ code: stop });
+      // What it kept until then, let go once, at its end.
+      expect(given, stop).toHaveLength(1);
+      expect(given[0]![1], stop).toBe('end');
+      expect(given[0]![2], stop).toBeGreaterThanOrEqual(1);
+      expect(given[0]![0], stop).toBeGreaterThanOrEqual(42 * CHARGES.pathCommand);
+    }
+  });
+
   it('gives the same PDF whether its outlines are kept, pass their bound, or stay with the glyph objects', { timeout: 60_000 }, async () => {
     for (const [family, data, text] of [
       ['Small', manyGlyphsFont('Small', FIRST, 600, 40), all(600)],
