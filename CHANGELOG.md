@@ -1,5 +1,14 @@
 # @inkvero/pdf-renderer
 
+## 0.21.0
+
+### Minor Changes
+
+- fc183aa: In a table with `splitRows`, a body row that does not fit the rest of the page is now cut where it stands also when it is kept with what stands before it: the header rows, a heading, or a group with `keepWithNext`. Before, such a row moved to the next page together with them whenever anything stood before them on the page, even when the row was taller than a page, so a long description or note under a header row or a heading left the rest of the page empty and the table took a page more. Now the header rows (or the heading, or the group) and the first piece of the row stay on the page, and the row continues below the header rows on the next one. The rules for a cut are those of every other row: every cell starts on the page, widow and orphan control and a heading kept with the line after it hold inside each cell, and empty lines stay with their neighbours. Where no cut there meets them, the row moves with what it is kept with. Where they start the page, nothing changes: their ordinary spacers are dropped first, and the row is placed whole or cut below them. The last rows kept together by `keepLastRows` are laid out as before.
+  
+  Behaviour change: tables with such a row lay out differently. The page the table starts on now holds the first piece of the row instead of leaving the rest of it empty, which often saves a page, and the first line of a group kept with the table no longer stands alone at the end of that page. A row that would fit a page whole but not the rest of the current one is now cut too, as a row that is not kept is. Because such rows now fill the page they are reached on, the content after them moves up too, so a long document can take fewer pages in all. Documents without such a row keep their bytes. See `docs/document-tree.md`.
+- 7e76838: Add the render option `maxImageResolution`, in pixels per inch (a whole number from 72 to 1,200): each PNG picture is embedded with no more pixels than its widest drawing needs at that resolution, each pixel the exact area average of the pixels under it, so that a large photo or a signature from a tablet no longer makes the PDF large. One copy serves every drawing of a file, the drawn size does not change, SVG drawings are not affected, and a picture whose reduction would not be smaller is embedded as given. Without the option every PDF is the same bytes as before.
+
 ## 0.20.1
 
 ### Patch Changes
