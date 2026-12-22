@@ -371,6 +371,34 @@ const footed = (content: Block[]): PageSetup => ({ ...FOOTED, footer: { content,
 // A page charges what it draws again in the order it draws it: the header, the header rows a table repeats, the blocks
 // placed on every page, the footer.
 describe('two drawings counted again on one page, each in a run of its own', () => {
+  it('names the drawing of the header rows a table repeats, drawn after the header, when it passes maxItems last', async () => {
+    const content = [invoice([p('Order from'), deliveryVan()])];
+    const page = headed([shopLogo()]);
+    const { items, pages, artifacts } = await charged(content, page);
+    expect(pages).toBeGreaterThan(1);
+    // The last page draws the logo of the header and then the van of the table's header rows again; the van is the
+    // last item charged. Were the header rows charged before the header, the logo would be.
+    const last = artifacts.at(-1)!;
+    expect(countedAfter(last, 'shop-logo')).toBeGreaterThan(0);
+    expect(countedAfter(last, 'delivery-van')).toBe(0);
+    const error = await refusalOf(content, { maxItems: items - 1 }, page);
+    expect(error.details).toStrictEqual({ limit: 'maxItems', value: items - 1, asset: 'delivery-van' });
+  });
+
+  it('names the drawing of a block placed on every page, drawn after the header rows a table repeats, when it passes maxItems last', async () => {
+    const delivery = placed({ x: 210, y: 130, width: 70, height: 50, pages: 'all', content: [deliveryVan()] });
+    const content = [delivery, invoice()];
+    const { items, pages, artifacts } = await charged(content);
+    expect(pages).toBeGreaterThan(1);
+    // The last page draws the logo of the table's header rows and then the van again; the van is the last item
+    // charged. Were the placed blocks charged before the header rows, the logo would be.
+    const last = artifacts.at(-1)!;
+    expect(countedAfter(last, 'shop-logo')).toBeGreaterThan(0);
+    expect(countedAfter(last, 'delivery-van')).toBe(0);
+    const error = await refusalOf(content, { maxItems: items - 1 });
+    expect(error.details).toStrictEqual({ limit: 'maxItems', value: items - 1, asset: 'delivery-van' });
+  });
+
   it('names the drawing of the footer, drawn after a block placed on every page, when it passes maxItems last', async () => {
     const delivery = placed({ x: 210, y: 130, width: 70, height: 50, pages: 'all', content: [deliveryVan()] });
     const content = [delivery, ...orderLines()];
