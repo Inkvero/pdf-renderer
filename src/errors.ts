@@ -67,3 +67,19 @@ export function refuseCharacter(place: { font: string } | { path: string }, code
   const where = 'path' in place ? place.path : `Font ${place.font}`;
   return new RenderError('MISSING_GLYPH', `${where}: the character ${char} is not drawn (${reason})`, { ...place, char, reason });
 }
+
+/**
+ * Reads the stack trace of `error` once, so that it is text from then on: until it is first read, it holds the functions
+ * the error was thrown through, and with them what they were working on (the fonts of a render and their tables), for as
+ * long as the caller keeps the error. Nothing the read does reaches the caller (a host's `Error.prepareStackTrace` may
+ * throw): `error` is returned as it was given.
+ * @internal
+ */
+export function withStackRead<T>(error: T): T {
+  try {
+    void (error as { stack?: unknown }).stack;
+  } catch {
+    // The stack stays as the host left it; the error is rejected all the same.
+  }
+  return error;
+}

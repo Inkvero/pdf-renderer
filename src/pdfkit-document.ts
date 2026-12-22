@@ -22,6 +22,7 @@
 import PDFDocument from 'pdfkit';
 import type { DocumentOptions, PDFImage, PDFReference } from 'pdfkit';
 import { deflate, deflatePieces } from './deflate.ts';
+import { fingerprint } from './fonts.ts';
 
 /** What finalizing a pdfkit 0.21 indirect object reads: whether to compress, and the chunks written. */
 interface Finalizable {
@@ -149,6 +150,28 @@ function deflatePixels(image: PngImage, checkpoint: () => void): void {
 }
 
 /**
+ * The fingerprint (`fingerprint` in `fonts.ts`) of the source text of pdfkit 0.21.0's `initFonts`, which names the
+ * fields a document keeps its fonts in. A document lets go of its fonts (`letGoOfFonts`) only where the installed
+ * pdfkit's `initFonts` is this one: with another release, or the function replaced, the document keeps them as pdfkit
+ * leaves them.
+ * @internal
+ */
+export const PDFKIT_FONT_FIELDS_CODE = '1170e776453f12:471';
+
+/** Whether `initFonts` as the document has it is pdfkit 0.21.0's, once per function and process. */
+const fontFieldsCode = new WeakMap<object, boolean>();
+const knowsFontFields = (doc: object): boolean => {
+  const initFonts = (doc as { initFonts?: unknown }).initFonts;
+  if (typeof initFonts !== 'function') return false;
+  let known = fontFieldsCode.get(initFonts);
+  if (known === undefined) {
+    known = fingerprint(Function.prototype.toString.call(initFonts)) === PDFKIT_FONT_FIELDS_CODE;
+    fontFieldsCode.set(initFonts, known);
+  }
+  return known;
+};
+
+/**
  * A pdfkit document whose streams are all compressed by the pinned deflate. `checkpoint` is called between
  * the pieces of the pixels of an image (see `deflatePixels`); what it throws stops the drawing of the image.
  */
@@ -166,6 +189,22 @@ export class DeflatingDocument extends PDFDocument {
     const ref = super.ref(data);
     deflateOnFinalize(ref);
     return ref;
+  }
+
+  /**
+   * Lets go of the fonts the document opened and was given, as `initFonts` left the fields before the first font: for
+   * a document whose output has ended, or that was stopped and will write nothing more. Until the event loop turns,
+   * the document can stay reachable from the stack of the code that wrote it, and with its fonts the parsed tables
+   * they read. Does nothing where pdfkit's fields are not those of 0.21.0 (`PDFKIT_FONT_FIELDS_CODE`).
+   */
+  letGoOfFonts(): void {
+    if (!knowsFontFields(this)) return;
+    const fields = this as unknown as Record<string, unknown>;
+    fields._fontFamilies = {};
+    fields._fontsBySource = new WeakMap();
+    fields._fontSource = null;
+    fields._font = null;
+    fields._registeredFonts = {};
   }
 
   override openImage(data: Uint8Array): PDFImage {

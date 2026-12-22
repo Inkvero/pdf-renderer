@@ -262,6 +262,8 @@ describe('a render stopped while it embeds a PNG', () => {
         openedAt.push(count());
         return original.apply(this, args);
       });
+      // From empty memories, as the stopped render below: reading the fonts takes checks too.
+      clearMemory();
       const whole = countingSignal(Infinity);
       count = whole.reads;
       await run(['picture'], assets, { signal: whole.signal });

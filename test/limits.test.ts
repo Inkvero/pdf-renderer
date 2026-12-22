@@ -1215,7 +1215,8 @@ describe('time limit and abort', () => {
     expect(pngCalls).toBeGreaterThanOrEqual(4);
     let fontCalls = 0;
     new FontBook(fonts, { checkpoint: () => (fontCalls += 1) });
-    expect(fontCalls).toBe(fonts.length);
+    // One for each font, and the looks at the clock while the tables read when a font is registered are read.
+    expect(fontCalls).toBe(6);
   });
 
   it('checks for every row of QR modules', () => {
