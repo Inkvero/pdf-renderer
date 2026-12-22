@@ -298,7 +298,7 @@ Refused with `ASSET_INVALID`, among others. Where the reason names an element, a
 | a colour outside the list above, for example `hsl()` or `var()` | `colour "hsl(0, 0%, 0%)" is not supported`, `colour "var(--fill-0, #B88CD9)" is not supported` |
 | a `transform` or `gradientTransform` that is not a list of the functions above with numbers (decimal commas such as `translate(0,5, 0,5)` included) | `invalid transform` |
 | a number larger than 10,000,000, also after transforms | `a number is out of range` |
-| placed by an image block, a number of the drawing's transforms or gradients, scaled to the block, larger than 1,000,000,000 | `the drawing is too large or too small for the place it is drawn` (`details` also has the `path` of the image block) |
+| placed by an image block, a number of the drawing's transforms or gradients, scaled to the block, larger than 1,000,000,000 | `the drawing is too large or too small for the place it is drawn` (`details` also has the `path` of the image block). This upper bound is the only check on the placed numbers: "too large" and "too small" both mean that a number passes it, through transforms that reach far beyond the drawing's own size or through a drawing so small that its block scales its transforms up many times. |
 | more than 512 KB | `larger than 512 KB` |
 | more than 20,000 elements | `more than 20000 elements` |
 | more than 20,000 elements once `use` elements and mask content are expanded | `more than 20000 elements after use elements are expanded` |
