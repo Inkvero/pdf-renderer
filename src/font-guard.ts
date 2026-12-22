@@ -8,10 +8,10 @@ import type { Font, Glyph } from 'fontkit';
 import { RenderError } from './errors.ts';
 import { CAPS, CHARGES, enforced, most } from './font-limits.ts';
 import { walkCharstring, walkOutline } from './font-program.ts';
-import type { CffTable, Outline } from './font-program.ts';
+import type { CalledSubroutines, CffTable, Outline } from './font-program.ts';
 import { fingerprint } from './fonts.ts';
 import { session, TableReader } from './font-reader.ts';
-import type { FontOwner, FontSession } from './font-reader.ts';
+import type { FontOwner, FontSession, SubroutineKeys } from './font-reader.ts';
 import { classRanges, liveMeter } from './text/shaping-meter.ts';
 import { countTable, endLastRun, holdLastRun, holdRun, keepRun } from './table-memory.ts';
 
@@ -119,7 +119,7 @@ export function guardFont(font: Font, owner: FontOwner, meterLayout: (font: Font
     // The glyph's path is made only when it is asked for (by layout for the box of a glyph of a font without vertical
     // metrics, by the subset of a CFF font for each glyph it writes): counted while it is alive (`letPathGo`), or, where
     // that cannot be done, as kept with the object.
-    const letGo = letPathGo(glyph, found);
+    const letGo = letPathGo(glyph, found, owner.subroutineKeys.get(id));
     let above = 0;
     if ((id | 0) === id && id > highest) {
       above = id - highest;
@@ -263,8 +263,31 @@ function check(font: Inside, owner: FontOwner, outlines: Map<number, Outline | u
     return walkOutline(bytesOf(font, owner, 'glyf'), offsets, font.maxp.numGlyphs, id, outlines);
   }
   const cff = font['CFF '];
-  return cff === undefined ? 0 : walkCharstring(cff, bytesOf(font, owner, 'CFF '), id);
+  if (cff === undefined) return 0;
+  const called: CalledSubroutines = { local: [], global: [] };
+  const found = walkCharstring(cff, bytesOf(font, owner, 'CFF '), id, called);
+  // The subroutines the program calls are those the library notes when it makes the glyph's path: their maps are made
+  // here, once, for every glyph object of the glyph.
+  if (typeof found === 'number') {
+    const local = keysOf(called.local);
+    const global = keysOf(called.global);
+    owner.subroutineKeys.set(id, { local: local.map, global: global.map, bytes: 2 * CHARGES.subroutineMap + (local.keys + global.keys) * CHARGES.subroutineKey });
+  }
+  return found;
 }
+
+/**
+ * A map of the subroutine numbers `called`, each once, in ascending order (as the library's maps, keyed by number, give
+ * them), kept by key alone, as `trimSubroutineMaps` makes one; and the number of its keys.
+ */
+const keysOf = (called: readonly number[]): { map: object; keys: number } => {
+  const sorted = [...new Set(called)].sort((a, b) => a - b);
+  const map: Record<number, true> = {};
+  // Read only, never written to again: a property that cannot be changed keeps the map by key, its size by the number
+  // of keys, not the highest of them.
+  for (const key of sorted) Object.defineProperty(map, key, { value: true, enumerable: true });
+  return { map: Object.freeze(map), keys: sorted.length };
+};
 
 const bytesOf = (font: Inside, owner: FontOwner, tag: string): Uint8Array => {
   const reader = owner.readers.get(tag);
@@ -348,33 +371,82 @@ const subroutineMaps = (glyph: object): number => {
   return bytes;
 };
 
+/** The most the outlines a render or a check keeps until it ends are counted for, in bytes. @internal */
+export const OUTLINES_KEPT = 16_777_216;
+
+/** A path as fontkit 3.0.0 makes it: its commands, and the boxes it works out from them when asked. */
+interface PathMade {
+  commands: { command: string; args: number[] }[];
+  _bbox: unknown;
+  _cbox: unknown;
+}
+
 /**
- * Gives a glyph object just made a `path` of its own that makes the path each time it is asked for, counted with
- * `commands` path commands from just before it is made until it is handed over, and kept by nobody but whoever asked: so
- * a path lives only as long as its user needs it, not as long as the glyph object (fontkit's own `path` keeps it). Only
- * where fontkit makes paths as 3.0.0 does, and the object has no `path` of its own yet; returns whether it was done.
+ * A path of the same class, commands and boxes as `path`, made by this code: what is kept of a path is this copy, and the
+ * one fontkit made is let go at once (the engine then keeps fontkit's paths no longer than they are used).
  */
-function letPathGo(glyph: Glyph, commands: number): boolean {
+const copyPath = (path: PathMade): PathMade => {
+  const copy = Object.create(Object.getPrototypeOf(path) as object | null) as PathMade;
+  copy.commands = path.commands.map(({ command, args }) => ({ command, args }));
+  copy._bbox = path._bbox;
+  copy._cbox = path._cbox;
+  return copy;
+};
+
+/**
+ * Gives a glyph object just made a `path` of its own that makes the path when it is asked for, counted with `commands`
+ * path commands from just before it is made. In a session that keeps outlines (a render's or a check's), the path is kept
+ * there, counted, until the session ends, and the glyph object gives it again when asked for again; while the kept
+ * outlines stay within `OUTLINES_KEPT`, and until the session would be refused for memory, when they are all let go and
+ * every path is made again each time it is asked for. Elsewhere it is counted until it is handed over, and kept by nobody
+ * but whoever asked. So a path lives at most as long as the render that made it, not as long as the glyph object
+ * (fontkit's own `path` keeps it). Only where fontkit makes paths as 3.0.0 does, and the object has no `path` of its own
+ * yet; returns whether it was done. `keys`: the maps of the subroutines its program calls, if it is a CFF glyph found sound.
+ */
+function letPathGo(glyph: Glyph, commands: number, keys?: SubroutineKeys): boolean {
   if (Object.hasOwn(glyph, 'path') || !makesPathAsExpected(glyph)) return false;
   const bytes = commands * CHARGES.pathCommand;
   Object.defineProperty(glyph, 'path', {
     configurable: true,
     enumerable: false,
-    get(this: { _getPath(): unknown }) {
+    get(this: { _getPath(): PathMade; _usedSubrs?: unknown; _usedGsubrs?: unknown }) {
       const now = session();
+      const stored = now.outlines.get(this);
+      if (stored !== undefined) return stored;
       // The numbers its program reads are counted as they are read, on top of the path while it is made, and given back
       // with it: they are what the path is made of. Tables read for good on the way are counted for their font, as ever.
       const numbers = now.programNumbers;
       // What the glyph object keeps of making it stays counted: the maps of the subroutines its program called, trimmed.
-      const maps = subroutineMaps(this);
+      const maps = keys !== undefined && this._usedSubrs === keys.local && this._usedGsubrs === keys.global ? keys.bytes : subroutineMaps(this);
+      let kept = false;
       try {
         now.hold(bytes);
-        return this._getPath();
+        const path = this._getPath();
+        if (!now.keepsOutlines) return path;
+        if (now.outlineBytes + bytes > OUTLINES_KEPT) {
+          // Past the bound: the outlines kept are let go, and from now on each is made when it is asked for.
+          now.keepsOutlines = false;
+          now.letOutlinesGo('cap');
+          return path;
+        }
+        const copy = copyPath(path);
+        now.outlines.set(this, copy);
+        now.outlineBytes += bytes;
+        kept = true;
+        return copy;
       } finally {
-        now.endPrograms(numbers, bytes);
-        const kept = trimSubroutineMaps(this) - maps;
-        if (kept > 0) now.hold(kept);
-        else if (kept < 0) now.giveBack(-kept);
+        // A path kept stays counted, by `outlineBytes`, until it is let go.
+        now.endPrograms(numbers, kept ? 0 : bytes);
+        let more: number;
+        if (keys === undefined) more = trimSubroutineMaps(this) - maps;
+        else {
+          // The maps made with the glyph's check, in place of those the library just made: the same keys.
+          this._usedSubrs = keys.local;
+          this._usedGsubrs = keys.global;
+          more = keys.bytes - maps;
+        }
+        if (more > 0) now.hold(more);
+        else if (more < 0) now.giveBack(-more);
       }
     },
   });

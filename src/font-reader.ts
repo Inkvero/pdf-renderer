@@ -6,6 +6,7 @@
 
 import { RenderError } from './errors.ts';
 import { CAPS, CHARGES, counts, enforced, most, tally } from './font-limits.ts';
+import type { OutlinesGiven } from './font-limits.ts';
 import { ShapingMeter } from './text/shaping-meter.ts';
 
 /** Steps of work between two looks at the clock. */
@@ -22,6 +23,11 @@ export class FontOwner {
   readonly readers: Map<string, TableReader> = new Map();
   /** What was found of the glyphs used so far (`font-program.ts`): the path commands of each, or why it is refused. */
   readonly programs: Map<number, number | string> = new Map();
+  /**
+   * Of the CFF glyphs found sound so far, by glyph id: the maps of the subroutines each one's program calls, made once
+   * (`font-guard.ts`), which its glyph objects keep in place of the library's.
+   */
+  readonly subroutineKeys: Map<number, SubroutineKeys> = new Map();
   /** Takes the font out of the font memory. */
   forget: () => void = () => {};
 
@@ -29,6 +35,13 @@ export class FontOwner {
   constructor(bytes = 0) {
     this.charge = CHARGES.fixed + bytes;
   }
+}
+
+/** The maps of the subroutines a CFF glyph's program calls, local and global, and what a glyph object keeping them is counted for. */
+export interface SubroutineKeys {
+  readonly local: object;
+  readonly global: object;
+  readonly bytes: number;
 }
 
 /**
@@ -56,6 +69,19 @@ export class FontSession {
   readonly subroutines: Set<unknown> = new Set();
   /** The work of laying out text, counted for this render. */
   readonly meter: ShapingMeter;
+  /**
+   * The outlines of glyphs made in this session and kept until it ends, by glyph object (`font-guard.ts`): a glyph's
+   * outline is then made once a render, not each time it is asked for.
+   */
+  readonly outlines: Map<object, unknown> = new Map();
+  /** What the kept outlines are counted for, in bytes: a part of `programs`, given back when they are let go. */
+  outlineBytes = 0;
+  /**
+   * Whether outlines made now are kept: set by a render and a text checker for their sessions. Off once the kept
+   * outlines were let go because they passed their bound or before the session would be refused for memory: from then
+   * on each outline is made again when it is asked for.
+   */
+  keepsOutlines = false;
   readonly #owners = new Map<FontOwner, string>();
   readonly #max: number;
   /** Whether this is the session of no render: no budget, no clock, nothing kept stopped. */
@@ -170,9 +196,25 @@ export class FontSession {
     this.take(0, steps);
   }
 
+  /** Lets the kept outlines go and gives back what they were counted for. `reason`: why, for a measuring build. */
+  letOutlinesGo(reason: OutlinesGiven): void {
+    const bytes = this.outlineBytes;
+    if (bytes === 0 && this.outlines.size === 0) return;
+    counts()?.outlinesGiven?.(bytes, reason, this.outlines.size);
+    this.outlines.clear();
+    this.outlineBytes = 0;
+    this.giveBack(bytes);
+  }
+
   /** Looks at what ran out. */
   attend(owner?: FontOwner): void {
     if (this.stop) throw this.stop;
+    // Over the budget: the kept outlines are let go first, and none is kept for the rest of the session; only what is
+    // over without them is refused.
+    if (!(this.left >= 0) && this.outlineBytes > 0) {
+      this.keepsOutlines = false;
+      this.letOutlinesGo('memory');
+    }
     // A count that is not a number says nothing of what is held: it is over the budget.
     if (!(this.left >= 0) || Number.isNaN(this.ticks)) {
       if (enforced()) this.#overBudget();
