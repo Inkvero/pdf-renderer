@@ -299,7 +299,15 @@ export interface FontCounts {
   layoutsCopied?: number;
   layoutsFallback?: number;
   layoutsApple?: number;
+  /**
+   * Called just before a render or a check lets the outlines it kept go: with what they are counted for, why (`end`: the
+   * render or check ended; `cap`: they passed their bound; `memory`: before a refusal for memory) and how many there are.
+   */
+  outlinesGiven?: (bytes: number, reason: OutlinesGiven, outlines: number) => void;
 }
+
+/** Why the outlines a render kept are let go. */
+export type OutlinesGiven = 'end' | 'cap' | 'memory';
 
 /** The counts object while counting mode is on, else `undefined`. */
 export const counts = (): FontCounts | undefined => {
@@ -311,7 +319,7 @@ export const counts = (): FontCounts | undefined => {
 /** Whether a bound refuses what passes it: never in counting mode. */
 export const enforced = (): boolean => counts() === undefined;
 
-type Largest = Exclude<keyof FontCounts, 'tables'>;
+type Largest = Exclude<keyof FontCounts, 'tables' | 'outlinesGiven'>;
 /** Notes the largest value seen, in counting mode. */
 export const most = (key: Largest, value: number): void => {
   const seen = counts();

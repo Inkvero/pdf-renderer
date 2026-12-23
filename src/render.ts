@@ -361,6 +361,8 @@ async function renderDocument(document: unknown, options: RenderOptions, held: F
   const attempt = async (remember: boolean): Promise<RenderResult> => {
     // The fonts are opened before the assets are read, so that a refused font is reported first, also when they are opened again.
     const session = new FontSession(limits.maxInputBytes, guard.checkpoint);
+    // The outlines of its glyphs are kept until it ends (`font-guard.ts`).
+    session.keepsOutlines = true;
     try {
       const book = new FontBook(fonts, {
         checkpoint: guard.checkpoint,
@@ -379,11 +381,15 @@ async function renderDocument(document: unknown, options: RenderOptions, held: F
       // A font that other renders use is counted with what they read of it. Whether this document passes a bound by
       // itself is found on fonts read for it alone, so that the answer is the same whatever was rendered before.
       if (error === session.stop && session.counted && session.shared && remember) {
+        // Nothing this attempt kept stays while the next one runs.
+        session.letOutlinesGo('end');
         tally('secondRuns');
         return attempt(false);
       }
       throw error;
     } finally {
+      // However it ends, it keeps no outline after.
+      session.letOutlinesGo('end');
       session.report();
       fontMemory.trim();
     }

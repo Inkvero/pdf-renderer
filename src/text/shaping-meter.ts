@@ -941,11 +941,16 @@ function meterApple(processor: AppleProcessor, meter: LayoutMeter, codeOf: (fn: 
   };
   processor.process = function (glyphs, features) {
     const spreads = copied ? undefined : countSpreads(this as unknown as AppleLigatureProcessor, glyphs as Spread[], meter);
-    countMoves(glyphs, meter);
+    // For the time of the layout, the run's array counts its moves into this meter (`COUNTING_ARRAY`).
+    const outer = movesMeter;
+    const prototype = Object.getPrototypeOf(glyphs) as object | null;
+    movesMeter = meter;
+    Object.setPrototypeOf(glyphs, COUNTING_ARRAY);
     try {
       return process.call(this, glyphs, features);
     } finally {
-      uncount(glyphs, COUNTED_ARRAY_METHODS);
+      Object.setPrototypeOf(glyphs, prototype);
+      movesMeter = outer;
       spreads?.();
     }
   };
@@ -956,44 +961,52 @@ const STEPS = ['processIndicRearragement', 'processContextualSubstitution', 'pro
 /** Steps between two counts towards the clock: a power of two that divides `CAPS.clockSteps`. */
 const TICK = 4096;
 
-/** Puts on `glyphs` its own array methods that count, into `meter`, the elements each call moves or adds. */
-function countMoves(glyphs: unknown[], meter: LayoutMeter): void {
+/** The meter of the layout under way of Apple's tables, which the methods of `COUNTING_ARRAY` count into. */
+let movesMeter: LayoutMeter | undefined;
+
+/** Where an array method that takes a start index starts, for an array of `length` elements. */
+const startOf = (start: unknown, length: number): number => {
+  const n = Math.trunc(Number(start)) || 0;
+  return n < 0 ? Math.max(0, length + n) : Math.min(n, length);
+};
+
+/** The elements each counted array method moves or adds. */
+const MOVES: Readonly<Record<(typeof COUNTED_ARRAY_METHODS)[number], (array: unknown[], args: unknown[]) => number>> = {
+  // From where it starts to the end, all may move; and what it puts in.
+  splice: (array, args) => array.length - startOf(args[0], array.length) + Math.max(0, args.length - 2),
+  push: (_, args) => args.length,
+  pop: () => 1,
+  shift: (array) => array.length,
+  unshift: (array, args) => array.length + args.length,
+  reverse: (array) => array.length,
+  sort: (array) => array.length * Math.max(1, Math.ceil(Math.log2(array.length + 1))),
+  fill: (array) => array.length,
+  copyWithin: (array) => array.length,
+};
+
+/**
+ * The prototype the array of a run's glyphs has for the time of its layout: an array's, with array methods of its own
+ * (`COUNTED_ARRAY_METHODS`) that count, into the meter of that layout (`movesMeter`), the elements each call moves or
+ * adds. Made once, so that the array keeps its shape.
+ */
+const COUNTING_ARRAY: object = (() => {
   const proto = Array.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
-  const at = (start: unknown, length: number): number => {
-    const n = Math.trunc(Number(start)) || 0;
-    return n < 0 ? Math.max(0, length + n) : Math.min(n, length);
-  };
-  const moves: Record<(typeof COUNTED_ARRAY_METHODS)[number], (array: unknown[], args: unknown[]) => number> = {
-    // From where it starts to the end, all may move; and what it puts in.
-    splice: (array, args) => array.length - at(args[0], array.length) + Math.max(0, args.length - 2),
-    push: (_, args) => args.length,
-    pop: () => 1,
-    shift: (array) => array.length,
-    unshift: (array, args) => array.length + args.length,
-    reverse: (array) => array.length,
-    sort: (array) => array.length * Math.max(1, Math.ceil(Math.log2(array.length + 1))),
-    fill: (array) => array.length,
-    copyWithin: (array) => array.length,
-  };
+  const counting = Object.create(Array.prototype) as object;
   for (const name of COUNTED_ARRAY_METHODS) {
     const method = proto[name]!;
-    const moved = moves[name];
-    Object.defineProperty(glyphs, name, {
+    const moved = MOVES[name];
+    Object.defineProperty(counting, name, {
       configurable: true,
       writable: true,
       enumerable: false,
       value(this: unknown[], ...args: unknown[]) {
-        meter.add(1 + moved(this, args));
+        movesMeter!.add(1 + moved(this, args));
         return method.apply(this, args);
       },
     });
   }
-}
-
-/** Takes the own methods of `names` off `array` again, the last put on first. */
-function uncount(array: object, names: readonly string[]): void {
-  for (let i = names.length - 1; i >= 0; i -= 1) delete (array as Record<string, unknown>)[names[i]!];
-}
+  return counting;
+})();
 
 /** A glyph of the run, whose code points a ligature step of fontkit's own spreads. */
 type Spread = { codePoints: number[] };

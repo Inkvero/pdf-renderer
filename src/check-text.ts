@@ -183,6 +183,8 @@ function outgrown(session: FontSession): boolean {
 function checkText(book: FontBook, bounds: CheckerBounds, paragraph: unknown, options: CheckOptions, guard: Guard): void {
   try {
     book.session.renew(guard.checkpoint);
+    // The outlines of the glyphs it makes are kept until it ends (`font-guard.ts`).
+    book.session.keepsOutlines = true;
     // The caller's objects are read here, once, within what the fonts leave of `maxInputBytes`; everything after
     // works on this copy (except `signal.aborted`).
     const copy = readInput({ paragraph, options }, bounds.inputBytes, bounds.maxInputBytes, guard.checkpoint)
@@ -200,6 +202,10 @@ function checkText(book: FontBook, bounds: CheckerBounds, paragraph: unknown, op
     assertRunGlyphs(runs, book, guard.checkpoint);
   } catch (error) {
     throw asCheck(typed(error));
+  } finally {
+    // However it ends, the check keeps no outline after.
+    book.session.keepsOutlines = false;
+    book.session.letOutlinesGo('end');
   }
 }
 
