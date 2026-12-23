@@ -182,7 +182,7 @@ The type of the result is `RenderResult`.
 | `renderer` | string | The name, version and conformance level of the renderer, for example `inkvero-pdf-renderer 0.1.0 a-2a`; also written into the file as its producer. |
 | `templateVersion` | string, optional | `meta.templateVersion` of the document, when it has one. |
 
-When something is wrong, `render` rejects with a `RenderError` instead, and never with another kind of error: anything else thrown inside a render is a defect and is reported as `RenderError` with the code `INTERNAL`. The codes and their `details` are listed in [limits.md](limits.md#errors).
+When something is wrong, `render` rejects with a `RenderError` instead, and never with another kind of error: anything else thrown inside a render is a defect and is reported as `RenderError` with the code `INTERNAL`. The codes and their `details` are listed in [limits.md](limits.md#errors). A `LIMIT_EXCEEDED` for `maxItems`, `maxPathSegments`, `maxGradients` or `maxGradientStops` passed while the drawing of an SVG asset was counted also names that asset, in `details.asset` (see [Limits](limits.md#limits)).
 
 ## checkAsset
 

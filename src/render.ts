@@ -28,7 +28,9 @@ import { PdfkitWriter } from './writer-pdfkit.ts';
 /**
  * Bounds on the work and memory of one render. Each is a whole number of at least 0; past one, `render`
  * rejects with `RenderError('LIMIT_EXCEEDED', ..., { limit, value })`, `limit` naming the field and
- * `value` the limit in force.
+ * `value` the limit in force. When the count that passed `maxItems`, `maxPathSegments`, `maxGradients` or
+ * `maxGradientStops` was that of an SVG asset's drawing, `details` also hold `asset`, the key of that asset in
+ * `options.assets`: the drawing being counted then, not the asset that used the most (see docs/limits.md).
  */
 export interface Limits {
   /** Pages the document may have. Default 200. Pagination stops as soon as content reaches the next page. */

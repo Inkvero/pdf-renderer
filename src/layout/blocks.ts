@@ -1,7 +1,7 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { RenderError } from '../errors.ts';
+import { limitDetails, RenderError } from '../errors.ts';
 import type { FontBook } from '../fonts.ts';
 import { multiply } from '../path.ts';
 import { qrRects } from '../qr.ts';
@@ -123,9 +123,10 @@ export interface LayoutContext {
   newTag(type: TagType, parent: number, extra?: { lang?: string; alt?: string }): number;
   /**
    * Charges `items` positioned items and `segments` segments of path data to the render, before they are
-   * made; throws `LIMIT_EXCEEDED` past `maxItems` or `maxPathSegments`.
+   * made; throws `LIMIT_EXCEEDED` past `maxItems` or `maxPathSegments`. `asset` is the SVG asset whose drawing
+   * is charged, named in the refusal's `details`; without it, they name none.
    */
-  charge(items: number, segments?: number): void;
+  charge(items: number, segments?: number, asset?: string): void;
   /** What has been charged so far, shared by every context made from this one. */
   budget: Budget;
   /** The structure tree so far, in document order; `tags[0]` is the `Document`. */
@@ -195,17 +196,14 @@ export function createLayoutContext(
   const maxItems = options.limits?.maxItems ?? Infinity;
   const maxSegments = options.limits?.maxPathSegments ?? Infinity;
   const budget: Budget = { items: 0, segments: 0, maxItems };
-  const charge = (items: number, segments = 0): void => {
+  const charge = (items: number, segments = 0, asset?: string): void => {
     budget.items += items;
     if (budget.items > maxItems) {
-      throw new RenderError('LIMIT_EXCEEDED', `the document needs more than ${maxItems} items`, { limit: 'maxItems', value: maxItems });
+      throw new RenderError('LIMIT_EXCEEDED', `the document needs more than ${maxItems} items`, limitDetails('maxItems', maxItems, asset));
     }
     budget.segments += segments;
     if (budget.segments > maxSegments) {
-      throw new RenderError('LIMIT_EXCEEDED', `the document needs more than ${maxSegments} path segments`, {
-        limit: 'maxPathSegments',
-        value: maxSegments,
-      });
+      throw new RenderError('LIMIT_EXCEEDED', `the document needs more than ${maxSegments} path segments`, limitDetails('maxPathSegments', maxSegments, asset));
     }
   };
   return {
@@ -1123,8 +1121,9 @@ function layoutImage(block: ImageBlock, width: number, ctx: LayoutContext): Frag
     items = [{ kind: 'png', x, y, width: size.width, height: size.height, data: asset.data, asset: block.asset, ...ref }];
   } else {
     const placement = [size.scale, 0, 0, size.scale, x, y];
-    // Every placement copies the drawing's shapes, those inside groups too: charged before they are copied.
-    ctx.charge(countItems(asset.drawing.items), asset.drawing.segments);
+    // Every placement copies the drawing's shapes, those inside groups too: charged before they are copied, in
+    // the asset's name.
+    ctx.charge(countItems(asset.drawing.items), asset.drawing.segments, block.asset);
     const refuse = (): RenderError =>
       new RenderError('ASSET_INVALID', `asset "${block.asset}" at ${ctx.path}: ${PLACEMENT_REASON}`, {
         asset: block.asset,
@@ -1145,11 +1144,13 @@ function layoutImage(block: ImageBlock, width: number, ctx: LayoutContext): Frag
       }
       return { ...shape, transform };
     };
+    // Each top-level item names its asset, so that what counts it again names the asset too; the shapes inside a
+    // group do not.
     items = asset.drawing.items.map((item): Item => {
       const placed: Record<string, unknown> = { ...place(item) };
       delete placed.artifact;
       delete placed.tag;
-      return { ...placed, ...ref } as Item;
+      return { ...placed, ...ref, asset: block.asset } as Item;
     });
   }
   return [{ height, items, breakBefore: 'allowed', spaceAfter: spaceAfterOf(ctx.style), path: ctx.path }];

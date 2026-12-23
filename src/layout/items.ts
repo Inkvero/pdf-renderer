@@ -69,8 +69,16 @@ export type Item =
       stroke?: { width: number; color: string };
     } & TagRef)
   | ({ kind: 'line'; x1: number; y1: number; x2: number; y2: number; thickness: number; color: string } & TagRef)
-  | (PathShape & TagRef)
-  | (GroupShape & TagRef)
+  | (PathShape &
+      TagRef & {
+        /** The name of the asset, for errors. */
+        asset?: string;
+      })
+  | (GroupShape &
+      TagRef & {
+        /** The name of the asset, for errors. */
+        asset?: string;
+      })
   | ({
       kind: 'png';
       x: number;
@@ -233,15 +241,43 @@ const paintCost = (paint: Paint | undefined): number =>
  * transparency group, a mask and a paint with stop opacity count for what they cost to write (`GROUP_COST`,
  * `MASK_COST`, `SOFT_MASK_COST`).
  */
-export const countItems = (items: readonly (Item | Shape)[]): number =>
-  items.reduce((n, item) => {
-    if (item.kind === 'group') {
-      const mask = item.mask ? MASK_COST + countItems(item.mask.items) : 0;
-      return n + 1 + GROUP_COST + mask + countItems(item.items);
+export const countItems = (items: readonly (Item | Shape)[]): number => items.reduce((n, item) => n + countItem(item), 0);
+
+/** What one item or shape counts in `countItems`, the shapes inside it included. */
+const countItem = (item: Item | Shape): number => {
+  if (item.kind === 'group') {
+    const mask = item.mask ? MASK_COST + countItems(item.mask.items) : 0;
+    return 1 + GROUP_COST + mask + countItems(item.items);
+  }
+  if (item.kind === 'path') return 1 + paintCost(item.fill) + paintCost(item.stroke?.color);
+  return 1;
+};
+
+/** The SVG asset a top-level path or group is drawn from; none for any other item, a PNG image included. */
+export const drawnFrom = (item: Item): string | undefined => (item.kind === 'path' || item.kind === 'group' ? item.asset : undefined);
+
+/**
+ * Charges the items of `lists`, taken in order as one sequence and counted as `countItems` counts them: each run
+ * of consecutive items drawn from the same SVG asset, or from none, in one call of `ctx.charge` with that asset.
+ * The calls add up to one charge of all the items, so a limit is passed at the same count as by that charge; the
+ * refusal names the asset of the run that passes it. With no items, one call charges nothing.
+ */
+export function chargeByAsset(ctx: { charge(items: number, segments?: number, asset?: string): void }, lists: readonly (readonly Item[])[]): void {
+  let asset: string | undefined;
+  let count = 0;
+  for (const items of lists) {
+    for (const item of items) {
+      const from = drawnFrom(item);
+      if (from !== asset && count > 0) {
+        ctx.charge(count, 0, asset);
+        count = 0;
+      }
+      asset = from;
+      count += countItem(item);
     }
-    if (item.kind === 'path') return n + 1 + paintCost(item.fill) + paintCost(item.stroke?.color);
-    return n + 1;
-  }, 0);
+  }
+  ctx.charge(count, 0, asset);
+}
 
 /** A shape moved by `dx` to the right and `dy` down. */
 const translateShape = <T extends Shape>(shape: T, dx: number, dy: number): T => {

@@ -673,7 +673,7 @@ describe('maxItems', () => {
     ] as const) {
       let checks = 0;
       const ctx = createLayoutContext(doc, book, { assets: { logo: { type: 'svg', drawing } }, checkpoint: () => (checks += 1), limits });
-      expect(() => paginate(doc, ctx)).toThrow(expect.objectContaining({ code: 'LIMIT_EXCEEDED', details: { limit, value: Object.values(limits)[0] } }) as Error);
+      expect(() => paginate(doc, ctx)).toThrow(expect.objectContaining({ code: 'LIMIT_EXCEEDED', details: { limit, value: Object.values(limits)[0], asset: 'logo' } }) as Error);
       // About ten placements were copied, a check for each of their shapes, not 700.
       expect(checks).toBeLessThan(15 * 1_000);
     }

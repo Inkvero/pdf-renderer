@@ -532,7 +532,7 @@ describe('writer, images', () => {
     await expect(render(documentOf(logos(2)), { fonts, assets: { logo }, limits: { maxGradientStops: 4 } })).resolves.toBeDefined();
     const error = await errorOf(() => render(documentOf(logos(3)), { fonts, assets: { logo }, limits: { maxGradientStops: 4 } }));
     expect(error.code).toBe('LIMIT_EXCEEDED');
-    expect(error.details).toEqual({ limit: 'maxGradientStops', value: 4 });
+    expect(error.details).toEqual({ limit: 'maxGradientStops', value: 4, asset: 'logo' });
   });
 
   it('counts a footer logo once per page', async () => {
@@ -545,7 +545,7 @@ describe('writer, images', () => {
     const options = { fonts, assets: { logo }, limits: { maxGradientStops: 6 } };
     expect((await render(documentOf(pages(3), page), options)).pageCount).toBe(3);
     const error = await errorOf(() => render(documentOf(pages(4), page), options));
-    expect(error.details).toEqual({ limit: 'maxGradientStops', value: 6 });
+    expect(error.details).toEqual({ limit: 'maxGradientStops', value: 6, asset: 'logo' });
   });
 
   it('allows 20000 gradient stops by default', { timeout: 30_000 }, async () => {
@@ -557,7 +557,7 @@ describe('writer, images', () => {
     // 11 placements: 19,866 stops; 12 would be 21,672.
     await expect(render(documentOf(logos(11)), { fonts, assets: { logo } })).resolves.toBeDefined();
     const error = await errorOf(() => render(documentOf(logos(12)), { fonts, assets: { logo } }));
-    expect(error.details).toEqual({ limit: 'maxGradientStops', value: 20_000 });
+    expect(error.details).toEqual({ limit: 'maxGradientStops', value: 20_000, asset: 'logo' });
   });
 
   it('allows 3000 gradients by default, however few stops each has', { timeout: 30_000 }, async () => {
@@ -571,7 +571,7 @@ describe('writer, images', () => {
     expect(count(accepted.pdf, '/ShadingType 2')).toBe(3_000);
     const error = await errorOf(() => render(documentOf(logos(4)), { fonts, assets: { logo } }));
     expect(error.code).toBe('LIMIT_EXCEEDED');
-    expect(error.details).toEqual({ limit: 'maxGradients', value: 3_000 });
+    expect(error.details).toEqual({ limit: 'maxGradients', value: 3_000, asset: 'logo' });
   });
 
   it('takes maxGradients from the caller', async () => {
@@ -581,7 +581,7 @@ describe('writer, images', () => {
     const logos = (n: number): Block[] => Array.from({ length: n }, () => image({ asset: 'logo', maxWidth: 40, maxHeight: 20, alt: 'Logo' }));
     await expect(render(documentOf(logos(2)), { fonts, assets: { logo }, limits: { maxGradients: 2 } })).resolves.toBeDefined();
     const error = await errorOf(() => render(documentOf(logos(3)), { fonts, assets: { logo }, limits: { maxGradients: 2 } }));
-    expect(error.details).toEqual({ limit: 'maxGradients', value: 2 });
+    expect(error.details).toEqual({ limit: 'maxGradients', value: 2, asset: 'logo' });
   });
 
   it.each([
@@ -613,7 +613,7 @@ describe('writer, images', () => {
     await expect(render(documentOf(logos(2)), { fonts, assets: { logo }, limits: { maxPathSegments: 20 } })).resolves.toBeDefined();
     const error = await errorOf(() => render(documentOf(logos(3)), { fonts, assets: { logo }, limits: { maxPathSegments: 29 } }));
     expect(error.code).toBe('LIMIT_EXCEEDED');
-    expect(error.details).toEqual({ limit: 'maxPathSegments', value: 29 });
+    expect(error.details).toEqual({ limit: 'maxPathSegments', value: 29, asset: 'logo' });
   });
 
   it('sets a clip shared by consecutive shapes once and counts it once', async () => {
@@ -629,7 +629,7 @@ describe('writer, images', () => {
     // One graphics state for the clip, and one inside it for each shape.
     expect(content.match(/^q$/gm)).toHaveLength(4);
     const error = await errorOf(() => render(doc, { fonts, assets: { logo }, limits: { maxPathSegments: 19 } }));
-    expect(error.details).toEqual({ limit: 'maxPathSegments', value: 19 });
+    expect(error.details).toEqual({ limit: 'maxPathSegments', value: 19, asset: 'logo' });
   });
 
   it('sets the clip for each shape when the shapes have different transforms or clips', async () => {
@@ -649,7 +649,7 @@ describe('writer, images', () => {
     const options = { fonts, assets: { logo }, limits: { maxPathSegments: 30 } };
     expect((await render(documentOf(pages(3), page), options)).pageCount).toBe(3);
     const error = await errorOf(() => render(documentOf(pages(4), page), options));
-    expect(error.details).toEqual({ limit: 'maxPathSegments', value: 30 });
+    expect(error.details).toEqual({ limit: 'maxPathSegments', value: 30, asset: 'logo' });
   });
 
   it('allows 250000 path segments by default', { timeout: 60_000 }, async () => {
@@ -660,7 +660,7 @@ describe('writer, images', () => {
     await expect(render(documentOf(logos(10)), { fonts, assets: { logo } })).resolves.toBeDefined();
     const error = await errorOf(() => render(documentOf(logos(11)), { fonts, assets: { logo } }));
     expect(error.code).toBe('LIMIT_EXCEEDED');
-    expect(error.details).toEqual({ limit: 'maxPathSegments', value: 250_000 });
+    expect(error.details).toEqual({ limit: 'maxPathSegments', value: 250_000, asset: 'logo' });
   });
 
   it('gives the same bytes for the same input', async () => {

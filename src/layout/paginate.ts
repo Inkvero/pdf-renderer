@@ -9,7 +9,7 @@ import type { Band, DocumentNode } from '../tree.ts';
 import { EPSILON } from '../units.ts';
 import { avoidBreak, layoutBlock, layoutBlocks, levelsOf } from './blocks.ts';
 import type { Fragment, LayoutContext, SplitFragment } from './blocks.ts';
-import { asLayoutArtifact, countItems, translate } from './items.ts';
+import { asLayoutArtifact, chargeByAsset, translate } from './items.ts';
 import { createTokenReserve } from './page-tokens.ts';
 import { checkTokenLines } from './table.ts';
 import type { Item, LaidOut, Page, TokenLine } from './items.ts';
@@ -158,11 +158,13 @@ export function* paginateSteps(doc: DocumentNode, ctx: LayoutContext, options: P
     const header = first && doc.page.firstHeader ? bands.firstHeader : bands.header;
     const footer = first && doc.page.firstFooter ? bands.firstFooter : bands.footer;
     // What is drawn on this page again: the bands, the header rows a table repeats and, after the first
-    // page, the blocks placed on every page. Charged before the page's items are made.
-    let repeated = countItems(header ?? []) + countItems(footer ?? []);
-    for (const { fragment, index: at } of placed) if (fragment !== fragments[at]) repeated += countItems(fragment.items);
-    if (!first) for (const drawing of ctx.placed) if (drawing.pages === 'all') repeated += countItems(drawing.items);
-    ctx.charge(repeated);
+    // page, the blocks placed on every page. Charged before the page's items are made, in the order they are
+    // drawn, each drawing in the name of its asset.
+    const repeated: Item[][] = [header ?? []];
+    for (const { fragment, index: at } of placed) if (fragment !== fragments[at]) repeated.push(fragment.items);
+    if (!first) for (const drawing of ctx.placed) if (drawing.pages === 'all') repeated.push(drawing.items);
+    repeated.push(footer ?? []);
+    chargeByAsset(ctx, repeated);
     const body = placed.flatMap(({ fragment, y }) =>
       fragment.items.map((item) => translate(item, margins.left, margins.top + y)),
     );
