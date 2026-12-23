@@ -156,7 +156,7 @@ describe('placing an SVG whose composed numbers leave the range PDF/A allows', (
     }
   });
 
-  it('renders ordinary logos with large but sane transforms', async () => {
+  it('renders ordinary logos with large but sane transforms as valid PDF/A', { timeout: 360_000 }, async () => {
     const svg = `<svg ${NS} viewBox="0 0 200 100">
       <defs><linearGradient id="g" gradientTransform="scale(100)"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient></defs>
       <g transform="translate(-5000 -3000)"><rect x="5000" y="3000" width="200" height="100" fill="url(#g)"/></g>
@@ -166,6 +166,7 @@ describe('placing an SVG whose composed numbers leave the range PDF/A allows', (
       const result = await render(documentOf([logo(size)]), { fonts, assets: svgAsset(svg) });
       const { content, patterns } = await writtenNumbers(result.pdf);
       expect(largest([...content, ...patterns])).toBeLessThan(BOUND);
+      await checkPdf(result.pdf);
     }
   });
 });

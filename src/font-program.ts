@@ -20,6 +20,12 @@ export interface CffTable {
   privateDictForGlyph(glyph: number): { Subrs?: Span[] | null } | null | undefined;
 }
 
+/** The subroutines a glyph program calls, by the number the library keeps them under, in the order they are called. */
+export interface CalledSubroutines {
+  local: number[];
+  global: number[];
+}
+
 const bias = (count: number): number => (count < 1240 ? 107 : count < 33900 ? 1131 : 32768);
 
 /** Operands each operator of the escape byte takes from the stack: the four flexes, and nothing else. */
@@ -28,9 +34,10 @@ const FLEX: Readonly<Record<number, number>> = { 34: 7, 35: 13, 36: 9, 37: 11 };
 /**
  * Walks the charstring of a glyph. Gives the path commands it draws, or the reason the glyph is refused: an operator
  * that does not draw, hint or call; more nested calls, operands or operators than a glyph may have. A program that ends in the
- * middle of a number, or a glyph without one, is left to the library, which fails there too.
+ * middle of a number, or a glyph without one, is left to the library, which fails there too. `called`, if given, gets the
+ * number of each subroutine the program calls, as the library numbers it, local and global apart, once for each call.
  */
-export function walkCharstring(cff: CffTable, bytes: Uint8Array, glyph: number): number | string {
+export function walkCharstring(cff: CffTable, bytes: Uint8Array, glyph: number, called?: CalledSubroutines): number | string {
   const program = cff.topDict.CharStrings[glyph];
   if (program === undefined) return 0;
   const globals = cff.globalSubrIndex ?? [];
@@ -182,8 +189,10 @@ export function walkCharstring(cff: CffTable, bytes: Uint8Array, glyph: number):
           // As the library: an operand that is missing makes no index, and so calls nothing.
           const operand = size() > 0 ? stack.pop()! : NaN;
           if (taken >= stack.length) clear();
-          const subroutine = subroutines[operand + bias(subroutines.length)];
+          const index = operand + bias(subroutines.length);
+          const subroutine = subroutines[index];
           if (subroutine === undefined) break;
+          called?.[op === 10 ? 'local' : 'global'].push(index);
           const back = at;
           const until = end;
           at = subroutine.offset;
