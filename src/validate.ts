@@ -211,6 +211,8 @@ function customMeta(value: unknown, path: string): void {
   if (keys.length > MAX_CUSTOM_KEYS) fail(path, `must have at most ${MAX_CUSTOM_KEYS} keys`);
   let bytes = 0;
   for (const key of keys) {
+    // The time check of the validation under way, once per key: each key's work is bounded by the caps.
+    tick();
     const at = `${path}.${shownKey(key)}`;
     if (FORBIDDEN_KEYS.has(key)) fail(at, 'key is not allowed');
     if (!CUSTOM_KEY.test(key)) fail(at, 'must be a key of 1 to 64 ASCII letters and digits, a letter first');

@@ -11,7 +11,7 @@ import { RenderError } from '../src/errors.ts';
 import { render } from '../src/index.ts';
 import type { RenderResult } from '../src/index.ts';
 import type { DocumentNode } from '../src/tree.ts';
-import { validateDocument } from '../src/validate.ts';
+import { checkTree, validateDocument } from '../src/validate.ts';
 import { checkPdfA, need, veraPdfPassCount } from './support/checks.ts';
 import { basicFixture } from './support/fixtures.ts';
 import { infoEntries, parseXmp, popplerRead, xmpPacket } from './support/xmp-read.ts';
@@ -265,6 +265,22 @@ describe('meta.custom, refused forms', () => {
     expect(error).toBeInstanceOf(RenderError);
     expect((error as RenderError).code).toBe('DOCUMENT_INVALID');
     expect((error as RenderError).details).toEqual({ path: 'meta.custom.Title' });
+  });
+
+  it('calls the time check of the validation once for every key', () => {
+    const count = (custom: unknown): number => {
+      let calls = 0;
+      const { document } = withMeta((meta) => {
+        if (custom !== undefined) meta.custom = custom;
+      });
+      checkTree(document, { checkpoint: () => (calls += 1) });
+      return calls;
+    };
+    expect(count(numbered(Array.from({ length: 32 }, () => 'v'))) - count(undefined)).toBe(32);
+    // A time limit passed while the keys are checked stops the validation there, with the guard's own error.
+    const stop = new RenderError('TIMEOUT', 'the time limit passed');
+    const { document } = withMeta((meta) => (meta.custom = { Alpha: 'a' }));
+    expect(() => checkTree(document, { checkpoint: () => { throw stop; } })).toThrow(stop);
   });
 
   it('names a value whose getter throws where it was read', () => {
