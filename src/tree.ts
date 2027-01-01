@@ -214,7 +214,18 @@ export interface DocumentNode {
     lang: string;
     /** `YYYY-MM-DD`, from the year 1000 to 9999. */
     creationDate: string;
+    /** Returned in the render result, not written into the PDF: give it in `custom` as well to have it in the file. */
     templateVersion?: string;
+    /**
+     * Named text values of your own, written into the PDF: each as an entry of the document information
+     * dictionary and as a property in the XMP metadata (namespace `http://ns.adobe.com/pdfx/1.3/`, prefix `pdfx`),
+     * where standard PDF readers show them. At most 32 keys; a key is 1 to 64 ASCII letters and digits, a letter
+     * first, and not a standard entry (`Title`, `Author`, `Subject`, `Keywords`, `Creator`, `Producer`,
+     * `CreationDate`, `ModDate`, `Trapped`, in any case); a value is 1 to 4,096 UTF-16 code units with no control
+     * character, lone surrogate or noncharacter; keys and values together at most 16,384 bytes in UTF-8. Absent or
+     * empty, the file is exactly as without it.
+     */
+    custom?: Record<string, string>;
   };
   page: PageSetup;
   /**

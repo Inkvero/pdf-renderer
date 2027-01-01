@@ -165,8 +165,8 @@ describe('compression', () => {
       basic: 'ee25d77a92df54855078b66187e9ea394cf51d59c111381108e7739b714aa2f7',
       letter: '9c94495a6c72cc332bdaa6dea6db4e1580c993d4c88a1262f163dfd37badade7',
       invoice: 'da94d69fe689338031742a5d31521edc19dd5c7397837e1928d148bd0a8770db',
-      form: 'd1811dde393e8199bfb4880c5d07de3244808d04e811748183e014e85d3fb1e5',
-      'form-112': 'ed22cec00cc21c47ed272c0d030c562adcd6dbe39fe68371aef9662e866b2383',
+      form: 'babb5e7ee0954e74e436dcd155361a0ba861a6b2f430728e331ccca7c42becdb',
+      'form-112': '2438e8925789f877bcdee50396f6e7f34ffdfccb9a0ba5957993ecf64cc31961',
       'every-kind-0': '91a5d51003a0e8936946e3dfd3389c3c9618e97590a71f750fd8b162a7f3ca90',
     };
     for (const sample of [...samples(), longForm(), everyKind(0)]) {

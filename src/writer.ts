@@ -11,6 +11,11 @@ export interface WriterMeta {
   creationDate: string;
   /** Written as both producer and creator. */
   producer: string;
+  /**
+   * The document's own named text values, sorted by key, at least one when given: each written as an entry of the
+   * document information dictionary and as a property in the XMP metadata. Checked by `validateDocument`.
+   */
+  custom?: ReadonlyArray<readonly [string, string]>;
 }
 
 /** Turns laid-out pages into PDF bytes. The same input must always give the same bytes. */

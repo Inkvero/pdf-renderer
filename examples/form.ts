@@ -37,7 +37,14 @@ const choices = (labels: string[], columns: number): Block =>
 
 export function form(): Example {
   const document: DocumentNode = {
-    meta: { title: 'Workshop Day Registration', author: 'Example Community Centre', lang: 'en', creationDate: '2026-12-01' },
+    meta: {
+      title: 'Workshop Day Registration',
+      author: 'Example Community Centre',
+      lang: 'en',
+      creationDate: '2026-12-01',
+      // A value of your own, written into the file's metadata, where PDF readers show it.
+      custom: { FormRevision: '3' },
+    },
     page: {
       ...A4,
       margins: { top: mm(32), right: mm(20), bottom: mm(20), left: mm(25) },

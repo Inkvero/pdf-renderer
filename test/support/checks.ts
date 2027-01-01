@@ -65,7 +65,7 @@ const dockerDaemonAnswers = (): Promise<boolean> =>
  * asking it after a failed docker call, not by the wording of the error, which differs between Docker versions
  * and is never looked at when `anyExit` lets a numeric exit code through.
  */
-const run = (file: string, args: string[], anyExit = false): Promise<Output> =>
+export const run = (file: string, args: string[], anyExit = false): Promise<Output> =>
   new Promise((resolve, reject) => {
     execFile(file, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
       void (async () => {
@@ -88,7 +88,7 @@ const run = (file: string, args: string[], anyExit = false): Promise<Output> =>
   });
 
 /** Runs a check that needs an external tool: skipped with a note locally when the tool is missing, a failure in CI. */
-const withTool = async (name: string, check: () => Promise<void>): Promise<void> => {
+export const withTool = async (name: string, check: () => Promise<void>): Promise<void> => {
   try {
     await check();
   } catch (error) {
@@ -177,6 +177,42 @@ export async function checkPdf(pdf: Uint8Array): Promise<{ text: string | null; 
   });
 
   return { text, pageCount };
+}
+
+/** The files `checkPdfA` has seen veraPDF pass in this test file, so a test can state that the check ran. */
+let veraPdfPassed = 0;
+export const veraPdfPassCount = (): number => veraPdfPassed;
+
+/**
+ * Validates several PDFs against PDF/A-2a in one veraPDF call, with the pinned image as `checkPdf` calls it, and
+ * throws with the tool output unless each file is reported PASS. Skipped with a note locally when Docker is missing,
+ * a failure in CI. Returns whether veraPDF ran.
+ */
+export async function checkPdfA(pdfs: readonly Uint8Array[]): Promise<boolean> {
+  let ran = false;
+  const dir = await mkdtemp(join(tmpdir(), 'inkvero-pdfa-'));
+  try {
+    await chmod(dir, 0o755);
+    const names = pdfs.map((_, i) => `file-${String(i).padStart(4, '0')}.pdf`);
+    for (const [i, pdf] of pdfs.entries()) {
+      await writeFile(join(dir, names[i]!), pdf, { mode: 0o644 });
+      await chmod(join(dir, names[i]!), 0o644);
+    }
+    await withTool('veraPDF', async () => {
+      const output = await run('docker', [
+        'run', '--rm', '--platform', 'linux/amd64', '-v', `${dir}:/data:ro`,
+        VERAPDF_IMAGE, '--flavour', '2a', '--format', 'text', ...names.map((name) => `/data/${name}`),
+      ], true);
+      const passed = new Set(output.stdout.split('\n').filter((line) => line.startsWith('PASS ')).map((line) => line.split(' ')[1]));
+      const missing = names.filter((name) => !passed.has(`/data/${name}`));
+      if (missing.length > 0) fail(`veraPDF does not report PASS for ${missing.join(', ')}`, output);
+      veraPdfPassed += names.length;
+      ran = true;
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+  return ran;
 }
 
 /**

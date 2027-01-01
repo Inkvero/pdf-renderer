@@ -50,7 +50,7 @@ These cannot be changed:
 | The tables read from the fonts of one render, estimated, take at most 32 times `maxInputBytes`, and at least 256,000,000 bytes whatever `maxInputBytes` is (256,000,000 bytes at the default); see [Font files](#font-files) | `LIMIT_EXCEEDED`, `{ limit: 'maxFontTables', value }`, `value` the bound in force |
 | Font files within the rules listed in [Font files](#font-files) | `DOCUMENT_INVALID`, naming the family and the reason |
 | At most 8 fallback font families per render | `DOCUMENT_INVALID`, with the path `options.fallbackFonts` |
-| Lengths, font sizes, counts, strings and language tags of the document tree within the bounds listed in [document-tree.md](document-tree.md#bounds) | `DOCUMENT_INVALID` |
+| Lengths, font sizes, counts, strings, language tags and the values of `meta.custom` of the document tree within the bounds listed in [document-tree.md](document-tree.md#bounds) | `DOCUMENT_INVALID` |
 | QR code modules of at least 0.1 point | `DOCUMENT_INVALID`, with the path of the QR code's `size` |
 | Blocks nested at most 64 levels deep | `DOCUMENT_INVALID` |
 | Objects and arrays in the input nested at most 1,000 levels deep | `DOCUMENT_INVALID` |
