@@ -1,5 +1,11 @@
 # @inkvero/pdf-renderer
 
+## 0.23.0
+
+### Minor Changes
+
+- 03d23c7: Add `meta.custom`: named text values of your own, written into the PDF, for example `custom: { FormRevision: '3' }`. Each value is written as an entry of the document information dictionary and as a property in the XMP metadata (namespace `http://ns.adobe.com/pdfx/1.3/`, prefix `pdfx`, with the extension schema description PDF/A requires), so standard PDF readers show it and the file stays PDF/A-2a. The accepted form is fixed and anything outside it is `DOCUMENT_INVALID`: at most 32 keys of 1 to 64 ASCII letters and digits, a letter first, none of them a standard entry such as `Title` or `Producer`; values of 1 to 4,096 UTF-16 code units without control characters, lone surrogates or noncharacters; at most 16,384 bytes in all. Without `custom`, or with `custom: {}`, every PDF is the same bytes as before. `meta.templateVersion` is unchanged: it is returned in the render result and not written into the file; to have it in the file, also give it in `meta.custom`.
+
 ## 0.22.0
 
 ### Minor Changes
