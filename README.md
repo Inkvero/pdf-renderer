@@ -38,7 +38,7 @@ console.log(pageCount, sha256);
 
 In TypeScript, `render` takes a `DocumentNode`. A tree you parsed from JSON goes through `validateDocument` first, which checks it and returns it typed: `render(validateDocument(JSON.parse(text)), { fonts })`. `render` checks the tree again either way.
 
-`render(document, options)` returns `{ pdf, sha256, pageCount, renderer, templateVersion }`: the file as a `Uint8Array`, its SHA-256, the number of pages, the name and version of the renderer (`inkvero-pdf-renderer 0.1.0 a-2a`, also written into the file) and the `templateVersion` from the document's metadata, if it has one.
+`render(document, options)` returns `{ pdf, sha256, pageCount, renderer, templateVersion }`: the file as a `Uint8Array`, its SHA-256, the number of pages, the name and version of the renderer (`inkvero-pdf-renderer 0.1.0 a-2a`, also written into the file) and the `templateVersion` from the document's metadata, if it has one. The template version is not written into the file; named text values of your own are, with `meta.custom` (`custom: { FormRevision: '3' }`), in the document information and the XMP metadata, where standard PDF readers show them ([docs/document-tree.md](docs/document-tree.md#values-of-your-own)).
 
 ## Options
 
@@ -91,7 +91,7 @@ Choose `'between'` when a document must match the positions and page breaks of a
 
 - **SVG from design tools** may carry metadata, editor elements, CDATA sections or style sheets beyond the fixed form the reader accepts (simple selectors only), which are refused by design. Run such a file through an SVG optimiser that removes metadata and inlines styles before you pass it. Masks are drawn; filters, live text and blend modes are refused, with `details.feature` set to `'filter'`, `'text'` or `'blend-mode'` so you can tell these apart.
 - **Long words** of more than 100 characters are cut at the line width, never hyphenated.
-- **Bounds on the tree:** lengths are at most 14,400 pt (the largest page side PDF/A allows), font sizes from 0.1 to 2,000 pt, and the title, author, alt texts and template version at most 32,767 bytes as written into the PDF. [docs/document-tree.md](docs/document-tree.md#bounds) lists every bound.
+- **Bounds on the tree:** lengths are at most 14,400 pt (the largest page side PDF/A allows), font sizes from 0.1 to 2,000 pt, the title, author, alt texts and template version at most 32,767 bytes as written into the PDF, and `meta.custom` at most 32 values of at most 4,096 code units, 16,384 bytes in all. [docs/document-tree.md](docs/document-tree.md#bounds) lists every bound.
 
 ## Output
 

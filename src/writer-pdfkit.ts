@@ -658,6 +658,54 @@ function drawAll(doc: PDFDocument, shared: Shared, items: readonly (Item | Shape
   }
 }
 
+/**
+ * The namespace of the document's own values in the XMP metadata: Adobe's for the custom entries of the document
+ * information dictionary, which is what they are.
+ */
+const CUSTOM_NAMESPACE = 'http://ns.adobe.com/pdfx/1.3/';
+const CUSTOM_PREFIX = 'pdfx';
+
+/** Escapes text for XML character data and attribute values. */
+const escapeXml = (text: string): string =>
+  text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+
+/**
+ * The XMP of the document's own values: each as a simple text property in `CUSTOM_NAMESPACE`, after the extension
+ * schema description PDF/A-2 requires for a namespace it does not predefine, which lists exactly the keys written.
+ * The keys are checked to be ASCII letters and digits, a letter first, so they are valid XML names; the values hold
+ * no character XML refuses.
+ */
+function customXmp(custom: ReadonlyArray<readonly [string, string]>): string {
+  const properties = custom.map(([key]) => `
+                                <rdf:li rdf:parseType="Resource">
+                                    <pdfaProperty:name>${key}</pdfaProperty:name>
+                                    <pdfaProperty:valueType>Text</pdfaProperty:valueType>
+                                    <pdfaProperty:category>external</pdfaProperty:category>
+                                    <pdfaProperty:description>A value given by the application that wrote the document</pdfaProperty:description>
+                                </rdf:li>`).join('');
+  const values = custom.map(([key, value]) => `
+            <${CUSTOM_PREFIX}:${key}>${escapeXml(value)}</${CUSTOM_PREFIX}:${key}>`).join('');
+  return `
+        <rdf:Description rdf:about="" xmlns:pdfaExtension="http://www.aiim.org/pdfa/ns/extension/" xmlns:pdfaSchema="http://www.aiim.org/pdfa/ns/schema#" xmlns:pdfaProperty="http://www.aiim.org/pdfa/ns/property#">
+            <pdfaExtension:schemas>
+                <rdf:Bag>
+                    <rdf:li rdf:parseType="Resource">
+                        <pdfaSchema:schema>Custom document information</pdfaSchema:schema>
+                        <pdfaSchema:namespaceURI>${CUSTOM_NAMESPACE}</pdfaSchema:namespaceURI>
+                        <pdfaSchema:prefix>${CUSTOM_PREFIX}</pdfaSchema:prefix>
+                        <pdfaSchema:property>
+                            <rdf:Seq>${properties}
+                            </rdf:Seq>
+                        </pdfaSchema:property>
+                    </rdf:li>
+                </rdf:Bag>
+            </pdfaExtension:schemas>
+        </rdf:Description>
+        <rdf:Description rdf:about="" xmlns:${CUSTOM_PREFIX}="${CUSTOM_NAMESPACE}">${values}
+        </rdf:Description>
+        `;
+}
+
 /** Writes tagged PDF/A-2a through pdfkit. */
 export class PdfkitWriter implements Writer {
   private readonly maxGradientStops: number;
@@ -725,6 +773,8 @@ export class PdfkitWriter implements Writer {
         Creator: meta.producer,
         CreationDate: date,
         ModDate: date,
+        // The document's own values after the fixed entries, only when it has some: none leaves the bytes as they were.
+        ...Object.fromEntries(meta.custom ?? []),
       },
     };
     // Every stream is compressed by the pinned deflate, not by the zlib of the Node.js build, and the pixels
@@ -741,6 +791,7 @@ export class PdfkitWriter implements Writer {
             <xmp:ModifyDate>${date.toISOString().split('.')[0]}Z</xmp:ModifyDate>
         </rdf:Description>
         `);
+    if (meta.custom !== undefined && meta.custom.length > 0) doc.appendXML(customXmp(meta.custom));
 
     const chunks: Uint8Array[] = [];
     // Whether the output reported an error: the fonts are in use until the drawing is done, whatever it reports.

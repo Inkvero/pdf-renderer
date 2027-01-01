@@ -144,6 +144,87 @@ function pdfString(value: unknown, path: string, nonEmpty = false): string {
   return s;
 }
 
+/** The most keys `meta.custom` may have. */
+const MAX_CUSTOM_KEYS = 32;
+/** The longest value of `meta.custom`, in UTF-16 code units. */
+const MAX_CUSTOM_VALUE = 4_096;
+/** The most bytes the keys and values of `meta.custom` may take together, in UTF-8. */
+const MAX_CUSTOM_BYTES = 16_384;
+/** A key of `meta.custom`: 1 to 64 ASCII letters and digits, a letter first. */
+const CUSTOM_KEY = /^[A-Za-z][A-Za-z0-9]{0,63}$/;
+/**
+ * The standard entries of the document information dictionary, in lower case: refused as keys of `meta.custom` in any
+ * case. A closed set, the entries the PDF standard lists.
+ */
+const RESERVED_CUSTOM_KEYS = new Set(['title', 'author', 'subject', 'keywords', 'creator', 'producer', 'creationdate', 'moddate', 'trapped']);
+
+/** A key as an error path shows it: as it is when it has the key form, else quoted and escaped, at most 64 characters. */
+const shownKey = (key: string): string =>
+  CUSTOM_KEY.test(key) ? key : `${JSON.stringify(key.slice(0, 64))}${key.length > 64 ? '...' : ''}`;
+
+/**
+ * Whether a value of `meta.custom` holds a character it may not: a C0 or C1 control (U+0000 to U+001F, U+007F to
+ * U+009F), a lone surrogate, or a noncharacter (U+FDD0 to U+FDEF, and the last two code points of every plane).
+ */
+function hasRefusedCharacter(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const c = value.charCodeAt(i);
+    if (c <= 0x1f || (c >= 0x7f && c <= 0x9f) || (c >= 0xfdd0 && c <= 0xfdef)) return true;
+    if (c >= 0xdc00 && c <= 0xdfff) return true;
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const low = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (low < 0xdc00 || low > 0xdfff) return true;
+      // The code point of the pair: a noncharacter when its last 16 bits are FFFE or FFFF.
+      if ((low & 0x3fe) === 0x3fe && (c & 0x3f) === 0x3f) return true;
+      i += 1;
+      continue;
+    }
+    if (c >= 0xfffe) return true;
+  }
+  return false;
+}
+
+/** The UTF-8 length of a string with no lone surrogate. */
+function utf8Bytes(value: string): number {
+  let n = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const c = value.charCodeAt(i);
+    if (c < 0x80) n += 1;
+    else if (c < 0x800) n += 2;
+    // Each half of a pair counts two of its four bytes.
+    else if (c >= 0xd800 && c <= 0xdfff) n += 2;
+    else n += 3;
+  }
+  return n;
+}
+
+/**
+ * `meta.custom`: a plain object of at most `MAX_CUSTOM_KEYS` own keys, each of the form `CUSTOM_KEY` and not a
+ * standard entry, each value a string of 1 to `MAX_CUSTOM_VALUE` code units with no refused character, and keys and
+ * values together at most `MAX_CUSTOM_BYTES` bytes in UTF-8. The count and each length are checked before any
+ * character is looked at, so no loop runs over more than 32 times 4,096 code units.
+ */
+function customMeta(value: unknown, path: string): void {
+  reading = path;
+  if (!isObject(value)) fail(path, 'must be an object');
+  const keys = Object.keys(value);
+  if (keys.length > MAX_CUSTOM_KEYS) fail(path, `must have at most ${MAX_CUSTOM_KEYS} keys`);
+  let bytes = 0;
+  for (const key of keys) {
+    const at = `${path}.${shownKey(key)}`;
+    if (FORBIDDEN_KEYS.has(key)) fail(at, 'key is not allowed');
+    if (!CUSTOM_KEY.test(key)) fail(at, 'must be a key of 1 to 64 ASCII letters and digits, a letter first');
+    if (RESERVED_CUSTOM_KEYS.has(key.toLowerCase())) fail(at, 'is a standard entry of the document information dictionary');
+    reading = at;
+    const text = value[key];
+    if (typeof text !== 'string') fail(at, 'must be a string');
+    if (text.length === 0 || text.length > MAX_CUSTOM_VALUE) fail(at, `must be 1 to ${MAX_CUSTOM_VALUE} UTF-16 code units long`);
+    if (hasRefusedCharacter(text)) fail(at, 'must not hold a control character, a lone surrogate or a noncharacter');
+    bytes += key.length + utf8Bytes(text);
+  }
+  if (bytes > MAX_CUSTOM_BYTES) fail(path, `must take at most ${MAX_CUSTOM_BYTES} bytes in UTF-8, keys and values together`);
+}
+
 /** A well-formed language tag such as `de-AT` or `en` (see `LANGUAGE_TAG`). */
 function lang(value: unknown, path: string): void {
   const tag = str(value, path);
@@ -640,13 +721,14 @@ function documentStyleFields(value: unknown, path: string): void {
 function checkDocument(input: unknown, enclosing: Enclosing): void {
   const doc = object(input, '', ['meta', 'page', 'style', 'content']);
 
-  const meta = object(required(doc, 'meta', ''), 'meta', ['title', 'author', 'lang', 'creationDate', 'templateVersion']);
+  const meta = object(required(doc, 'meta', ''), 'meta', ['title', 'author', 'lang', 'creationDate', 'templateVersion', 'custom']);
   pdfString(required(meta, 'title', 'meta'), 'meta.title');
   pdfString(required(meta, 'author', 'meta'), 'meta.author');
   lang(required(meta, 'lang', 'meta'), 'meta.lang');
   const date = str(required(meta, 'creationDate', 'meta'), 'meta.creationDate');
   if (!isCalendarDate(date)) fail('meta.creationDate', 'must be a real date from the year 1000 to 9999, written YYYY-MM-DD');
   optional(meta, 'templateVersion', 'meta', (v, p) => pdfString(v, p));
+  optional(meta, 'custom', 'meta', customMeta);
 
   const page = object(required(doc, 'page', ''), 'page', [
     'width', 'height', 'margins', 'header', 'footer', 'firstHeader', 'firstFooter',

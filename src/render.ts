@@ -399,6 +399,16 @@ async function renderDocument(document: unknown, options: RenderOptions, held: F
   return attempt(rememberFonts);
 }
 
+/**
+ * The checked `meta.custom` for the writer, sorted by key (UTF-16 code units), so the same values give the same bytes:
+ * nothing when it is absent or has no key, so such a document is written exactly as without it.
+ */
+function customEntries(custom: Record<string, string> | undefined): { custom?: [string, string][] } {
+  if (custom === undefined) return {};
+  const keys = Object.keys(custom).sort();
+  return keys.length === 0 ? {} : { custom: keys.map((key) => [key, custom[key]!]) };
+}
+
 /** Lays out the checked document with the fonts of `book` and writes it. */
 async function writeDocument(
   doc: ReturnType<typeof checkTree>,
@@ -435,6 +445,7 @@ async function writeDocument(
     lang: doc.meta.lang,
     creationDate: doc.meta.creationDate,
     producer: renderer,
+    ...customEntries(doc.meta.custom),
   });
   return {
     pdf,

@@ -42,6 +42,7 @@ Every number and every string that reaches the PDF has bounds, so that a tree th
 | `lang`, everywhere | a language tag: a first part of 2 or 3 letters, then parts of 1 to 8 letters or digits, joined by hyphens (`de`, `de-AT`, `sr-Latn-RS`), at most 64 characters; no underscore and no spaces. This is a strict subset of BCP 47: tags that start with `x-` or `i-` are refused. |
 | `meta.title`, `meta.author`, `meta.templateVersion`, every `alt` | at most 32,767 bytes as written into the PDF: a text of only ASCII characters takes one byte per character (32,767 characters); any other character makes the whole text UTF-16, two bytes per UTF-16 code unit plus two (16,382 code units) |
 | `meta.creationDate` | a real date from the year 1000 to 9999 |
+| `meta.custom` | at most 32 keys; a key of 1 to 64 ASCII letters and digits, a letter first, not a standard entry of the document information; a value of 1 to 4,096 UTF-16 code units, no control character, lone surrogate or noncharacter; keys and values together at most 16,384 bytes in UTF-8 (see [Values of your own](#values-of-your-own)) |
 | A paragraph, heading or cell text with [right-to-left text](#right-to-left-text) | at most 65,536 UTF-16 code units; isolates and embeddings nested at most 16 deep (both `LIMIT_EXCEEDED`, see there) |
 
 All numbers must be finite. Two more bounds are found while the document is laid out: a QR code needs modules of at least 0.1 point (see qr), and the number of items and tags is bounded by `limits.maxItems` (see [limits.md](limits.md#limits)).
@@ -50,7 +51,7 @@ All numbers must be finite. Two more bounds are found while the document is laid
 
 | Field | Required | Description |
 | --- | --- | --- |
-| `meta` | yes | Title, author, language and date of the document. |
+| `meta` | yes | Title, author, language and date of the document, and values of your own. |
 | `page` | yes | Page size, margins, headers and footers. |
 | `style` | yes, with at least `font` | The default style of all text. |
 | `content` | yes | The blocks, in reading order. |
@@ -72,7 +73,27 @@ const doc: DocumentNode = {
 | `author` | string, at most 32,767 bytes as written | Written as the author. |
 | `lang` | language tag | The language of the document, a language tag such as `de-AT` or `en` (see [Bounds](#bounds)); `de_AT` is refused, with a hint to use a hyphen. It is written on the document and is the default language of all text. |
 | `creationDate` | string | A real calendar date from the year 1000 to 9999, `YYYY-MM-DD`. Written as creation and modification date, at midnight UTC. The renderer never reads the clock. |
-| `templateVersion` | string, optional, at most 32,767 bytes as written | Not written into the PDF; `render` returns it as `templateVersion` in its result, so you can store it next to the file. |
+| `templateVersion` | string, optional, at most 32,767 bytes as written | Not written into the PDF; `render` returns it as `templateVersion` in its result, so you can store it next to the file. To have it in the file, also give it in `custom`. |
+| `custom` | object of strings, optional | Named text values of your own, written into the PDF's metadata; see [Values of your own](#values-of-your-own). |
+
+### Values of your own
+
+`meta.custom` holds named text values that you want inside the file, such as the revision of the form a document was made from:
+
+```ts
+meta: { title: 'Registration', author: 'Example Ltd', lang: 'en', creationDate: '2026-12-01', custom: { FormRevision: '3' } },
+```
+
+Each value is written twice, with the same text: as an entry of the document information dictionary (`/FormRevision (3)`), which `pdfinfo -custom` and the document properties of most PDF viewers show, and as a property in the XMP metadata, in the namespace `http://ns.adobe.com/pdfx/1.3/` with the prefix `pdfx` (`<pdfx:FormRevision>3</pdfx:FormRevision>`), with the extension schema description PDF/A requires for it. The file stays PDF/A-2a.
+
+The accepted form is fixed; anything outside it is `DOCUMENT_INVALID`, with the path `meta.custom` or `meta.custom.<key>`:
+
+- `custom` is a plain object of at most 32 keys.
+- A key is 1 to 64 ASCII letters and digits, a letter first (`FormRevision`, `Batch2`). The standard entries of the document information dictionary are refused in any case (`Title`, `Author`, `Subject`, `Keywords`, `Creator`, `Producer`, `CreationDate`, `ModDate`, `Trapped`): the title and author have fields of their own, and the renderer writes the others itself.
+- A value is a string of 1 to 4,096 UTF-16 code units (a character outside the Basic Multilingual Plane counts two). Control characters (U+0000 to U+001F and U+007F to U+009F, tabs and line ends too), lone surrogates and noncharacters (U+FDD0 to U+FDEF, and U+FFFE and U+FFFF in every plane) are refused, so that what is accepted is written exactly in both places. Every other character is written as given, bidirectional controls included; a value is never interpreted, so a JSON text is stored as text.
+- Keys and values together take at most 16,384 bytes in UTF-8.
+
+The values are written sorted by key, so the same values give the same bytes in any order. Without `custom`, or with `custom: {}`, the file is byte for byte what it is without the field. A document with values has another file identifier, which the writer derives from the document information.
 
 ## page
 
