@@ -773,8 +773,6 @@ export class PdfkitWriter implements Writer {
         Creator: meta.producer,
         CreationDate: date,
         ModDate: date,
-        // The document's own values after the fixed entries, only when it has some: none leaves the bytes as they were.
-        ...Object.fromEntries(meta.custom ?? []),
       },
     };
     // Every stream is compressed by the pinned deflate, not by the zlib of the Node.js build, and the pixels
@@ -783,6 +781,9 @@ export class PdfkitWriter implements Writer {
     // to the writer and through it to the runs of the render: its callbacks hold the guard alone.
     const { guard } = this;
     const doc = new DeflatingDocument(options, () => guard?.checkpoint());
+    // The document's own values after the fixed entries, only when it has some: none leaves the bytes as they were.
+    // They are added after the constructor, which would call a method that a value's name can hide (see `addInfo`).
+    doc.addInfo(meta.custom ?? []);
 
     // pdfkit writes the creation date to the XMP packet but not the modification date, which /Info
     // has: PDF/A wants the two to agree, so the packet gets the same date.

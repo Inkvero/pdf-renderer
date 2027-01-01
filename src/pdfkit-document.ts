@@ -19,6 +19,7 @@
 //   nor compresses its pixels.
 // The bytes are those pdfkit 0.21.0 writes with the zlib of official Node.js builds.
 
+import { createHash } from 'node:crypto';
 import PDFDocument from 'pdfkit';
 import type { DocumentOptions, PDFImage, PDFReference } from 'pdfkit';
 import { deflate, deflatePieces } from './deflate.ts';
@@ -205,6 +206,27 @@ export class DeflatingDocument extends PDFDocument {
     fields._fontSource = null;
     fields._font = null;
     fields._registeredFonts = {};
+  }
+
+  /**
+   * Adds `entries` to the document information dictionary, after the entries given to the constructor, and derives the
+   * file identifier again from the whole dictionary exactly as pdfkit 0.21.0 derives it in its constructor
+   * (`PDFSecurity.generateFileID`): the MD5 of the creation date in milliseconds and then one `key: value` line for each
+   * entry, in order. Entries whose names the caller chooses are added here and never given to the constructor: pdfkit's
+   * derivation calls the dictionary's `hasOwnProperty` method, which an entry of that name would hide.
+   */
+  addInfo(entries: ReadonlyArray<readonly [string, string]>): void {
+    if (entries.length === 0) return;
+    const fields = this as unknown as { info?: unknown; _id?: unknown };
+    const info = fields.info;
+    if (typeof info !== 'object' || info === null || !(fields._id instanceof Uint8Array) || !((info as { CreationDate?: unknown }).CreationDate instanceof Date)) {
+      throw new Error('internal error: the PDF library is not the one this is written for');
+    }
+    const dictionary = info as Record<string, unknown>;
+    for (const [key, value] of entries) Object.defineProperty(dictionary, key, { value, enumerable: true, writable: true, configurable: true });
+    let text = `${(dictionary.CreationDate as Date).getTime()}\n`;
+    for (const key of Object.keys(dictionary)) text += `${key}: ${String((dictionary[key] as { valueOf(): unknown }).valueOf())}\n`;
+    fields._id = new Uint8Array(createHash('md5').update(new TextEncoder().encode(text)).digest());
   }
 
   override openImage(data: Uint8Array): PDFImage {

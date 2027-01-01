@@ -1,12 +1,12 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Generated `meta.custom` inputs, from fixed seeds, around every bound of the accepted form. Whether an input is
-// accepted is decided by a predicate written here from the documented form, not from the renderer's code, with other
-// means (Unicode properties, `TextEncoder`). Every input the predicate refuses must be refused with
-// `DOCUMENT_INVALID`, and every input it accepts must render, with each value read back exactly from the information
-// dictionary and from the XMP (parsed by expat), and an extension schema that lists exactly the keys. A sample of
-// the rendered ones, taken from every value class, is validated by veraPDF.
+// Generated `meta.custom` inputs, from fixed seeds, around every bound of the accepted form and with keys named like
+// the methods of `Object.prototype`. Whether an input is accepted is decided by a predicate written here from the
+// documented form, not from the renderer's code, with other means (Unicode properties, `TextEncoder`). Every input the
+// predicate refuses must be refused with `DOCUMENT_INVALID`, and every input it accepts must render, with each value
+// read back exactly from the information dictionary and from the XMP (parsed by expat), and an extension schema that
+// lists exactly the keys. A sample of the rendered ones, taken from every value class, is validated by veraPDF.
 
 import { describe, expect, it } from 'vitest';
 import { RenderError } from '../src/errors.ts';
@@ -35,6 +35,8 @@ const random = (seed: number): (() => number) => {
 
 const STANDARD_ENTRIES = ['Title', 'Author', 'Subject', 'Keywords', 'Creator', 'Producer', 'CreationDate', 'ModDate', 'Trapped'];
 const KEYS_NEVER_ALLOWED = ['__proto__', 'constructor', 'prototype'];
+/** The names of `Object.prototype`'s own properties that match the key pattern; `constructor` among them is refused. */
+const OBJECT_PROTOTYPE_NAMES = ['constructor', 'hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable', 'toLocaleString', 'toString', 'valueOf'];
 
 /** Whether the documented form accepts `custom` as `meta.custom`. */
 function accepts(custom: unknown): boolean {
@@ -88,6 +90,7 @@ function generate(next: () => number): Generated {
     const roll = next();
     if (roll < 0.04) return pick(STANDARD_ENTRIES.flatMap((name) => [name, name.toLowerCase(), name.toUpperCase(), name[0]!.toLowerCase() + name.slice(1)]));
     if (roll < 0.06) return pick(KEYS_NEVER_ALLOWED);
+    if (roll < 0.1) return pick(OBJECT_PROTOTYPE_NAMES);
     const length = pick([0, 1, 2, 5, 12, 63, 64, 65]);
     let text = length > 0 ? pick([...KEY_LETTERS]) : '';
     while (text.length < length) text += pick([...KEY_LETTERS, ...'0123456789']);
@@ -183,6 +186,12 @@ describe('meta.custom, generated inputs', () => {
     for (const n of [16_383, 16_384, 16_385]) expect(totals).toContain(n);
     const keyLengths = new Set(inputs.flatMap(({ custom }) => (typeof custom === 'object' && custom !== null ? Object.keys(custom).map((k) => k.length) : [])));
     for (const n of [0, 1, 64, 65]) expect(keyLengths).toContain(n);
+    // Every name of Object.prototype, in an accepted input and in one that is refused.
+    for (const name of OBJECT_PROTOTYPE_NAMES) {
+      const has = inputs.filter(({ custom }) => typeof custom === 'object' && custom !== null && Object.hasOwn(custom, name));
+      if (name !== 'constructor') expect(has.some(({ custom }) => accepts(custom)), name).toBe(true);
+      expect(has.some(({ custom }) => !accepts(custom)), name).toBe(true);
+    }
   });
 
   it('refuses exactly what the documented form refuses, with DOCUMENT_INVALID', { timeout: 600_000 }, async () => {

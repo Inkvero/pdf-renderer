@@ -42,6 +42,12 @@ const utf8 = (text: string): number => new TextEncoder().encode(text).length;
 const totalBytes = (custom: Record<string, string>): number =>
   Object.entries(custom).reduce((n, [key, value]) => n + utf8(key) + utf8(value), 0);
 
+/**
+ * The names of `Object.prototype`'s own properties that the key form accepts (`constructor` is refused). A value under
+ * such a name is an own property of the objects the values are kept in, where it hides the method of that name.
+ */
+const OBJECT_PROTOTYPE_KEYS = ['hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable', 'toLocaleString', 'toString', 'valueOf'];
+
 /** The fixed accepted cases of the exit test. */
 const ACCEPTED: [string, Record<string, string>][] = [
   ['one key', { DocumentRevision: '3.2.1' }],
@@ -61,6 +67,9 @@ const ACCEPTED: [string, Record<string, string>][] = [
   ['a total of exactly 16,384 bytes', numbered(['a'.repeat(4_096), 'b'.repeat(4_096), 'c'.repeat(4_096), 'd'.repeat(4_076)])],
   ['the value cap in CJK (12,288 bytes)', { Key00: '\u4e00'.repeat(4_096) }],
   ['the value cap with a pair at the end', { Key00: 'a'.repeat(4_094) + '\u{1F600}' }],
+  ['the key hasOwnProperty alone', { hasOwnProperty: 'x' }],
+  ['the key hasOwnProperty beside other keys', { Alpha: '1', hasOwnProperty: 'own', Zeta: '2' }],
+  ['every accepted key named like a method of Object.prototype', Object.fromEntries(OBJECT_PROTOTYPE_KEYS.map((key, i) => [key, `value ${i}`]))],
 ];
 
 describe('meta.custom, accepted forms', () => {
@@ -112,6 +121,12 @@ describe('meta.custom, accepted forms', () => {
     const before = veraPdfPassCount();
     if (!(await checkPdfA(await rendered))) skip('veraPDF is not available');
     expect(veraPdfPassCount() - before).toBe(ACCEPTED.length);
+  });
+
+  it('has every name of Object.prototype that the key form accepts among the fixed cases', () => {
+    const names = Object.getOwnPropertyNames(Object.prototype).filter((name) => /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(name) && name !== 'constructor');
+    expect(names.sort()).toEqual(OBJECT_PROTOTYPE_KEYS);
+    for (const name of names) expect(refusal({ [name]: 'v' }), name).toBeNull();
   });
 
   it('writes the same bytes for the same values given in another order, and other bytes for other values', async () => {
